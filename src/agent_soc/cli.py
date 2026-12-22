@@ -6,11 +6,11 @@ import argparse
 import json
 import os
 import sys
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
 from . import TOOL_NAME, __version__
+from .catalog import SOURCES, list_sessions
 from .engine import (
     analyze,
     default_claude_dir,
@@ -74,35 +74,25 @@ def _cmd_rules(args: argparse.Namespace) -> int:
 
 def _cmd_sessions(args: argparse.Namespace) -> int:
     claude_dir = Path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
-    sessions = discover_claude_sessions(claude_dir)
-    if args.limit > 0:
-        sessions = sessions[: args.limit]
-    records = []
-    for p in sessions:
-        try:
-            st = p.stat()
-        except OSError:
-            continue
-        records.append(
-            {
-                "transcript": compact_path(str(p)),
-                "source": "claude-code",
-                "bytes": st.st_size,
-                "modified_at": datetime.fromtimestamp(
-                    st.st_mtime, tz=timezone.utc
-                ).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            }
-        )
+    records = list_sessions(
+        claude_dir, source=args.source, codex_dir=str(args.codex_dir),
+        search=args.search, limit=args.limit,
+    )
     if args.json:
-        print(json.dumps({"claude_dir": compact_path(str(claude_dir)), "sessions": records}, indent=2))
+        data = {"sessions": records}
+        if args.source != "codex":
+            data["claude_dir"] = compact_path(str(claude_dir))
+        if args.source != "claude-code":
+            data["codex_dir"] = compact_path(os.path.expanduser(args.codex_dir))
+        print(json.dumps(data, indent=2))
         return EXIT_OK
+    label = {"claude-code": "Claude Code", "codex": "Codex", "all": "Claude Code or Codex"}
     if not records:
-        print(f"No Claude Code transcripts found under {compact_path(str(claude_dir))}.")
-        print("agent-soc only reads .jsonl files in that directory; nothing was modified.")
+        print(f"No {label[args.source]} transcripts found.")
         return EXIT_OK
-    print(f"Claude Code transcripts under {compact_path(str(claude_dir))} (metadata only):\n")
+    print(f"{label[args.source]} transcripts (metadata only):")
     for rec in records:
-        print(f"{rec['modified_at']}  {rec['bytes']:>9} B  {rec['transcript']}")
+        print(f"{rec['modified_at']}  {rec['bytes']:>9} B  {rec['source']}  {rec['transcript']}")
     print("\nScan one with: agent-soc scan <transcript>")
     return EXIT_OK
 
@@ -252,13 +242,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     sessions = sub.add_parser(
         "sessions",
-        help="list locally detected Claude Code transcripts (metadata only)",
+        help="list Claude Code and Codex transcripts (metadata only)",
     )
     sessions.add_argument(
         "--claude-dir",
         default=None,
         help="Claude Code projects directory (default: ~/.claude/projects)",
     )
+    sessions.add_argument("--source", choices=SOURCES, default="claude-code")
+    sessions.add_argument("--codex-dir", default="~/.codex/sessions", type=Path)
+    sessions.add_argument("--search", default="", help="case-insensitive path substring")
     sessions.add_argument("--limit", type=int, default=20, help="max sessions to list")
     sessions.add_argument("--json", action="store_true", help="JSON output")
     sessions.set_defaults(func=_cmd_sessions)

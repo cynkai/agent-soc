@@ -86,7 +86,7 @@ def detect_claude_code(path: str | os.PathLike[str]) -> bool:
                 if "type" in obj and (
                     "sessionId" in obj
                     or "message" in obj
-                    or obj.get("type") in {"user", "assistant", "summary"}
+                    or obj.get("type") in ("user", "assistant", "summary")
                 ):
                     return True
                 if checked >= 10:

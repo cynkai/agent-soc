@@ -214,8 +214,13 @@ Read these before relying on a report:
 - CLI `scan` and MCP `scan_transcript` accept Claude Code JSONL, Codex
   `session_meta` and `response_item` calls/results in JSONL or JSONL.zst,
   and standalone OpenCode SQLite backups (`.db`, `.sqlite`, `.sqlite3`).
-  Directory scans include JSONL, JSONL.zst and `opencode.db`. Latest/list
-  discovery remains Claude-only. Close the writer and use a consistent
+  Directory scans include JSONL, JSONL.zst and `opencode.db`. Latest scans
+  remain Claude-only. For metadata-only listing, use
+  `agent-soc sessions --source all --search rollout --limit 10`.
+  Source defaults to `claude-code`. Choose `codex` for ~/.codex/sessions
+  (override with `--codex-dir`). Search matches displayed paths without
+  regard to case before the newest-first limit. MCP `list_sessions`
+  accepts `source`, `codex_dir` and `search` too. Close the writer and use a consistent
   backup without WAL or journal files. SQLite reads are immutable and
   evidence line numbers refer to `part.rowid`. Unknown events may be skipped.
   Shell redirection is heuristic, especially for nested scripts and heredocs.
@@ -304,8 +309,9 @@ agent-soc mcp                           # 로컬 stdio MCP 서버
   안전했다는 뜻은 아닙니다.**
 - CLI `scan`과 MCP `scan_transcript`에 Codex `.jsonl`, `.jsonl.zst` 또는
   OpenCode SQLite 백업(`.db`, `.sqlite`, `.sqlite3`) 경로를 지정할 수 있습니다.
-  디렉터리에서는 JSONL, JSONL.zst와 `opencode.db`를 찾습니다. 최신 세션과 목록은
-  Claude Code 전용입니다. 쓰기를 종료하고 WAL과 저널이 없는 일관된 백업을 사용하세요.
+  디렉터리에서는 JSONL, JSONL.zst와 `opencode.db`를 찾습니다. 최신 스캔은
+  Claude Code 전용입니다. `agent-soc sessions --source all --search rollout`으로
+  Claude Code와 Codex 파일 경로를 대소문자 구분 없이 검색합니다. 쓰기를 종료하고 WAL과 저널이 없는 일관된 백업을 사용하세요.
   SQLite는 읽기 전용이며 증거 줄 번호는 `part.rowid`입니다. 알 수 없는 이벤트는
   건너뛸 수 있고 중첩 셸과 heredoc의 리다이렉트 판별에는 한계가 있습니다.
 

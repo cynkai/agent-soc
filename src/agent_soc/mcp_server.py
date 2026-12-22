@@ -3,7 +3,7 @@
 Exposes read-only audit tools:
   * scan_transcript(path, format?, workspace?, min_severity?)
   * scan_latest(count?, format?, workspace?, min_severity?)
-  * list_sessions(limit?, claude_dir?)
+  * list_sessions(limit?, claude_dir?, codex_dir?, source?, search?)
   * list_rules()
 
 Only Python's standard library is used. No network access is performed.
@@ -14,14 +14,13 @@ from __future__ import annotations
 import json
 import os
 import sys
-from datetime import datetime, timezone
 from typing import Any, IO
 
 from . import TOOL_NAME, __version__
+from .catalog import SOURCES, list_sessions
 from .engine import analyze, expand_inputs, default_claude_dir, discover_claude_sessions
 from .models import Severity
 from .policy import Policy
-from .redact import compact_path
 from .report import (
     build_report,
     report_to_json,
@@ -77,12 +76,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "list_sessions",
         "description": (
-            "List local Claude Code transcript files (path, size, modified time only; "
+            "List Claude Code or Codex transcript files (path, size, modified time only; "
             "transcript contents are not read)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
+                "source": {"type": "string", "enum": list(SOURCES), "default": "claude-code"},
+                "codex_dir": {"type": "string"},
+                "search": {"type": "string", "description": "Case-insensitive path substring"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 10},
                 "claude_dir": {"type": "string"},
             },
@@ -151,23 +153,11 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 if isinstance(args.get("claude_dir"), str) and args["claude_dir"]
                 else str(claude_dir_default or default_claude_dir())
             )
-            found = discover_claude_sessions(claude_dir)[:limit]
-            records = []
-            for p in found:
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                records.append(
-                    {
-                        "transcript": compact_path(str(p)),
-                        "source": "claude-code",
-                        "bytes": st.st_size,
-                        "modified_at": datetime.fromtimestamp(
-                            st.st_mtime, tz=timezone.utc
-                        ).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    }
-                )
+            records = list_sessions(
+                claude_dir, source=args.get("source", "claude-code"),
+                codex_dir=args.get("codex_dir", "~/.codex/sessions"),
+                search=args.get("search", ""), limit=limit,
+            )
             return _text_result(json.dumps({"sessions": records}, indent=2))
         if name == "list_rules":
             return _text_result(json.dumps(rules_as_dicts(), indent=2))
