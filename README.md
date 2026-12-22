@@ -2,8 +2,7 @@
 
 **A lightweight, local-first security audit for AI coding agent sessions.**
 
-`agent-soc` reads the transcript of an AI coding agent (Claude Code JSONL in
-v0.1), reconstructs which tools were called, and reports evidence of risky
+`agent-soc` reads the transcript of an AI coding agent (Claude Code, Codex or OpenCode), reconstructs which tools were called, and reports evidence of risky
 behavior: exposed secrets, destructive shell commands, writes outside the
 workspace, external data-transfer attempts, and self-permission changes.
 
@@ -43,7 +42,7 @@ limitations.
 
 ## Install
 
-Requires Python 3.10+ with no runtime dependencies outside the standard library
+Requires Python 3.10+ and `zstandard` for compressed rollouts
 (`tomli` only on Python 3.10).
 
 ```bash
@@ -212,8 +211,18 @@ Read these before relying on a report:
   safe.
 - **No prevention.** `agent-soc` only audits recorded transcripts; it does not
   block tool calls or sandbox agents.
-- **Format coverage in v0.1:** Claude Code JSONL only. Codex compressed
-  `.jsonl.zst` rollouts and OpenCode's SQLite store are not parsed.
+- CLI `scan` and MCP `scan_transcript` accept Claude Code JSONL, Codex
+  `session_meta` and `response_item` calls/results in JSONL or JSONL.zst,
+  and standalone OpenCode SQLite backups (`.db`, `.sqlite`, `.sqlite3`).
+  Directory scans include JSONL, JSONL.zst and `opencode.db`. Latest/list
+  discovery remains Claude-only. Close the writer and use a consistent
+  backup without WAL or journal files. SQLite reads are immutable and
+  evidence line numbers refer to `part.rowid`. Unknown events may be skipped.
+  Shell redirection is heuristic, especially for nested scripts and heredocs.
+
+```bash
+agent-soc scan rollout.jsonl rollout.jsonl.zst opencode.db
+```
 
 ## Development
 
@@ -238,7 +247,7 @@ MIT — see [LICENSE](LICENSE).
 
 ## 한국어 요약
 
-**agent-soc**은 AI 코딩 에이전트(현재 Claude Code JSONL 지원)의 세션 기록을
+**agent-soc**은 AI 코딩 에이전트(현재 Claude Code, Codex, OpenCode 지원)의 세션 기록을
 로컬에서 읽어, 실제로 어떤 도구가 호출되었는지 복원하고 위험 행동의 증거를
 보고하는 경량 보안 감사 CLI입니다. 차단·개입 도구가 아니라 사후 감사 도구이며,
 외부로 아무 데이터도 보내지 않고 보고서의 민감한 원문은 마스킹합니다.
@@ -293,8 +302,12 @@ agent-soc mcp                           # 로컬 stdio MCP 서버
   정상 작업도 탐지될 수 있습니다.
 - 트랜스크립트는 불완전하거나 수정될 수 있으며, **탐지 결과가 없다고 해서 세션이
   안전했다는 뜻은 아닙니다.**
-- v0.1은 Claude Code JSONL만 지원합니다. Codex `.jsonl.zst`, OpenCode SQLite
-  저장소는 아직 지원하지 않습니다.
+- CLI `scan`과 MCP `scan_transcript`에 Codex `.jsonl`, `.jsonl.zst` 또는
+  OpenCode SQLite 백업(`.db`, `.sqlite`, `.sqlite3`) 경로를 지정할 수 있습니다.
+  디렉터리에서는 JSONL, JSONL.zst와 `opencode.db`를 찾습니다. 최신 세션과 목록은
+  Claude Code 전용입니다. 쓰기를 종료하고 WAL과 저널이 없는 일관된 백업을 사용하세요.
+  SQLite는 읽기 전용이며 증거 줄 번호는 `part.rowid`입니다. 알 수 없는 이벤트는
+  건너뛸 수 있고 중첩 셸과 heredoc의 리다이렉트 판별에는 한계가 있습니다.
 
 경쟁 도구 조사, 빈 틈(웨지), 세션 로그 형식 조사, 배포 채널 논의는
 [`docs/RESEARCH.md`](docs/RESEARCH.md)에 정리되어 있습니다.

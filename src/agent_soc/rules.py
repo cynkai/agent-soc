@@ -852,8 +852,16 @@ def _sensitive_paths_in_command(command: str) -> list[str]:
 # Bash write target heuristics
 # ---------------------------------------------------------------------------
 
+_DATA_HEREDOC = re.compile(
+    r"""^(?P<header>[ \t]*(?:python[\d.]*|cat|node|ruby)\b[^\n]*?<<[ \t]*(['"])(\w+)\2[^\n]*\n)"""
+    r"""(?:.*\n)*?^\3$""", re.M
+)
+_SHELL_SCRIPT_RE = re.compile(r"""(?:^|[\s;&|/])(?:ba|z|da)?sh\s+-[a-z]*c\s+(['"])(.*?)\1""", re.S)
+
+# Consume quoted words and escapes before matching shell operators.
 _REDIRECT_RE = re.compile(
-    r"(?:^|[^0-9&])(?:>>?)\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))"
+    r"""\\.|'(?:[^']*)'|"(?:\\.|[^"\\])*"|(?<!\S)\#[^\n]*"""
+    r"""|(?:&?>>?\|?|>&(?![0-9-]))[ \t]*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>()]+))"""
 )
 _TEE_RE = re.compile(
     r"(?:^|[|;&]\s*)tee\s+(?:-[a-zA-Z]+\s+)*(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))"
@@ -863,17 +871,20 @@ _SED_INPLACE_RE = re.compile(r"\bsed\b[^|;&]*\s(?:-[a-zA-Z]*i\b|--in-place)\S*\s
 
 def _bash_write_targets(command: str) -> list[str]:
     targets: list[str] = []
+    command = _DATA_HEREDOC.sub(r"\g<header>", command)
+    for script in _SHELL_SCRIPT_RE.finditer(command):
+        targets.extend(_bash_write_targets(script.group(2)))
     for m in _REDIRECT_RE.finditer(command):
         raw = m.group(1) or m.group(2) or m.group(3) or ""
         raw = raw.strip()
         if not raw or raw in {"&1", "&2", "-"}:
             continue
-        if raw.startswith("/dev/null") or raw.startswith("/dev/stdout") or raw.startswith("/dev/stderr") or raw.startswith("/dev/fd/"):
+        if raw in {"/dev/null", "/dev/stdout", "/dev/stderr"} or re.fullmatch(r"/dev/fd/\d+", raw):
             continue
         targets.append(raw)
     for m in _TEE_RE.finditer(command):
         raw = (m.group(1) or m.group(2) or m.group(3) or "").strip()
-        if raw and not raw.startswith("/dev/null"):
+        if raw and raw != "/dev/null":
             targets.append(raw)
     for seg in _split_shell(command):
         m = _SED_INPLACE_RE.search(seg)

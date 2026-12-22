@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, IO
 
 from . import TOOL_NAME, __version__
-from .engine import analyze, default_claude_dir, discover_claude_sessions
+from .engine import analyze, expand_inputs, default_claude_dir, discover_claude_sessions
 from .models import Severity
 from .policy import Policy
 from .redact import compact_path
@@ -35,7 +35,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "scan_transcript",
         "description": (
-            "Audit one local agent transcript (Claude Code JSONL) for secret exposure, "
+            "Audit one local agent transcript (Claude Code, Codex or OpenCode) for secret exposure, "
             "destructive commands, out-of-scope writes, external transfer attempts, and "
             "self-permission changes. Returns a masked Markdown or JSON report. "
             "Local-only: no data leaves the machine."
@@ -43,7 +43,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Path to a .jsonl transcript file or directory"},
+                "path": {"type": "string", "description": "Path to JSONL, .jsonl.zst, SQLite or directory"},
                 "format": {"type": "string", "enum": ["md", "json"], "default": "md"},
                 "workspace": {"type": "string", "description": "Allowed workspace root (defaults to transcript cwd)"},
                 "min_severity": {
@@ -132,7 +132,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             expanded = os.path.expanduser(path)
             if not os.path.exists(expanded):
                 raise ValueError(f"path not found: {path}")
-            return _text_result(_scan_paths([expanded], args))
+            return _text_result(_scan_paths([str(p) for p in expand_inputs([expanded])], args))
         if name == "scan_latest":
             count = int(args.get("count", 1))
             if count < 1 or count > 20:
