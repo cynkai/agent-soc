@@ -1,6 +1,7 @@
 import json
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 import zstandard
@@ -64,9 +65,30 @@ def test_redirects():
     ]
 
 
-def test_reject_wal(tmp_path):
+def test_live_opencode_wal_reads_committed_frames_with_single_warning(tmp_path):
+    path = tmp_path / "opencode.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.executescript("""
+            CREATE TABLE session(id, directory);
+            INSERT INTO session VALUES ('s1', '/repo'), ('s2', '/other');
+            CREATE TABLE part(session_id, time_created, data);
+        """)
+        part = {"type": "tool", "tool": "bash", "callID": "c1",
+                "state": {"input": {"command": "echo x > /outside/file"}, "output": "ok"}}
+        db.execute("INSERT INTO part VALUES ('s1', 1, ?)", (json.dumps(part),))
+        db.commit()
+        assert Path(str(path) + "-wal").exists()
+        sessions, findings, warnings = analyze([path])
+    assert len(sessions) == 2
+    assert any(f.rule == "WRITE_OUTSIDE_WORKSPACE" for f in findings)
+    wal_warnings = [w for w in warnings if "WAL/journal" in w]
+    assert len(wal_warnings) == 1
+
+
+def test_invalid_opencode_sqlite_reports_missing_table(tmp_path):
     path = tmp_path / "opencode.db"
     path.touch()
     (tmp_path / "opencode.db-wal").touch()
     sessions, _, warnings = analyze([path])
-    assert not sessions and "WAL" in warnings[0]
+    assert not sessions and "missing session table" in warnings[0]

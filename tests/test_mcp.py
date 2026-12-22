@@ -100,6 +100,80 @@ def test_scan_latest_list_sessions_and_rules(tmp_path: Path) -> None:
     assert any(r["id"] == "DESTRUCTIVE_RM" for r in rules)
 
 
+def test_scan_latest_and_list_sessions_multi_source(tmp_path: Path) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    claude_dir = tmp_path / "claude"
+    codex_dir = tmp_path / "codex"
+    oc_dir = tmp_path / "opencode"
+    claude_dir.mkdir()
+    codex_dir.mkdir()
+    oc_dir.mkdir()
+
+    claude_file = claude_dir / "c.jsonl"
+    claude_file.write_text((FIXTURES / "claude_code_clean.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+    os.utime(claude_file, (1_700_000_100, 1_700_000_100))
+
+    codex_file = codex_dir / "rollout.jsonl"
+    codex_file.write_text(
+        json.dumps({"type": "session_meta", "payload": {"id": "cx1", "cwd": "/repo"}}) + "\n",
+        encoding="utf-8",
+    )
+    os.utime(codex_file, (1_700_000_200, 1_700_000_200))
+
+    oc_file = oc_dir / "opencode.db"
+    with closing(sqlite3.connect(oc_file)) as db:
+        db.executescript("CREATE TABLE session(id, directory); INSERT INTO session VALUES ('oc1', '/repo'); CREATE TABLE part(session_id, time_created, data);")
+        db.commit()
+    os.utime(oc_file, (1_700_000_300, 1_700_000_300))
+
+    # Default stays claude-code.
+    resp = handle_message(
+        _call(1, "tools/call", {"name": "scan_latest", "arguments": {"format": "json", "codex_dir": str(codex_dir), "opencode_db": str(oc_dir)}}),
+        claude_dir_default=str(claude_dir),
+    )
+    assert resp["result"]["isError"] is False
+    report = json.loads(resp["result"]["content"][0]["text"])
+    assert [s["source"] for s in report["sessions"]] == ["claude-code"]
+
+    # Explicit codex and opencode and all.
+    resp = handle_message(
+        _call(2, "tools/call", {"name": "scan_latest", "arguments": {"source": "codex", "codex_dir": str(codex_dir), "format": "json"}}),
+        claude_dir_default=str(claude_dir),
+    )
+    assert [s["source"] for s in json.loads(resp["result"]["content"][0]["text"])["sessions"]] == ["codex"]
+
+    resp = handle_message(
+        _call(3, "tools/call", {"name": "scan_latest", "arguments": {"source": "opencode", "opencode_db": str(oc_dir), "format": "json"}}),
+        claude_dir_default=str(claude_dir),
+    )
+    assert [s["source"] for s in json.loads(resp["result"]["content"][0]["text"])["sessions"]] == ["opencode"]
+
+    resp = handle_message(
+        _call(4, "tools/call", {"name": "scan_latest", "arguments": {"source": "all", "count": 2, "codex_dir": str(codex_dir), "opencode_db": str(oc_dir), "format": "json"}}),
+        claude_dir_default=str(claude_dir),
+    )
+    assert [s["source"] for s in json.loads(resp["result"]["content"][0]["text"])["sessions"]] == ["opencode", "codex"]
+
+    # Explicit null codex_dir and invalid types/sources behave cleanly.
+    resp = handle_message(
+        _call(5, "tools/call", {"name": "list_sessions", "arguments": {"source": "claude-code", "codex_dir": None, "search": None}}),
+        claude_dir_default=str(claude_dir),
+    )
+    assert resp["result"]["isError"] is False
+    assert len(json.loads(resp["result"]["content"][0]["text"])["sessions"]) == 1
+
+    for bad_args in (
+        {"source": "bogus"},
+        {"count": True},
+        {"opencode_db": 123},
+        {"codex_dir": 123},
+    ):
+        resp = handle_message(_call(6, "tools/call", {"name": "scan_latest", "arguments": bad_args}))
+        assert resp["result"]["isError"] is True
+
+
 def test_protocol_errors() -> None:
     resp = handle_message(_call(1, "unknown/method"))
     assert resp["error"]["code"] == -32601

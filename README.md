@@ -213,17 +213,27 @@ Read these before relying on a report:
   block tool calls or sandbox agents.
 - CLI `scan` and MCP `scan_transcript` accept Claude Code JSONL, Codex
   `session_meta` and `response_item` calls/results in JSONL or JSONL.zst,
-  and standalone OpenCode SQLite backups (`.db`, `.sqlite`, `.sqlite3`).
-  Directory scans include JSONL, JSONL.zst and `opencode.db`. Latest scans
-  remain Claude-only. For metadata-only listing, use
+  and OpenCode SQLite databases (`.db`, `.sqlite`, `.sqlite3`).
+  Directory scans via `scan <dir>` include JSONL, JSONL.zst and `opencode.db`.
+  CLI `scan --latest` and MCP `scan_latest` accept `source` (`claude-code`
+  default, `codex`, `opencode`, or `all`) along with `claude_dir`, `codex_dir`,
+  and `opencode_db`. For metadata-only listing, use
   `agent-soc sessions --source all --search rollout --limit 10`.
-  Source defaults to `claude-code`. Choose `codex` for ~/.codex/sessions
-  (override with `--codex-dir`). Search matches displayed paths without
-  regard to case before the newest-first limit. MCP `list_sessions`
-  accepts `source`, `codex_dir` and `search` too. Close the writer and use a consistent
-  backup without WAL or journal files. SQLite reads are immutable and
-  evidence line numbers refer to `part.rowid`. Unknown events may be skipped.
-  Shell redirection is heuristic, especially for nested scripts and heredocs.
+  Source defaults to `claude-code`. Choose `codex` for `~/.codex/sessions`
+  (override with `--codex-dir`), or `opencode` for
+  `$XDG_DATA_HOME/opencode/opencode.db` / `~/.local/share/opencode/opencode.db`
+  (override with `--opencode-db`, which also accepts a backup file or a
+  directory of `*.db`/`*.sqlite`/`*.sqlite3` backups). Search matches displayed
+  paths without regard to case before the newest-first limit. MCP
+  `list_sessions` accepts `source`, `claude_dir`, `codex_dir`, `opencode_db`,
+  and `search` too. For OpenCode, live SQLite databases with `-wal`/`-journal`
+  sidecars are opened read-only (`mode=ro`) with a single warning because a
+  concurrent writer can race the snapshot; clean backups without sidecars are
+  opened with `mode=ro&immutable=1`. Only legacy `session`/`part` tables are
+  parsed (`session_v2`/`session_part` tables used by newer OpenCode builds are
+  not yet parsed), and evidence line numbers refer to `part.rowid`. Unknown
+  events may be skipped. Shell redirection is heuristic, especially for nested
+  scripts and heredocs.
 
 ```bash
 agent-soc scan rollout.jsonl rollout.jsonl.zst opencode.db
@@ -308,12 +318,20 @@ agent-soc mcp                           # 로컬 stdio MCP 서버
 - 트랜스크립트는 불완전하거나 수정될 수 있으며, **탐지 결과가 없다고 해서 세션이
   안전했다는 뜻은 아닙니다.**
 - CLI `scan`과 MCP `scan_transcript`에 Codex `.jsonl`, `.jsonl.zst` 또는
-  OpenCode SQLite 백업(`.db`, `.sqlite`, `.sqlite3`) 경로를 지정할 수 있습니다.
-  디렉터리에서는 JSONL, JSONL.zst와 `opencode.db`를 찾습니다. 최신 스캔은
-  Claude Code 전용입니다. `agent-soc sessions --source all --search rollout`으로
-  Claude Code와 Codex 파일 경로를 대소문자 구분 없이 검색합니다. 쓰기를 종료하고 WAL과 저널이 없는 일관된 백업을 사용하세요.
-  SQLite는 읽기 전용이며 증거 줄 번호는 `part.rowid`입니다. 알 수 없는 이벤트는
-  건너뛸 수 있고 중첩 셸과 heredoc의 리다이렉트 판별에는 한계가 있습니다.
+  OpenCode SQLite(`.db`, `.sqlite`, `.sqlite3`) 경로를 지정할 수 있습니다.
+  일반 디렉터리 스캔(`scan <dir>`)은 JSONL, JSONL.zst와 `opencode.db`를 찾습니다.
+  `scan --latest`와 MCP `scan_latest`는 `--source`(`claude-code` 기본, `codex`,
+  `opencode`, `all`) 및 `--claude-dir`/`--codex-dir`/`--opencode-db`를 지원합니다.
+  `agent-soc sessions --source all --search rollout`으로 Claude Code, Codex,
+  OpenCode 경로를 대소문자 구분 없이 검색하며, `opencode`는
+  `$XDG_DATA_HOME/opencode/opencode.db` 또는 `~/.local/share/opencode/opencode.db`
+  (및 `--opencode-db`에 지정한 백업 파일/디렉터리)를 탐색합니다.
+  WAL/저널이 있는 라이브 OpenCode DB는 `mode=ro`로 읽기 전용 조회하며(동시 쓰기
+  경합 가능 경고를 1회 표시), 사이드카가 없는 백업은 `immutable=1`로 엽니다.
+  현재는 레거시 `session`/`part` 테이블만 파싱하며(최신 OpenCode의
+  `session_v2`/`session_part` 미지원), 증거 줄 번호는 `part.rowid`입니다.
+  알 수 없는 이벤트는 건너뛸 수 있고 중첩 셸과 heredoc의 리다이렉트 판별에는
+  한계가 있습니다.
 
 경쟁 도구 조사, 빈 틈(웨지), 세션 로그 형식 조사, 배포 채널 논의는
 [`docs/RESEARCH.md`](docs/RESEARCH.md)에 정리되어 있습니다.

@@ -28,8 +28,10 @@ LIMITATIONS: tuple[str, ...] = (
     "agent-soc only reads transcripts (local-first, no network calls); it does not "
     "block or modify agent activity, so agents or tools that are not recorded in the "
     "transcript are out of scope.",
-    "v0.1 parses Claude Code JSONL transcripts only; Codex, OpenCode, and other "
-    "formats are not yet supported.",
+    "Supports Claude Code JSONL, Codex JSONL/JSONL.zst, and OpenCode SQLite "
+    "legacy session/part tables. Live OpenCode WAL reads are best-effort and may "
+    "race a concurrent writer; newer OpenCode session_v2 tables and other agent "
+    "formats are not yet parsed.",
 )
 
 

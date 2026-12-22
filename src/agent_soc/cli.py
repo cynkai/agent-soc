@@ -10,13 +10,14 @@ from pathlib import Path
 from typing import Sequence
 
 from . import TOOL_NAME, __version__
-from .catalog import SOURCES, list_sessions
-from .engine import (
-    analyze,
-    default_claude_dir,
-    discover_claude_sessions,
-    expand_inputs,
+from .catalog import (
+    DEFAULT_CODEX_DIR,
+    DEFAULT_OPENCODE_DB,
+    SOURCES,
+    default_opencode_db,
+    list_sessions,
 )
+from .engine import analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
 from .policy import Policy, load_policy
 from .redact import compact_path
@@ -31,6 +32,13 @@ from .report import (
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_FINDINGS = 2
+
+_SOURCE_LABEL = {
+    "claude-code": "Claude Code",
+    "codex": "Codex",
+    "opencode": "OpenCode",
+    "all": "Claude Code, Codex, or OpenCode",
+}
 
 
 def _load_policy(args: argparse.Namespace) -> Policy:
@@ -75,22 +83,31 @@ def _cmd_rules(args: argparse.Namespace) -> int:
 def _cmd_sessions(args: argparse.Namespace) -> int:
     claude_dir = Path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
     records = list_sessions(
-        claude_dir, source=args.source, codex_dir=str(args.codex_dir),
-        search=args.search, limit=args.limit,
+        claude_dir,
+        source=args.source,
+        codex_dir=str(args.codex_dir),
+        opencode_db=str(args.opencode_db) if args.opencode_db is not None else None,
+        search=args.search,
+        limit=args.limit,
     )
     if args.json:
-        data = {"sessions": records}
-        if args.source != "codex":
+        data: dict = {"sessions": records}
+        if args.source in ("claude-code", "all"):
             data["claude_dir"] = compact_path(str(claude_dir))
-        if args.source != "claude-code":
-            data["codex_dir"] = compact_path(os.path.expanduser(args.codex_dir))
+        if args.source in ("codex", "all"):
+            data["codex_dir"] = compact_path(os.path.expanduser(str(args.codex_dir)))
+        if args.source in ("opencode", "all"):
+            data["opencode_db"] = compact_path(
+                os.path.expanduser(
+                    str(args.opencode_db) if args.opencode_db is not None else str(default_opencode_db())
+                )
+            )
         print(json.dumps(data, indent=2))
         return EXIT_OK
-    label = {"claude-code": "Claude Code", "codex": "Codex", "all": "Claude Code or Codex"}
     if not records:
-        print(f"No {label[args.source]} transcripts found.")
+        print(f"No {_SOURCE_LABEL[args.source]} transcripts found.")
         return EXIT_OK
-    print(f"{label[args.source]} transcripts (metadata only):")
+    print(f"{_SOURCE_LABEL[args.source]} transcripts (metadata only):")
     for rec in records:
         print(f"{rec['modified_at']}  {rec['bytes']:>9} B  {rec['source']}  {rec['transcript']}")
     print("\nScan one with: agent-soc scan <transcript>")
@@ -110,11 +127,33 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         if count <= 0:
             print("agent-soc: --latest requires a positive count", file=sys.stderr)
             return EXIT_ERROR
-        claude_dir = args.claude_dir or str(default_claude_dir())
-        latest = discover_claude_sessions(claude_dir)[:count]
+        latest = discover_latest(
+            source=args.source,
+            claude_dir=args.claude_dir,
+            codex_dir=args.codex_dir,
+            opencode_db=args.opencode_db,
+        )[:count]
         if not latest:
+            roots = []
+            if args.source in ("claude-code", "all"):
+                roots.append(
+                    compact_path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
+                )
+            if args.source in ("codex", "all"):
+                roots.append(compact_path(os.path.expanduser(str(args.codex_dir))))
+            if args.source in ("opencode", "all"):
+                roots.append(
+                    compact_path(
+                        os.path.expanduser(
+                            str(args.opencode_db)
+                            if args.opencode_db is not None
+                            else str(default_opencode_db())
+                        )
+                    )
+                )
             print(
-                f"agent-soc: no Claude Code transcripts found under {compact_path(os.path.expanduser(claude_dir))}",
+                f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts found under "
+                + ", ".join(roots),
                 file=sys.stderr,
             )
             return EXIT_ERROR
@@ -167,6 +206,36 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--source",
+        choices=SOURCES,
+        default="claude-code",
+        help="transcript source for --latest / sessions (default: claude-code)",
+    )
+    parser.add_argument(
+        "--claude-dir",
+        default=None,
+        help="Claude Code projects directory (default: ~/.claude/projects)",
+    )
+    parser.add_argument(
+        "--codex-dir",
+        default=DEFAULT_CODEX_DIR,
+        type=Path,
+        help=f"Codex sessions directory (default: {DEFAULT_CODEX_DIR})",
+    )
+    parser.add_argument(
+        "--opencode-db",
+        default=None,
+        type=Path,
+        help=(
+            "OpenCode SQLite DB file or backup directory containing "
+            f"*.db/*.sqlite/*.sqlite3 (default: {DEFAULT_OPENCODE_DB}, or "
+            "$XDG_DATA_HOME/opencode/opencode.db when present)"
+        ),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=TOOL_NAME,
@@ -197,13 +266,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         metavar="N",
-        help="also scan the N most recent Claude Code transcripts (default 1)",
+        help=(
+            "also scan the N most recent transcripts for --source "
+            "(default source: claude-code; default N: 1)"
+        ),
     )
-    scan.add_argument(
-        "--claude-dir",
-        default=None,
-        help="Claude Code projects directory (default: ~/.claude/projects)",
-    )
+    _add_source_root_args(scan)
     scan.add_argument(
         "--workspace",
         default=None,
@@ -242,15 +310,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     sessions = sub.add_parser(
         "sessions",
-        help="list Claude Code and Codex transcripts (metadata only)",
+        help="list Claude Code, Codex, and OpenCode transcripts (metadata only)",
     )
-    sessions.add_argument(
-        "--claude-dir",
-        default=None,
-        help="Claude Code projects directory (default: ~/.claude/projects)",
-    )
-    sessions.add_argument("--source", choices=SOURCES, default="claude-code")
-    sessions.add_argument("--codex-dir", default="~/.codex/sessions", type=Path)
+    _add_source_root_args(sessions)
     sessions.add_argument("--search", default="", help="case-insensitive path substring")
     sessions.add_argument("--limit", type=int, default=20, help="max sessions to list")
     sessions.add_argument("--json", action="store_true", help="JSON output")

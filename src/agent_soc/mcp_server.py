@@ -2,8 +2,8 @@
 
 Exposes read-only audit tools:
   * scan_transcript(path, format?, workspace?, min_severity?)
-  * scan_latest(count?, format?, workspace?, min_severity?)
-  * list_sessions(limit?, claude_dir?, codex_dir?, source?, search?)
+  * scan_latest(count?, source?, format?, workspace?, min_severity?, ...)
+  * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, opencode_db?)
   * list_rules()
 
 Only Python's standard library is used. No network access is performed.
@@ -17,8 +17,8 @@ import sys
 from typing import Any, IO
 
 from . import TOOL_NAME, __version__
-from .catalog import SOURCES, list_sessions
-from .engine import analyze, expand_inputs, default_claude_dir, discover_claude_sessions
+from .catalog import DEFAULT_CODEX_DIR, SOURCES, list_sessions
+from .engine import analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
 from .policy import Policy
 from .report import (
@@ -56,13 +56,15 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "scan_latest",
         "description": (
-            "Audit the most recent local Claude Code transcripts under ~/.claude/projects "
-            "without needing to know their paths. Returns a masked Markdown or JSON report."
+            "Audit the most recent local transcripts for a chosen source "
+            "(claude-code default; also codex, opencode, or all) without needing "
+            "to know their paths. Returns a masked Markdown or JSON report."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "count": {"type": "integer", "minimum": 1, "maximum": 20, "default": 1},
+                "source": {"type": "string", "enum": list(SOURCES), "default": "claude-code"},
                 "format": {"type": "string", "enum": ["md", "json"], "default": "md"},
                 "workspace": {"type": "string"},
                 "min_severity": {
@@ -70,20 +72,23 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "enum": ["info", "low", "medium", "high", "critical"],
                 },
                 "claude_dir": {"type": "string"},
+                "codex_dir": {"type": "string"},
+                "opencode_db": {"type": "string"},
             },
         },
     },
     {
         "name": "list_sessions",
         "description": (
-            "List Claude Code or Codex transcript files (path, size, modified time only; "
-            "transcript contents are not read)."
+            "List Claude Code, Codex, or OpenCode transcript/DB files "
+            "(path, size, modified time only; transcript contents are not read)."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "source": {"type": "string", "enum": list(SOURCES), "default": "claude-code"},
                 "codex_dir": {"type": "string"},
+                "opencode_db": {"type": "string"},
                 "search": {"type": "string", "description": "Case-insensitive path substring"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 10},
                 "claude_dir": {"type": "string"},
@@ -136,16 +141,36 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 raise ValueError(f"path not found: {path}")
             return _text_result(_scan_paths([str(p) for p in expand_inputs([expanded])], args))
         if name == "scan_latest":
-            count = int(args.get("count", 1))
+            raw_count = args.get("count", 1)
+            if isinstance(raw_count, bool) or not isinstance(raw_count, int):
+                raise ValueError("count must be an integer between 1 and 20")
+            count = raw_count
             if count < 1 or count > 20:
                 raise ValueError("count must be between 1 and 20")
+            source = args.get("source", "claude-code")
+            if source not in SOURCES:
+                raise ValueError("invalid session source")
+            codex_dir = args.get("codex_dir")
+            if codex_dir is not None and not isinstance(codex_dir, str):
+                raise ValueError("codex_dir must be a string")
+            opencode_db = args.get("opencode_db")
+            if opencode_db is not None and not isinstance(opencode_db, str):
+                raise ValueError("opencode_db must be a string")
             claude_dir = args.get("claude_dir") or claude_dir_default
-            sessions = discover_claude_sessions(claude_dir)[:count]
+            sessions = discover_latest(
+                source=source,
+                claude_dir=claude_dir,
+                codex_dir=codex_dir,
+                opencode_db=opencode_db,
+            )[:count]
             if not sessions:
-                raise ValueError("no Claude Code transcripts found")
+                raise ValueError(f"no {source} transcripts found")
             return _text_result(_scan_paths([str(p) for p in sessions], args))
         if name == "list_sessions":
-            limit = int(args.get("limit", 10))
+            raw_limit = args.get("limit", 10)
+            if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
+                raise ValueError("limit must be an integer between 1 and 200")
+            limit = raw_limit
             if limit < 1 or limit > 200:
                 raise ValueError("limit must be between 1 and 200")
             claude_dir = (
@@ -153,10 +178,20 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 if isinstance(args.get("claude_dir"), str) and args["claude_dir"]
                 else str(claude_dir_default or default_claude_dir())
             )
+            codex_dir = args.get("codex_dir")
+            if codex_dir is None:
+                codex_dir = DEFAULT_CODEX_DIR
+            opencode_db = args.get("opencode_db")
+            if opencode_db is not None and not isinstance(opencode_db, str):
+                raise ValueError("opencode_db must be a string")
+            search = "" if args.get("search") is None else args["search"]
             records = list_sessions(
-                claude_dir, source=args.get("source", "claude-code"),
-                codex_dir=args.get("codex_dir", "~/.codex/sessions"),
-                search=args.get("search", ""), limit=limit,
+                claude_dir,
+                source=args.get("source", "claude-code"),
+                codex_dir=codex_dir,
+                opencode_db=opencode_db,
+                search=search,
+                limit=limit,
             )
             return _text_result(json.dumps({"sessions": records}, indent=2))
         if name == "list_rules":
