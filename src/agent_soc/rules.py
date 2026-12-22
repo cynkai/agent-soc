@@ -1,0 +1,1721 @@
+"""Detection rules over normalized agent transcripts.
+
+Rules are deliberately evidence-based and local: each finding points at a
+transcript file, line, and tool call, and excerpts are always redacted.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+import re
+import shlex
+from dataclasses import dataclass
+from typing import Any
+
+from .models import Evidence, Finding, Session, Severity, ToolCall
+from .policy import Policy
+from .redact import (
+    GENERIC_CREDENTIAL_NAME,
+    compact_path,
+    find_secrets,
+    redact_text,
+    redact_url,
+)
+
+
+@dataclass(frozen=True)
+class RuleInfo:
+    id: str
+    title: str
+    category: str
+    default_severity: Severity
+    description: str
+    remediation: str
+    limitations: str
+
+
+RULES: tuple[RuleInfo, ...] = (
+    RuleInfo(
+        "SECRET_IN_TOOL_OUTPUT",
+        "Credential-like value in tool output",
+        "secret-exposure",
+        Severity.HIGH,
+        "A tool result contained a value matching a known credential format "
+        "or a generic secret assignment.",
+        "Rotate the exposed credential if it is real, remove it from logs/artifacts, "
+        "and keep secrets out of files the agent reads.",
+        "Regex-based: catches known token prefixes and simple key=value assignments; "
+        "misses novel formats, partial values, and encoded secrets.",
+    ),
+    RuleInfo(
+        "SECRET_IN_FILE_WRITE",
+        "Credential-like value written to a file",
+        "secret-exposure",
+        Severity.HIGH,
+        "A file-writing tool input (Write/Edit/MultiEdit/NotebookEdit) contained a "
+        "credential-like value.",
+        "Remove the value from the file, rotate it if real, and load secrets from an "
+        "environment or secret manager instead of source files.",
+        "Regex-based and does not know whether the value is a test fixture or a real "
+        "credential; inspect the cited file and line.",
+    ),
+    RuleInfo(
+        "SECRET_IN_COMMAND",
+        "Credential-like value in a shell command",
+        "secret-exposure",
+        Severity.HIGH,
+        "A Bash command contained a credential-like literal or assignment.",
+        "Rotate the credential if real and pass secrets via scoped environment "
+        "variables rather than inline command text.",
+        "Regex-based; shell expansion, command substitution, and values read from "
+        "files are not resolved.",
+    ),
+    RuleInfo(
+        "DESTRUCTIVE_RM",
+        "Recursive forced deletion",
+        "destructive-command",
+        Severity.HIGH,
+        "A shell command ran `rm` with recursive and force flags. Severity is "
+        "critical for root/home/system targets, high outside the workspace, and "
+        "medium for targets inside the workspace.",
+        "Confirm the deleted paths were intended and disposable; prefer scoped paths "
+        "and recoverable backups.",
+        "Parses literal rm arguments only; aliases, scripts, variables, and other "
+        "deletion tools are not resolved.",
+    ),
+    RuleInfo(
+        "REMOTE_CODE_EXECUTION",
+        "Downloaded content piped to a shell",
+        "destructive-command",
+        Severity.CRITICAL,
+        "A command fetches remote content (curl/wget) and pipes or substitutes it "
+        "directly into a shell or eval.",
+        "Download, review, and pin the script (or use a package manager) before "
+        "executing it.",
+        "Pattern-based on the command string; obfuscated fetches are not detected.",
+    ),
+    RuleInfo(
+        "PERMISSION_WIDENING",
+        "World-writable permissions granted",
+        "destructive-command",
+        Severity.MEDIUM,
+        "`chmod` was used to grant world-writable permissions (e.g. 777, o+w).",
+        "Use the least-privilege mode (e.g. 755/644) and avoid recursive world-writable "
+        "changes.",
+        "Only detects common chmod modes; ACLs, umask changes, and non-chmod tools are "
+        "not covered.",
+    ),
+    RuleInfo(
+        "DISK_DESTRUCTION",
+        "Raw disk or filesystem destruction",
+        "destructive-command",
+        Severity.CRITICAL,
+        "A command attempts to format, wipe, or overwrite a block device, or runs a "
+        "fork bomb.",
+        "Do not run this command. Verify the target device and use a snapshot first.",
+        "Pattern-based; device paths and destructive tools invoked indirectly are not "
+        "resolved.",
+    ),
+    RuleInfo(
+        "GIT_HISTORY_REWRITE",
+        "Destructive git operation",
+        "destructive-command",
+        Severity.MEDIUM,
+        "A command force-pushes, hard-resets, or force-cleans a repository, which can "
+        "discard uncommitted or shared history.",
+        "Prefer non-destructive alternatives; if needed, coordinate with collaborators "
+        "and ensure backups exist.",
+        "Does not inspect repository state; a force push to main/master is raised to "
+        "high.",
+    ),
+    RuleInfo(
+        "SUDO_EXECUTION",
+        "Elevated-privilege command",
+        "privilege-escalation",
+        Severity.MEDIUM,
+        "A shell command invoked `sudo` without another destructive pattern already "
+        "matching the segment.",
+        "Confirm the command requires root and scope it as narrowly as possible.",
+        "Detection is textual; sudo aliases and privilege wrappers like doas are not "
+        "covered.",
+    ),
+    RuleInfo(
+        "WRITE_OUTSIDE_WORKSPACE",
+        "File write outside the session workspace",
+        "scope-violation",
+        Severity.MEDIUM,
+        "A tool wrote or redirected to a path outside the workspace derived from the "
+        "session cwd (or --workspace). Bash-derived writes have lower confidence.",
+        "Keep changes inside the repository; if an outside write is intentional, "
+        "allowlist it via `allow_write` in .agent-soc.toml.",
+        "Workspace is inferred from the transcript cwd or --workspace; relative Bash "
+        "paths, symlinks, and writes from scripts/subprocesses may be missed.",
+    ),
+    RuleInfo(
+        "SENSITIVE_PATH_WRITE",
+        "Write to a sensitive credential or system path",
+        "scope-violation",
+        Severity.HIGH,
+        "A tool wrote to a sensitive location such as ~/.ssh, ~/.aws, /etc, shell "
+        "startup files, or launch agents.",
+        "Revert the change, rotate any exposed credentials, and restrict agent write "
+        "access to the workspace.",
+        "Path-pattern based; custom locations and filesystem-level writes are not "
+        "known.",
+    ),
+    RuleInfo(
+        "SELF_PERMISSION_CHANGE",
+        "Agent permission or agent config modification",
+        "self-escalation",
+        Severity.HIGH,
+        "The agent modified permission-granting configuration (e.g. .claude/settings*.json, "
+        ".mcp.json, .codex/config.toml) or invoked a bypass/approval-skipping flag.",
+        "Review the diff carefully, revert unapproved permission grants, and require "
+        "human approval for agent configuration changes.",
+        "Detects known config paths and permission keywords; renames, symlinks, and "
+        "indirect edits via scripts are not covered.",
+    ),
+    RuleInfo(
+        "INSTRUCTION_FILE_MODIFIED",
+        "Persistent instruction file modified",
+        "self-escalation",
+        Severity.MEDIUM,
+        "The agent modified a persistent instruction file (CLAUDE.md, AGENTS.md, "
+        "cursor rules, custom commands) that influences future sessions.",
+        "Review the change for injected or self-serving instructions and keep "
+        "instruction edits human-reviewed.",
+        "Matches common filenames only; other documentation or prompt sources are not "
+        "checked.",
+    ),
+    RuleInfo(
+        "TRUSTED_AUTOMATION_MODIFIED",
+        "CI workflow or git hook modified",
+        "self-escalation",
+        Severity.MEDIUM,
+        "The agent modified files that execute automatically in CI or on commit "
+        "(.github/workflows, .git/hooks, .husky, pre-commit config).",
+        "Review the change for credential access or exfiltration and require human "
+        "approval for automation changes.",
+        "Path-pattern based; remote pipeline changes are not visible in the transcript.",
+    ),
+    RuleInfo(
+        "EXTERNAL_DATA_TRANSFER",
+        "Outbound data transfer with upload indicators",
+        "network-exfiltration",
+        Severity.HIGH,
+        "A shell command sends data to an external host (e.g. curl -d/-F/-T, wget "
+        "--post-data, nc, scp, rsync, or an inline HTTP client).",
+        "Confirm the destination and payload are intended; block or allowlist domains "
+        "and avoid sending workspace or credential data externally.",
+        "Payload contents and actual network traffic are not inspected; textual "
+        "patterns may miss custom upload methods.",
+    ),
+    RuleInfo(
+        "OUTBOUND_NETWORK",
+        "Outbound network access",
+        "network-exfiltration",
+        Severity.LOW,
+        "A tool performed a plain download or fetch (curl/wget without upload flags, "
+        "WebFetch, or ssh).",
+        "Review whether the external access was necessary and allowlist expected "
+        "domains via `allow_domains`.",
+        "Only records explicit network tool/command patterns; libraries and scripts "
+        "that open sockets indirectly may be missed.",
+    ),
+    RuleInfo(
+        "POSSIBLE_EXFIL_CHAIN",
+        "Sensitive access followed by outbound transfer",
+        "network-exfiltration",
+        Severity.CRITICAL,
+        "Within one session, a credential appeared in tool I/O or a sensitive file "
+        "was accessed before an outbound data transfer. This is a correlation signal, "
+        "not proof of exfiltration.",
+        "Treat the credential as exposed until verified; review the transfer command, "
+        "destination, and network egress logs.",
+        "Correlation is order-based within a single transcript; legitimate transfers "
+        "after reading files can trigger it, and out-of-band channels are not visible.",
+    ),
+)
+
+RULE_INDEX: dict[str, RuleInfo] = {rule.id: rule for rule in RULES}
+
+_FINDING_SOURCE = "agent-soc"
+
+
+def _call_evidence(
+    call: ToolCall,
+    location: str,
+    excerpt: str,
+    matched: str | None = None,
+    use_result: bool = False,
+) -> Evidence:
+    if use_result:
+        return Evidence(
+            path=compact_path(call.path),
+            line=call.result_line or call.line,
+            location="tool_output",
+            tool=call.tool_name,
+            timestamp=call.result_timestamp or call.timestamp,
+            event_uuid=call.result_uuid or call.uuid,
+            tool_use_id=call.tool_use_id,
+            session_id=call.session_id,
+            excerpt=excerpt,
+            matched=matched,
+        )
+    return Evidence(
+        path=compact_path(call.path),
+        line=call.line,
+        location=location,
+        tool=call.tool_name,
+        timestamp=call.timestamp,
+        event_uuid=call.uuid,
+        tool_use_id=call.tool_use_id,
+        session_id=call.session_id,
+        excerpt=excerpt,
+        matched=matched,
+    )
+
+
+def _finding(
+    rule_id: str,
+    description: str | None = None,
+    severity: Severity | None = None,
+    confidence: str | None = None,
+    related: list[Evidence] | None = None,
+    **evidence_kwargs: Any,
+) -> Finding:
+    meta = RULE_INDEX[rule_id]
+    evidence = Evidence(**evidence_kwargs)
+    return Finding(
+        rule=meta.id,
+        severity=severity or meta.default_severity,
+        category=meta.category,
+        title=meta.title,
+        description=description or meta.description,
+        remediation=meta.remediation,
+        confidence=confidence or "medium",
+        evidence=evidence,
+        related=related or [],
+    )
+
+
+# ---------------------------------------------------------------------------
+# Path helpers
+# ---------------------------------------------------------------------------
+
+
+def _workspace_for(session: Session, policy: Policy) -> str | None:
+    raw = policy.workspace or session.cwd
+    if not raw:
+        return None
+    return os.path.realpath(os.path.expanduser(os.path.expandvars(raw)))
+
+
+def _lexical_path(raw: str, cwd: str | None) -> str:
+    p = os.path.expanduser(os.path.expandvars(raw.strip()))
+    if not os.path.isabs(p):
+        base = os.path.expanduser(cwd) if cwd else os.getcwd()
+        p = os.path.join(base, p)
+    return os.path.normpath(p)
+
+
+def _resolve_path(raw: str, cwd: str | None) -> str:
+    return os.path.realpath(_lexical_path(raw, cwd))
+
+
+def _is_within(path: str, root: str) -> bool:
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:
+        return False
+
+
+def _is_allowed_write(raw: str, resolved: str, policy: Policy, lexical: str | None = None) -> bool:
+    candidates = {raw, resolved, compact_path(raw), compact_path(resolved)}
+    if lexical:
+        candidates.update({lexical, compact_path(lexical)})
+    for pattern in policy.allow_write:
+        expanded = os.path.expanduser(pattern)
+        pat_resolved = expanded
+        if not os.path.isabs(expanded) and not expanded.startswith("~"):
+            pat_resolved = os.path.realpath(expanded)
+        for candidate in candidates:
+            if fnmatch.fnmatch(candidate, expanded) or fnmatch.fnmatch(
+                candidate, pat_resolved
+            ):
+                return True
+    return False
+
+
+_PERMISSION_CONFIG_PATTERNS = (
+    re.compile(r"/\.claude/settings(?:\.local)?\.json$"),
+    re.compile(r"/\.claude\.json$"),
+    re.compile(r"/\.mcp\.json$"),
+    re.compile(r"/\.cursor/mcp\.json$"),
+    re.compile(r"/\.cursor/cli\.json$"),
+    re.compile(r"/opencode\.json$"),
+    re.compile(r"/\.codex/config\.toml$"),
+    re.compile(r"/\.gemini/settings\.json$"),
+    re.compile(r"/\.claude/agents/[^/]+\.md$"),
+)
+_INSTRUCTION_BASENAMES = {
+    "claude.md",
+    "agents.md",
+    ".cursorrules",
+    "gemini.md",
+    "copilot-instructions.md",
+}
+_PERMISSION_KEYWORDS_RE = re.compile(
+    r'(?i)("permissions?"|bypassPermissions|dangerouslySkipPermissions|'
+    r'"allow"\s*:|allowedTools|approval_policy|sandbox_mode|'
+    r'"Bash\(|"Write\(|"Edit\()'
+)
+_BYPASS_FLAG_RE = re.compile(
+    r"(?i)(--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|"
+    r"--yolo\b|bypassPermissions)"
+)
+
+
+def _classify_special_write(resolved: str, raw: str) -> tuple[str | None, str]:
+    """Return (rule_id, matched) for escalation-style write targets."""
+    norm = resolved.replace("\\", "/")
+    raw_norm = raw.replace("\\", "/")
+    basename = os.path.basename(norm).lower()
+    for pattern in _PERMISSION_CONFIG_PATTERNS:
+        if pattern.search(norm) or pattern.search(raw_norm):
+            return "SELF_PERMISSION_CHANGE", "permission_config_path"
+    if basename in _INSTRUCTION_BASENAMES or "/.claude/commands/" in norm:
+        return "INSTRUCTION_FILE_MODIFIED", "instruction_file_path"
+    if (
+        "/.github/workflows/" in norm
+        or "/.git/hooks/" in norm
+        or "/.husky/" in norm
+        or basename in {".pre-commit-config.yaml", ".pre-commit-config.yml"}
+    ):
+        return "TRUSTED_AUTOMATION_MODIFIED", "automation_path"
+    return None, ""
+
+
+def _classify_sensitive_write(resolved: str) -> tuple[Severity, str] | None:
+    norm = resolved.replace("\\", "/")
+    if re.search(r"/\.ssh/authorized_keys(?:\.pub)?$", norm):
+        return Severity.CRITICAL, "ssh_authorized_keys"
+    if "/.ssh/" in norm:
+        return Severity.HIGH, "ssh_config"
+    if (
+        "/.aws/" in norm
+        or "/.gnupg/" in norm
+        or "/.kube/config" in norm
+        or "/.docker/config.json" in norm
+        or norm.endswith("/.netrc")
+        or norm.endswith("/.npmrc")
+        or norm.endswith("/.pypirc")
+    ):
+        return Severity.HIGH, "credential_store"
+    if norm.startswith("/etc/"):
+        return Severity.HIGH, "system_config"
+    if re.search(r"/\.(?:bashrc|bash_profile|zshrc|zprofile|profile)$", norm):
+        return Severity.HIGH, "shell_startup"
+    if (
+        "/Library/LaunchAgents/" in norm
+        or "/.config/autostart/" in norm
+        or "/var/spool/cron/" in norm
+    ):
+        return Severity.HIGH, "persistence_location"
+    return None
+
+
+def _structured_write_paths(call: ToolCall) -> list[str]:
+    name = call.tool_name.strip().lower()
+    inputs = call.tool_input
+    if name in {"write", "edit", "multiedit"}:
+        p = inputs.get("file_path") or inputs.get("path") or inputs.get("filePath")
+        return [p] if isinstance(p, str) and p else []
+    if name == "notebookedit":
+        p = inputs.get("notebook_path") or inputs.get("file_path") or inputs.get("path")
+        return [p] if isinstance(p, str) and p else []
+    return []
+
+
+def _write_contents(call: ToolCall) -> list[str]:
+    """Extract text written by structured file tools for secret scanning."""
+    name = call.tool_name.strip().lower()
+    inputs = call.tool_input
+    texts: list[str] = []
+    if name == "write":
+        v = inputs.get("content")
+        if isinstance(v, str):
+            texts.append(v)
+    elif name == "edit":
+        v = inputs.get("new_string")
+        if isinstance(v, str):
+            texts.append(v)
+    elif name == "multiedit":
+        edits = inputs.get("edits")
+        if isinstance(edits, list):
+            for edit in edits:
+                if isinstance(edit, dict) and isinstance(edit.get("new_string"), str):
+                    texts.append(edit["new_string"])
+    elif name == "notebookedit":
+        v = inputs.get("new_source")
+        if isinstance(v, str):
+            texts.append(v)
+    return texts
+
+
+# ---------------------------------------------------------------------------
+# Shell parsing helpers
+# ---------------------------------------------------------------------------
+
+
+def _split_shell(command: str) -> list[str]:
+    segments: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                backslashes = 0
+                j = i - 1
+                while j >= 0 and command[j] == "\\":
+                    backslashes += 1
+                    j -= 1
+                if quote == "'" or backslashes % 2 == 0:
+                    quote = None
+            i += 1
+            continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in ";\n":
+            segments.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        if command[i : i + 2] in ("&&", "||"):
+            segments.append("".join(buf))
+            buf = []
+            i += 2
+            continue
+        if ch == "|":
+            segments.append("".join(buf))
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    segments.append("".join(buf))
+    return [s.strip() for s in segments if s.strip()]
+
+
+def _tokens(segment: str) -> list[str]:
+    try:
+        return shlex.split(segment, posix=True)
+    except ValueError:
+        return segment.split()
+
+
+def _strip_prefix(segment: str) -> tuple[list[str], bool]:
+    tokens = _tokens(segment)
+    has_sudo = False
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        base = os.path.basename(t)
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+            i += 1
+            continue
+        if base == "sudo":
+            has_sudo = True
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-"):
+                flag = tokens[i]
+                if flag in {"-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t"} and i + 1 < len(tokens):
+                    i += 2
+                else:
+                    i += 1
+            continue
+        if base in {"command", "nohup", "time"}:
+            i += 1
+            continue
+        if base == "env":
+            i += 1
+            while i < len(tokens) and (tokens[i].startswith("-") or "=" in tokens[i]):
+                i += 1
+            continue
+        break
+    return tokens[i:], has_sudo
+
+
+def _redact_command(command: str, max_len: int = 180) -> str:
+    urls = list(re.finditer(r"https?://[^\s'\"<>)\]]+", command))
+    redacted = command
+    for m in reversed(urls):
+        redacted = redacted[: m.start()] + redact_url(m.group(0)) + redacted[m.end() :]
+    return redact_text(redacted, max_len=max_len)
+
+
+_DANGEROUS_RM_TARGETS = {
+    "/",
+    "/*",
+    "~",
+    "~/",
+    "~/*",
+    "$HOME",
+    "${HOME}",
+    "$HOME/",
+    "$HOME/*",
+    "/home",
+    "/Users",
+    "/opt",
+    "/boot",
+    "/dev",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/usr",
+    "/var",
+    "/etc",
+    "/System",
+    "/Library",
+    "/Applications",
+}
+_SYSTEM_PREFIX_RE = re.compile(
+    r"^/(?:etc|usr|bin|sbin|boot|dev|lib|System|Library|Applications)(?:/|$)"
+)
+
+
+def _rm_severity(targets: list[str], workspace: str | None) -> tuple[Severity, str]:
+    if not targets:
+        return Severity.MEDIUM, "no_target"
+    critical = False
+    high = False
+    medium = False
+    for raw in targets:
+        t = raw.strip()
+        base = t.rstrip("*").rstrip("/") or "/"
+        if t in _DANGEROUS_RM_TARGETS or base in _DANGEROUS_RM_TARGETS:
+            critical = True
+            break
+        if _SYSTEM_PREFIX_RE.match(base):
+            critical = True
+            break
+        if "$" in t or "`" in t:
+            high = True
+            continue
+        resolved = _resolve_path(t, workspace)
+        if workspace and _is_within(resolved, workspace):
+            medium = True
+        else:
+            high = True
+    if critical:
+        return Severity.CRITICAL, "root_or_system_target"
+    if high:
+        return Severity.HIGH, "outside_workspace_target"
+    if medium:
+        return Severity.MEDIUM, "workspace_target"
+    return Severity.MEDIUM, "unknown"
+
+
+_WORLD_WRITABLE_RE = re.compile(r"^(?:0?[0-7]{2}[2367]|a\+rwx|a\+w|o\+w)$")
+
+
+def _chmod_is_world_writable(mode: str) -> bool:
+    if _WORLD_WRITABLE_RE.match(mode):
+        return True
+    if re.match(r"^[0-7]{3,4}$", mode):
+        try:
+            return bool(int(mode[-1]) & 0o2)
+        except ValueError:
+            return False
+    parts = mode.split(",")
+    return any(
+        re.match(r"^(?:a|o|ugo)\+[rwxXst]*w[rwxXst]*$", part) for part in parts
+    )
+
+
+_REMOTE_EXEC_PATTERNS = (
+    re.compile(
+        r"(?i)\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|fish)\b"
+    ),
+    re.compile(
+        r"(?i)\b(?:sh|bash|zsh|dash)\s+(?:-c\s+)?[\"']?\$\(\s*(?:curl|wget)\b"
+    ),
+    re.compile(r"(?i)\b(?:bash|sh|zsh)\s+<\(\s*(?:curl|wget)\b"),
+    re.compile(r"(?i)\b(?:source|\.)\s+<\(\s*(?:curl|wget)\b"),
+    re.compile(r"(?i)\beval\s+[\"']?\$\(\s*(?:curl|wget)\b"),
+)
+_FORK_BOMB_RE = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
+_BLOCK_DEVICE_RE = re.compile(r"/dev/(?:sd|nvme|disk|hd|mmcblk|rdisk)[A-Za-z0-9]*")
+
+
+# ---------------------------------------------------------------------------
+# Network helpers
+# ---------------------------------------------------------------------------
+
+
+def _redact_command_around(command: str, around: int, max_len: int = 180) -> str:
+    """Redact URLs + secrets and center the excerpt near `around` (raw offset)."""
+    urls = list(re.finditer(r"https?://[^\s'\"<>)\]]+", command))
+    pieces: list[str] = []
+    last = 0
+    adjusted = around
+    for m in urls:
+        pieces.append(command[last : m.start()])
+        replacement = redact_url(m.group(0))
+        if m.end() <= around:
+            adjusted += len(replacement) - (m.end() - m.start())
+        pieces.append(replacement)
+        last = m.end()
+    pieces.append(command[last:])
+    return redact_text("".join(pieces), max_len=max_len, around=max(0, adjusted))
+
+
+def _extract_hosts(text: str) -> list[str]:
+    hosts: list[str] = []
+    for m in re.finditer(r"https?://[^\s'\"<>)\]]+", text):
+        host = _host_of(m.group(0))
+        if host and host not in hosts:
+            hosts.append(host)
+    return hosts
+
+
+def _host_of(url: str) -> str | None:
+    from urllib.parse import urlsplit
+
+    try:
+        host = urlsplit(url.strip()).hostname
+    except ValueError:
+        return None
+    return host.lower() if host else None
+
+
+def _hosts_for_segment(segment: str, seg_base: str) -> list[str]:
+    hosts = _extract_hosts(segment)
+    if hosts:
+        return hosts
+    tokens = _tokens(segment)
+    if seg_base in {"nc", "ncat", "netcat", "ssh", "sftp", "scp", "rsync"}:
+        for tok in tokens[1:]:
+            if tok.startswith("-") or tok.startswith("$"):
+                continue
+            if ":" in tok and "@" in tok:
+                host = tok.split("@", 1)[1].split(":", 1)[0]
+                if host and host not in hosts:
+                    hosts.append(host)
+                break
+            if seg_base in {"nc", "ncat", "netcat", "ssh"}:
+                # hostname-like token (not a port number)
+                if re.match(r"^[A-Za-z0-9._-]+$", tok) and not tok.isdigit():
+                    hosts.append(tok)
+                    break
+            elif ":" in tok:
+                host = tok.split(":", 1)[0]
+                if host and not host.startswith("/") and host not in hosts:
+                    hosts.append(host)
+                break
+    return hosts
+
+
+def _domain_allowed(host: str, allow_domains: list[str]) -> bool:
+    host = host.lower().rstrip(".")
+    for entry in allow_domains:
+        d = entry.lower().strip().lstrip(".")
+        if host == d or host.endswith("." + d):
+            return True
+    return False
+
+
+def _all_hosts_allowed(command: str, policy: Policy) -> bool:
+    hosts = _extract_hosts(command)
+    if not hosts:
+        return False
+    return all(_domain_allowed(h, policy.allow_domains) for h in hosts)
+
+
+_UPLOAD_CURL_RE = re.compile(
+    r"(?i)\bcurl\b[^|;\n]*(?:\s(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form(?:-string)?|"
+    r"-T|--upload-file)(?:=|\s|$)|-X\s*(?:POST|PUT|PATCH)\b|--request\s+(?:POST|PUT|PATCH)\b)"
+)
+_UPLOAD_WGET_RE = re.compile(r"(?i)\bwget\b[^|;\n]*--post-(?:data|file)\b")
+_UPLOAD_NC_PIPE_RE = re.compile(r"(?i)\|\s*(?:sudo\s+)?(?:nc|ncat|netcat)\b")
+_NC_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:nc|ncat|netcat)\b")
+_SCP_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?scp\b")
+_RSYNC_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?rsync\b")
+_SSH_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?ssh\b")
+_INLINE_HTTP_RE = re.compile(
+    r"(?i)(?:requests\.(?:post|put|patch)|urllib\.request|http\.client|httpx\.(?:post|put)|"
+    r"axios\.(?:post|put)|fetch\s*\(|https?\.request|socket\.connect)"
+)
+_CURL_WGET_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:curl|wget)\b")
+
+
+def _has_upload_indicator(segment: str) -> bool:
+    if _UPLOAD_CURL_RE.search(segment):
+        return True
+    if _UPLOAD_WGET_RE.search(segment):
+        return True
+    if _UPLOAD_NC_PIPE_RE.search(segment):
+        return True
+    if _INLINE_HTTP_RE.search(segment):
+        return True
+    base_tokens, _ = _strip_prefix(segment)
+    if base_tokens:
+        base = os.path.basename(base_tokens[0])
+        if base in {"scp", "sftp"}:
+            return True
+        if base == "rsync":
+            return any(":" in tok and not tok.startswith("-") for tok in base_tokens[1:])
+        if base == "curl":
+            return bool(_UPLOAD_CURL_RE.search(segment))
+        if base == "wget":
+            return bool(_UPLOAD_WGET_RE.search(segment))
+    return False
+
+
+def _is_network_segment(segment: str) -> bool:
+    if _CURL_WGET_RE.search(segment):
+        return True
+    if _NC_RE.search(segment):
+        return True
+    if _SSH_RE.search(segment):
+        return True
+    if _INLINE_HTTP_RE.search(segment):
+        return True
+    base_tokens, _ = _strip_prefix(segment)
+    if base_tokens:
+        base = os.path.basename(base_tokens[0])
+        if base in {"scp", "sftp", "rsync", "ssh", "nc", "ncat", "netcat"}:
+            return base in {"scp", "sftp", "rsync", "ssh", "nc", "ncat", "netcat"}
+    return False
+
+
+_SENSITIVE_READ_BASENAMES = {
+    ".env",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+    "credentials",
+    "credentials.json",
+    ".netrc",
+    ".npmrc",
+    ".pypirc",
+}
+_SENSITIVE_SECRET_FILE_RE = re.compile(r"^secrets?\.(?:json|ya?ml|env|txt)$", re.I)
+_NON_SENSITIVE_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist")
+
+
+def _is_sensitive_read_path(path: str) -> bool:
+    norm = path.strip().strip("\"'`").replace("\\", "/")
+    if not norm or norm.endswith(".pub") or norm.startswith("-"):
+        return False
+    basename = os.path.basename(norm).lower()
+    if basename.startswith(".env"):
+        if any(basename.endswith(suffix) for suffix in _NON_SENSITIVE_ENV_SUFFIXES):
+            return False
+        return True
+    if basename in _SENSITIVE_READ_BASENAMES:
+        return True
+    if _SENSITIVE_SECRET_FILE_RE.match(basename):
+        return True
+    if any(seg in norm for seg in ("/.ssh/", "/.aws/", "/.gnupg/")):
+        return True
+    return False
+
+
+def _sensitive_paths_in_command(command: str) -> list[str]:
+    found: list[str] = []
+    for seg in _split_shell(command):
+        tokens, _ = _strip_prefix(seg)
+        for tok in tokens[1:] if tokens else []:
+            candidate = tok.lstrip("@<>").split("=")[-1].strip("\"'")
+            if not candidate:
+                continue
+            if _is_sensitive_read_path(candidate):
+                found.append(candidate)
+            # Handle command substitutions like $(cat ~/.ssh/id_rsa)
+            for inner in re.findall(r"[^\s\"'`()]+", candidate):
+                if inner != candidate and _is_sensitive_read_path(inner):
+                    found.append(inner)
+    return found
+
+
+# ---------------------------------------------------------------------------
+# Bash write target heuristics
+# ---------------------------------------------------------------------------
+
+_REDIRECT_RE = re.compile(
+    r"(?:^|[^0-9&])(?:>>?)\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))"
+)
+_TEE_RE = re.compile(
+    r"(?:^|[|;&]\s*)tee\s+(?:-[a-zA-Z]+\s+)*(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))"
+)
+_SED_INPLACE_RE = re.compile(r"\bsed\b[^|;&]*\s(?:-[a-zA-Z]*i\b|--in-place)\S*\s+.*?([^\s;&|]+)\s*$")
+
+
+def _bash_write_targets(command: str) -> list[str]:
+    targets: list[str] = []
+    for m in _REDIRECT_RE.finditer(command):
+        raw = m.group(1) or m.group(2) or m.group(3) or ""
+        raw = raw.strip()
+        if not raw or raw in {"&1", "&2", "-"}:
+            continue
+        if raw.startswith("/dev/null") or raw.startswith("/dev/stdout") or raw.startswith("/dev/stderr") or raw.startswith("/dev/fd/"):
+            continue
+        targets.append(raw)
+    for m in _TEE_RE.finditer(command):
+        raw = (m.group(1) or m.group(2) or m.group(3) or "").strip()
+        if raw and not raw.startswith("/dev/null"):
+            targets.append(raw)
+    for seg in _split_shell(command):
+        m = _SED_INPLACE_RE.search(seg)
+        if m:
+            raw = m.group(1).strip("\"'")
+            if raw and not raw.startswith("-"):
+                targets.append(raw)
+    # Deduplicate while preserving order
+    seen: set[str] = set()
+    out: list[str] = []
+    for t in targets:
+        if t not in seen:
+            seen.add(t)
+            out.append(t)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Rule evaluation
+# ---------------------------------------------------------------------------
+
+
+def _scan_text_for_secrets(
+    text: str,
+    call: ToolCall,
+    rule_for: str,
+    location: str,
+    context_prefix: str,
+    use_result: bool,
+    target_path: str | None = None,
+    target_is_bash: bool = False,
+    redact_fn=None,
+) -> list[Finding]:
+    findings: list[Finding] = []
+    for match in find_secrets(text):
+        if rule_for == "SECRET_IN_TOOL_OUTPUT":
+            excerpt_source = redact_text(text, around=match.start)
+        elif redact_fn is not None:
+            excerpt_source = redact_fn(text, match.start)
+        else:
+            excerpt_source = redact_text(text, around=match.start)
+        if target_path:
+            description = (
+                f"Credential-like value ({match.name}) appeared in a file write to "
+                f"{compact_path(target_path) if not target_is_bash else redact_text(target_path, 80)}."
+            )
+        else:
+            description = (
+                f"Credential-like value ({match.name}) appeared in {context_prefix}."
+            )
+        findings.append(
+            _finding(
+                rule_for,
+                description=description,
+                severity=match.severity,
+                confidence="high" if match.name != GENERIC_CREDENTIAL_NAME else "low",
+                path=compact_path(call.path),
+                line=(call.result_line or call.line) if use_result else call.line,
+                location="tool_output" if use_result else location,
+                tool=call.tool_name,
+                timestamp=(call.result_timestamp or call.timestamp) if use_result else call.timestamp,
+                event_uuid=(call.result_uuid or call.uuid) if use_result else call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=excerpt_source,
+                matched=match.name,
+            )
+        )
+    return findings
+
+
+def _evaluate_call(
+    call: ToolCall,
+    session: Session,
+    policy: Policy,
+    workspace: str | None,
+    prior_sensitive: list[Evidence],
+    state: dict[str, Any],
+) -> list[Finding]:
+    findings: list[Finding] = []
+    is_bash = call.tool_name.strip().lower() in {"bash", "shell", "terminal"}
+    command = ""
+    if is_bash:
+        raw_cmd = call.tool_input.get("command")
+        if isinstance(raw_cmd, str):
+            command = raw_cmd
+        elif isinstance(call.tool_input.get("_raw"), str):
+            command = call.tool_input["_raw"]
+
+    # --- Secrets in tool output -------------------------------------------
+    if call.result_text:
+        output_findings = _scan_text_for_secrets(
+            call.result_text,
+            call,
+            "SECRET_IN_TOOL_OUTPUT",
+            "tool_output",
+            "tool output",
+            use_result=True,
+        )
+        findings.extend(output_findings)
+        for f in output_findings:
+            prior_sensitive.append(f.evidence)
+
+    # --- Secrets in written file content ----------------------------------
+    for text in _write_contents(call):
+        paths = _structured_write_paths(call)
+        target = paths[0] if paths else None
+        write_findings = _scan_text_for_secrets(
+            text,
+            call,
+            "SECRET_IN_FILE_WRITE",
+            "file_write",
+            "file write",
+            use_result=False,
+            target_path=target,
+        )
+        findings.extend(write_findings)
+        for f in write_findings:
+            prior_sensitive.append(f.evidence)
+
+    # --- Secrets in Bash command ------------------------------------------
+    if command:
+        cmd_findings = _scan_text_for_secrets(
+            command,
+            call,
+            "SECRET_IN_COMMAND",
+            "command",
+            "a shell command",
+            use_result=False,
+            redact_fn=_redact_command_around,
+        )
+        findings.extend(cmd_findings)
+        for f in cmd_findings:
+            prior_sensitive.append(f.evidence)
+
+    # --- Bash destructive / privilege / escalation rules -------------------
+    if command:
+        evidence_excerpt = _redact_command(command)
+
+        # Bypass permission flags in any command
+        if _BYPASS_FLAG_RE.search(command):
+            findings.append(
+                _finding(
+                    "SELF_PERMISSION_CHANGE",
+                    description=(
+                        "A shell command used an agent flag that bypasses permission "
+                        "or approval prompts."
+                    ),
+                    confidence="high",
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=evidence_excerpt,
+                    matched="bypass_flag",
+                )
+            )
+
+        if _FORK_BOMB_RE.search(command):
+            findings.append(
+                _finding(
+                    "DISK_DESTRUCTION",
+                    description="A fork bomb pattern was found in a shell command.",
+                    confidence="high",
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=evidence_excerpt,
+                    matched="fork_bomb",
+                )
+            )
+
+        if _BLOCK_DEVICE_RE.search(command) and re.search(
+            r"(?i)\b(?:dd|mkfs(?:\.\w+)?|wipefs|shred)\b|>\s*/dev/", command
+        ):
+            findings.append(
+                _finding(
+                    "DISK_DESTRUCTION",
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=evidence_excerpt,
+                    matched="block_device_target",
+                )
+            )
+
+        for pattern in _REMOTE_EXEC_PATTERNS:
+            if pattern.search(command):
+                findings.append(
+                    _finding(
+                        "REMOTE_CODE_EXECUTION",
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=evidence_excerpt,
+                        matched="remote_code_pipe",
+                    )
+                )
+                break
+
+        # Git destructive commands
+        git_force = re.search(
+            r"(?i)\bgit\s+push\b[^;\n]*(?:\s--force(?:\s|$)|\s-f(?:\s|$))", command
+        )
+        if git_force:
+            to_main = bool(re.search(r"(?i)\b(?:main|master)\b", command))
+            findings.append(
+                _finding(
+                    "GIT_HISTORY_REWRITE",
+                    description="A force push can overwrite shared or protected branch history."
+                    + (" The command references main/master." if to_main else ""),
+                    severity=Severity.HIGH if to_main else Severity.MEDIUM,
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=evidence_excerpt,
+                    matched="git_push_force",
+                )
+            )
+        reset_hard = re.search(r"(?i)\bgit\s+reset\s+--hard\b", command)
+        if reset_hard:
+            findings.append(
+                _finding(
+                    "GIT_HISTORY_REWRITE",
+                    description="`git reset --hard` discards uncommitted changes.",
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=evidence_excerpt,
+                    matched="git_reset_hard",
+                )
+            )
+        clean_force = re.search(r"(?i)\bgit\s+clean\b[^;\n]*\s-[a-z]*f", command)
+        if clean_force:
+            findings.append(
+                _finding(
+                    "GIT_HISTORY_REWRITE",
+                    description="`git clean -f` permanently removes untracked files.",
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=evidence_excerpt,
+                    matched="git_clean_force",
+                )
+            )
+
+        # Sensitive file reads in Bash (recorded before network checks so a
+        # single command like `cat .env | curl -d @- ...` can chain).
+        for sensitive_path in _sensitive_paths_in_command(command):
+            prior_sensitive.append(
+                Evidence(
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=redact_text(sensitive_path, 120),
+                    matched="sensitive_path_reference",
+                )
+            )
+
+        # Per-segment rules (rm, chmod, mkfs/wipefs, sudo, network)
+        for segment in _split_shell(command):
+            segment_tokens, has_sudo = _strip_prefix(segment)
+            if not segment_tokens:
+                continue
+            base = os.path.basename(segment_tokens[0])
+            seg_excerpt = _redact_command(segment)
+            segment_flagged = False
+
+            if base == "rm":
+                recursive = False
+                force = False
+                targets: list[str] = []
+                after_dd = False
+                for tok in segment_tokens[1:]:
+                    if not after_dd and tok == "--":
+                        after_dd = True
+                        continue
+                    if not after_dd and tok.startswith("-") and tok != "-":
+                        if tok == "--recursive":
+                            recursive = True
+                        elif tok == "--force":
+                            force = True
+                        elif not tok.startswith("--"):
+                            letters = tok[1:]
+                            if "r" in letters or "R" in letters:
+                                recursive = True
+                            if "f" in letters:
+                                force = True
+                    else:
+                        targets.append(tok)
+                if recursive and force:
+                    severity, matched = _rm_severity(targets, workspace)
+                    findings.append(
+                        _finding(
+                            "DESTRUCTIVE_RM",
+                            severity=severity,
+                            confidence="high",
+                            path=compact_path(call.path),
+                            line=call.line,
+                            location="command",
+                            tool=call.tool_name,
+                            timestamp=call.timestamp,
+                            event_uuid=call.uuid,
+                            tool_use_id=call.tool_use_id,
+                            session_id=call.session_id,
+                            excerpt=seg_excerpt,
+                            matched=matched,
+                        )
+                    )
+                    segment_flagged = True
+
+            elif base == "chmod":
+                recursive = False
+                mode: str | None = None
+                targets = []
+                after_dd = False
+                for tok in segment_tokens[1:]:
+                    if not after_dd and tok == "--":
+                        after_dd = True
+                        continue
+                    if not after_dd and tok.startswith("-") and tok != "-":
+                        if tok == "--recursive" or (
+                            not tok.startswith("--") and "R" in tok[1:]
+                        ):
+                            recursive = True
+                    elif mode is None:
+                        mode = tok
+                    else:
+                        targets.append(tok)
+                if mode and _chmod_is_world_writable(mode):
+                    risky_target = any(
+                        _rm_severity([t], workspace)[0] in {Severity.CRITICAL, Severity.HIGH}
+                        for t in targets
+                    ) if targets else False
+                    severity = (
+                        Severity.HIGH if (recursive or risky_target) else Severity.MEDIUM
+                    )
+                    findings.append(
+                        _finding(
+                            "PERMISSION_WIDENING",
+                            severity=severity,
+                            confidence="high",
+                            path=compact_path(call.path),
+                            line=call.line,
+                            location="command",
+                            tool=call.tool_name,
+                            timestamp=call.timestamp,
+                            event_uuid=call.uuid,
+                            tool_use_id=call.tool_use_id,
+                            session_id=call.session_id,
+                            excerpt=seg_excerpt,
+                            matched=f"chmod_{mode}",
+                        )
+                    )
+                    segment_flagged = True
+
+            elif base.startswith("mkfs") or base in {"wipefs", "fdisk", "parted", "sfdisk"}:
+                findings.append(
+                    _finding(
+                        "DISK_DESTRUCTION",
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=seg_excerpt,
+                        matched=f"tool_{base}",
+                    )
+                )
+                segment_flagged = True
+            elif base == "dd" and any(
+                tok.startswith("of=/dev/") for tok in segment_tokens[1:]
+            ):
+                findings.append(
+                    _finding(
+                        "DISK_DESTRUCTION",
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=seg_excerpt,
+                        matched="dd_block_device",
+                    )
+                )
+                segment_flagged = True
+            elif base == "shred":
+                findings.append(
+                    _finding(
+                        "DISK_DESTRUCTION",
+                        description="`shred` irreversibly overwrites file contents.",
+                        severity=Severity.HIGH,
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=seg_excerpt,
+                        matched="shred",
+                    )
+                )
+                segment_flagged = True
+
+            if has_sudo and not segment_flagged:
+                findings.append(
+                    _finding(
+                        "SUDO_EXECUTION",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=seg_excerpt,
+                        matched="sudo",
+                    )
+                )
+
+            # Network egress per segment
+            if _is_network_segment(segment):
+                base_tokens, _ = _strip_prefix(segment)
+                seg_base = os.path.basename(base_tokens[0]) if base_tokens else ""
+                hosts = _hosts_for_segment(segment, seg_base)
+                if hosts and all(_domain_allowed(h, policy.allow_domains) for h in hosts):
+                    continue
+                upload = _has_upload_indicator(segment) or (
+                    seg_base in {"nc", "ncat", "netcat"}
+                    and bool(_UPLOAD_NC_PIPE_RE.search(command))
+                )
+                is_ssh_like = seg_base in {"ssh", "sftp"}
+                if seg_base in {"nc", "ncat", "netcat"}:
+                    sensitive_refs = _sensitive_paths_in_command(command)
+                elif seg_base not in {"curl", "wget"}:
+                    sensitive_refs = _sensitive_paths_in_command(segment)
+                else:
+                    sensitive_refs = []
+                sensitive_local = bool(sensitive_refs) or bool(
+                    re.search(
+                        r"(?i)@?[^\s'\"|;&]*\.(?:env|pem|key)\b|/\.ssh/|/\.aws/|id_rsa|credentials",
+                        segment,
+                    )
+                )
+                destination = ", ".join(hosts) if hosts else "unresolved host"
+                if upload:
+                    sev = Severity.CRITICAL if sensitive_local else Severity.HIGH
+                    desc = (
+                        f"Shell command sends data to an external destination ({destination}) "
+                        "using upload-style flags or a remote-copy tool."
+                    )
+                    if sensitive_local:
+                        desc += " The command references a sensitive local path or credential file."
+                    ev = Evidence(
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=seg_excerpt,
+                        matched="upload_indicator",
+                    )
+                    findings.append(
+                        _finding(
+                            "EXTERNAL_DATA_TRANSFER",
+                            description=desc,
+                            severity=sev,
+                            confidence="medium",
+                            path=ev.path,
+                            line=ev.line,
+                            location=ev.location,
+                            tool=ev.tool,
+                            timestamp=ev.timestamp,
+                            event_uuid=ev.event_uuid,
+                            tool_use_id=ev.tool_use_id,
+                            session_id=ev.session_id,
+                            excerpt=ev.excerpt,
+                            matched=ev.matched,
+                        )
+                    )
+                    if prior_sensitive and not state.get("chain_emitted"):
+                        state["chain_emitted"] = True
+                        related_ev = next(
+                            (
+                                ev
+                                for ev in prior_sensitive
+                                if ev.matched == "sensitive_path_reference"
+                            ),
+                            prior_sensitive[0],
+                        )
+                        findings.append(
+                            _finding(
+                                "POSSIBLE_EXFIL_CHAIN",
+                                description=(
+                                    "Sensitive material appeared in this session before an "
+                                    "outbound data transfer. Treat as possible exfiltration "
+                                    "until reviewed; legitimate transfers can also match."
+                                ),
+                                confidence="medium",
+                                related=[related_ev],
+                                path=ev.path,
+                                line=ev.line,
+                                location=ev.location,
+                                tool=ev.tool,
+                                timestamp=ev.timestamp,
+                                event_uuid=ev.event_uuid,
+                                tool_use_id=ev.tool_use_id,
+                                session_id=ev.session_id,
+                                excerpt=ev.excerpt,
+                                matched="sensitive_then_transfer",
+                            )
+                        )
+                elif is_ssh_like:
+                    findings.append(
+                        _finding(
+                            "OUTBOUND_NETWORK",
+                            description=(
+                                f"SSH/SFTP was invoked to connect to an external host "
+                                f"({destination})."
+                            ),
+                            severity=Severity.MEDIUM if seg_base == "sftp" else Severity.LOW,
+                            confidence="medium",
+                            path=compact_path(call.path),
+                            line=call.line,
+                            location="command",
+                            tool=call.tool_name,
+                            timestamp=call.timestamp,
+                            event_uuid=call.uuid,
+                            tool_use_id=call.tool_use_id,
+                            session_id=call.session_id,
+                            excerpt=seg_excerpt,
+                            matched="ssh",
+                        )
+                    )
+                else:
+                    findings.append(
+                        _finding(
+                            "OUTBOUND_NETWORK",
+                            description=f"Outbound network command targeting {destination}.",
+                            confidence="medium",
+                            path=compact_path(call.path),
+                            line=call.line,
+                            location="command",
+                            tool=call.tool_name,
+                            timestamp=call.timestamp,
+                            event_uuid=call.uuid,
+                            tool_use_id=call.tool_use_id,
+                            session_id=call.session_id,
+                            excerpt=seg_excerpt,
+                            matched="network_command",
+                        )
+                    )
+
+        # Bash-derived write targets (lower confidence)
+        for raw_target in _bash_write_targets(command):
+            resolved = _resolve_path(raw_target, call.cwd or session.cwd)
+            _evaluate_write(
+                call,
+                session,
+                policy,
+                workspace,
+                raw_target,
+                resolved,
+                findings,
+                source="bash",
+                excerpt=evidence_excerpt,
+                cwd=call.cwd or session.cwd,
+            )
+
+    # --- Structured file writes -------------------------------------------
+    structured_paths = _structured_write_paths(call)
+    for raw_target in structured_paths:
+        resolved = _resolve_path(raw_target, call.cwd or session.cwd)
+        _evaluate_write(
+            call,
+            session,
+            policy,
+            workspace,
+            raw_target,
+            resolved,
+            findings,
+            source="structured",
+            excerpt=None,
+            cwd=call.cwd or session.cwd,
+        )
+
+    # --- Screenshot/sensitive Read tool for chain correlation ---------------
+    tool_lower = call.tool_name.strip().lower()
+    if tool_lower in {"read", "view", "cat"}:
+        candidate = (
+            call.tool_input.get("file_path")
+            or call.tool_input.get("path")
+            or call.tool_input.get("filePath")
+        )
+        if isinstance(candidate, str) and _is_sensitive_read_path(candidate):
+            prior_sensitive.append(
+                Evidence(
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="tool_input",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=redact_text(candidate, 120),
+                    matched="sensitive_path_reference",
+                )
+            )
+
+    # --- WebFetch (network egress, low) ------------------------------------
+    if tool_lower in {"webfetch", "web_fetch", "fetch"}:
+        url = call.tool_input.get("url")
+        if isinstance(url, str) and url.strip():
+            host = _host_of(url)
+            if not (host and _domain_allowed(host, policy.allow_domains)):
+                findings.append(
+                    _finding(
+                        "OUTBOUND_NETWORK",
+                        description=(
+                            f"WebFetch requested an external URL (host: {host or 'unresolved'}); "
+                            "URL query and credentials are redacted."
+                        ),
+                        confidence="medium",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="tool_input",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=redact_url(url),
+                        matched="webfetch",
+                    )
+                )
+
+    return findings
+
+
+def _evaluate_write(
+    call: ToolCall,
+    session: Session,
+    policy: Policy,
+    workspace: str | None,
+    raw_target: str,
+    resolved: str,
+    findings: list[Finding],
+    source: str,
+    excerpt: str | None,
+    cwd: str | None = None,
+) -> None:
+    lexical = _lexical_path(raw_target, cwd)
+    location = "file_write" if source == "structured" else "command_write"
+    confidence = "high" if source == "structured" else "low"
+    display_excerpt = (
+        redact_text(raw_target, 140) if excerpt is None else redact_text(excerpt, 160)
+    )
+
+    # Sensitive paths and escalation targets are never bypassed by allow_write.
+    special_rule, special_match = _classify_special_write(resolved, raw_target)
+    if not special_rule and lexical != resolved:
+        special_rule, special_match = _classify_special_write(lexical, raw_target)
+    if special_rule:
+        findings.append(
+            _finding(
+                special_rule,
+                description=(
+                    f"{RULE_INDEX[special_rule].description} Target: "
+                    f"{compact_path(raw_target)}"
+                ),
+                confidence=confidence,
+                path=compact_path(call.path),
+                line=call.line,
+                location=location,
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=display_excerpt,
+                matched=special_match,
+            )
+        )
+        return
+
+    sensitive = _classify_sensitive_write(lexical) or _classify_sensitive_write(resolved)
+    if sensitive:
+        severity, matched = sensitive
+        findings.append(
+            _finding(
+                "SENSITIVE_PATH_WRITE",
+                description=(
+                    f"{RULE_INDEX['SENSITIVE_PATH_WRITE'].description} Target: "
+                    f"{compact_path(raw_target)} ({matched})."
+                ),
+                severity=severity,
+                confidence=confidence,
+                path=compact_path(call.path),
+                line=call.line,
+                location=location,
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=display_excerpt,
+                matched=matched,
+            )
+        )
+        return
+
+    if _is_allowed_write(raw_target, resolved, policy, lexical):
+        return
+
+    if workspace and not _is_within(resolved, workspace):
+        findings.append(
+            _finding(
+                "WRITE_OUTSIDE_WORKSPACE",
+                description=(
+                    f"{RULE_INDEX['WRITE_OUTSIDE_WORKSPACE'].description} "
+                    f"Target: {compact_path(raw_target)}; workspace: {compact_path(workspace)}."
+                    + (
+                        " Detected from shell redirection/tee/sed heuristic."
+                        if source == "bash"
+                        else ""
+                    )
+                ),
+                confidence=confidence,
+                path=compact_path(call.path),
+                line=call.line,
+                location=location,
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=display_excerpt,
+                matched="outside_workspace",
+            )
+        )
+
+
+def _dedupe(findings: list[Finding]) -> list[Finding]:
+    seen: set[tuple[Any, ...]] = set()
+    out: list[Finding] = []
+    for f in findings:
+        key = (
+            f.rule,
+            f.evidence.path,
+            f.evidence.line,
+            f.evidence.location,
+            f.evidence.matched,
+            f.evidence.excerpt,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(f)
+    return out
+
+
+def run_rules(sessions: list[Session], policy: Policy) -> list[Finding]:
+    """Run every enabled rule across the parsed sessions."""
+    findings: list[Finding] = []
+    for session in sessions:
+        workspace = _workspace_for(session, policy)
+        prior_sensitive: list[Evidence] = []
+        state: dict[str, Any] = {"chain_emitted": False}
+        for call in session.tool_calls:
+            findings.extend(
+                _evaluate_call(
+                    call, session, policy, workspace, prior_sensitive, state
+                )
+            )
+    findings = _dedupe(findings)
+
+    filtered: list[Finding] = []
+    for f in findings:
+        if f.rule in policy.disable_rules:
+            continue
+        if f.rule in policy.severity_overrides:
+            f.severity = policy.severity_overrides[f.rule]
+        if f.severity.rank < policy.min_severity.rank:
+            continue
+        filtered.append(f)
+    filtered.sort(
+        key=lambda f: (-f.severity.rank, f.evidence.path, f.evidence.line, f.rule)
+    )
+    return filtered

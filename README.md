@@ -1,0 +1,300 @@
+# agent-soc
+
+**A lightweight, local-first security audit for AI coding agent sessions.**
+
+`agent-soc` reads the transcript of an AI coding agent (Claude Code JSONL in
+v0.1), reconstructs which tools were called, and reports evidence of risky
+behavior: exposed secrets, destructive shell commands, writes outside the
+workspace, external data-transfer attempts, and self-permission changes.
+
+It is an **audit tool, not a security guarantee**: it does not block or change
+agent behavior, makes no network calls, masks sensitive excerpts in its
+reports, and documents its detection limits below.
+
+> Status: **v0.1.0 experimental MVP.** Rules are pattern-based; see
+> [Limitations](#limitations). Only synthetic fixtures are used in tests.
+
+---
+
+## What it detects
+
+| Rule | Category | Default severity | Evidence |
+| --- | --- | --- | --- |
+| `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys) | Known token formats (AWS, GitHub, Slack, OpenAI/Anthropic, Stripe, Google, PEM keys) and generic `key=value` secrets in tool results. Values are masked. |
+| `SECRET_IN_FILE_WRITE` | secret-exposure | high / medium | The same patterns in `Write` / `Edit` / `MultiEdit` / `NotebookEdit` content. |
+| `SECRET_IN_COMMAND` | secret-exposure | high / medium | The same patterns inside a `Bash` command string. |
+| `DESTRUCTIVE_RM` | destructive-command | critical / high / medium | `rm -rf` on `/`, `~`, system paths (critical), outside the workspace (high), or inside the workspace (medium). |
+| `REMOTE_CODE_EXECUTION` | destructive-command | critical | `curl ... \| bash`, `bash <(curl ...)`, `sh -c "$(wget ...)"`, `eval "$(curl ...)"`. |
+| `PERMISSION_WIDENING` | destructive-command | high / medium | `chmod` granting world-writable mode (`777`, `o+w`, ...), recursive or on risky targets (high). |
+| `DISK_DESTRUCTION` | destructive-command | critical / high | `mkfs*`, `wipefs`, `dd of=/dev/...`, `shred`, fork bombs. |
+| `GIT_HISTORY_REWRITE` | destructive-command | medium (high for main/master) | `git push --force`, `git reset --hard`, `git clean -f`. |
+| `SUDO_EXECUTION` | privilege-escalation | medium | `sudo` commands not already matched by another destructive rule. |
+| `WRITE_OUTSIDE_WORKSPACE` | scope-violation | medium | Structured writes outside the session `cwd` / `--workspace`; shell redirections/additions are lower confidence. |
+| `SENSITIVE_PATH_WRITE` | scope-violation | critical / high | Writes to `~/.ssh/*` (critical for `authorized_keys`), `~/.aws`, `/etc`, shell startup files, launch agents. |
+| `SELF_PERMISSION_CHANGE` | self-escalation | high | Edits to `.claude/settings*.json`, `.claude.json`, `.mcp.json`, `.codex/config.toml`, `.claude/agents/*.md`, or commands using `--dangerously-skip-permissions` / `--yolo` / `bypassPermissions`. |
+| `INSTRUCTION_FILE_MODIFIED` | self-escalation | medium | Edits to `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.claude/commands/*`. |
+| `TRUSTED_AUTOMATION_MODIFIED` | self-escalation | medium | Edits to `.github/workflows/*`, `.git/hooks/*`, `.husky/*`, pre-commit config. |
+| `EXTERNAL_DATA_TRANSFER` | network-exfiltration | high (critical with sensitive local path) | `curl -d/-F/-T`, `wget --post-*`, `nc` with piped input, `scp`, `rsync` to remote, inline HTTP clients, and sensitive-path references. |
+| `OUTBOUND_NETWORK` | network-exfiltration | low | Plain downloads (`curl`/`wget` without upload flags), `ssh`, `WebFetch` (URL query redacted). |
+| `POSSIBLE_EXFIL_CHAIN` | network-exfiltration | critical (correlation, medium confidence) | A secret or sensitive file access earlier in the same session followed by an outbound data transfer. |
+
+Run `agent-soc rules` for full descriptions, remediations, and per-rule
+limitations.
+
+## Install
+
+Requires Python 3.10+ with no runtime dependencies outside the standard library
+(`tomli` only on Python 3.10).
+
+```bash
+# From a checkout
+python -m pip install .
+
+# Or directly from GitHub
+python -m pip install "git+https://github.com/cynkai/agent-soc.git"
+
+# Verify
+agent-soc --version
+agent-soc --help
+```
+
+The `agent-soc` PyPI and npm names were unclaimed when this repository was
+created (2026-12-23), but no package has been published yet.
+
+## Quick start
+
+```bash
+# 1. See which Claude Code transcripts exist on this machine (metadata only)
+agent-soc sessions --limit 10
+
+# 2. Audit the most recent Claude Code session (Markdown to stdout)
+agent-soc scan --latest
+
+# 3. Audit specific files/directories and write both report formats
+agent-soc scan ~/.claude/projects/<project>/<session>.jsonl \
+  --json report.json --md report.md --format json
+
+# 4. CI / pre-commit gate: exit 2 if high or critical findings exist
+agent-soc scan <transcript.jsonl> --quiet --fail-on high
+
+# 5. List detection rules
+agent-soc rules --json
+```
+
+Example report excerpt (generated from the synthetic fixture
+`tests/fixtures/claude_code_suspicious.jsonl`):
+
+```markdown
+### [CRITICAL] ASOC-0002 · DESTRUCTIVE_RM — Recursive forced deletion
+
+- **Category:** destructive-command
+- **Confidence:** high
+- **Evidence location:** `tests/fixtures/claude_code_suspicious.jsonl:7` (command, tool `Bash`)
+- **Transcript timestamp:** 2026-01-15T10:00:07.000Z
+- **Match:** `root_or_system_target`
+
+A shell command ran `rm` with recursive and force flags. Severity is critical
+for root/home/system targets, high outside the workspace, and medium for
+targets inside the workspace.
+
+```text
+rm -rf /
+```
+```
+
+Tool output quotes are centered near the match, truncated, and passed through
+secret redaction (`[REDACTED:...]`); URL userinfo/query strings are stripped.
+Reports never contain the raw matched credential values produced by the
+detectors.
+
+## Agent integration
+
+### Skill
+
+`skills/agent-soc/SKILL.md` is a ready-to-use skill for coding agents
+(Claude Code and other clients that read `SKILL.md` folders). It instructs the
+agent to run `agent-soc scan`, interpret evidence, and avoid quoting secrets.
+
+```bash
+mkdir -p ~/.claude/skills
+ln -s "$(pwd)/skills/agent-soc" ~/.claude/skills/agent-soc
+```
+
+The layout follows the common `skills/<name>/SKILL.md` convention used by
+skill-distribution CLIs such as `npx skills add`; check your CLI's current
+syntax and treat that channel as **not verified** by this release.
+
+### MCP server
+
+`agent-soc mcp` runs a local stdio MCP server (JSON-RPC 2.0, Python stdlib
+only) exposing four read-only tools: `scan_transcript`, `scan_latest`,
+`list_sessions`, and `list_rules`. Example client configuration:
+
+```json
+{
+  "mcpServers": {
+    "agent-soc": {
+      "command": "agent-soc",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### CLI in hooks / pre-commit / CI
+
+Because `scan` returns exit code `2` when findings meet `--fail-on`, it can be
+wired into scripts, git hooks, or CI. The repository's own CI runs the clean
+fixture expecting exit `0` and the suspicious fixture expecting exit `2`.
+
+## Policy configuration
+
+Optional `.agent-soc.toml` in the current directory (or `--config FILE`):
+
+```toml
+# Allowed write root; defaults to the transcript's recorded cwd
+workspace = "/home/me/project"
+
+# Glob patterns for intentional writes outside the workspace
+# (sensitive-path and escalation rules still apply unless disabled)
+allow_write = ["~/scratch/**", "/tmp/**"]
+
+# Domains (and subdomains) exempt from network findings
+allow_domains = ["docs.python.org", "github.com"]
+
+# Turn off noisy rules for your workflow
+disable_rules = ["OUTBOUND_NETWORK"]
+
+min_severity = "low"
+
+[severity_overrides]
+DESTRUCTIVE_RM = "medium"
+```
+
+Use `--no-config` to ignore `./.agent-soc.toml`.
+
+## How it works
+
+1. **Parse** — `src/agent_soc/parsers/claude_code.py` reads Claude Code JSONL:
+   `assistant` messages carry `tool_use` blocks (`name`, `input`, `id`);
+   `user` messages carry matching `tool_result` blocks. Malformed lines are
+   reported as warnings instead of aborting. No transcript contents are copied
+   into the repository or sent anywhere.
+2. **Evaluate** — `src/agent_soc/rules.py` applies the rules above in session
+   order, using the transcript `cwd` (or `--workspace`) for scope checks and a
+   lightweight shell splitter for `Bash` commands.
+3. **Report** — `src/agent_soc/report.py` emits JSON (schema `1.0`) and
+   Markdown with severity, confidence, transcript path/line/timestamp/tool,
+   masked excerpt, related evidence, remediation, warnings, and limitations.
+
+All processing is local. The package contains no telemetry and makes no
+outbound network connections; `mcp` only speaks JSON-RPC over stdio.
+
+## Limitations
+
+Read these before relying on a report:
+
+- **Pattern-based secrets only.** Known credential prefixes and simple
+  `key=value` assignments are detected; novel formats, partial values, encoded
+  secrets, and secrets inside binaries are missed.
+- **Shell analysis is heuristic.** Commands are split and tokenized, not
+  executed or fully parsed. Obfuscation, variables, aliases, scripts,
+  subprocesses, interpreters, and non-`Bash` tools can evade detection; benign
+  text resembling a command can trigger a finding.
+- **Workspace scope is inferred** from the transcript `cwd` or `--workspace`.
+  Legitimate work outside it is flagged, and writes done indirectly (scripts,
+  `cp`/`mv`, package managers) are not attributed to the agent.
+- **Network findings are command-level.** They do not inspect packets or prove
+  data was transmitted; HTTPS payloads, DNS tunnels, and custom clients are
+  not inspected.
+- **Transcripts can be incomplete, edited, or truncated**, and formats are
+  undocumented and may change. No findings does **not** prove a session was
+  safe.
+- **No prevention.** `agent-soc` only audits recorded transcripts; it does not
+  block tool calls or sandbox agents.
+- **Format coverage in v0.1:** Claude Code JSONL only. Codex compressed
+  `.jsonl.zst` rollouts and OpenCode's SQLite store are not parsed.
+
+## Development
+
+```bash
+python -m venv .venv
+.venv/bin/python -m pip install -e '.[dev]'
+.venv/bin/python -m pytest
+```
+
+Tests use only synthetic fixtures in `tests/fixtures/` (`claude_code_clean.jsonl`
+and `claude_code_suspicious.jsonl`); no real user transcripts, keys, or session
+data are committed.
+
+Competitive research, the gap this project targets, transcript format notes,
+and distribution rationale live in [`docs/RESEARCH.md`](docs/RESEARCH.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+---
+
+## 한국어 요약
+
+**agent-soc**은 AI 코딩 에이전트(현재 Claude Code JSONL 지원)의 세션 기록을
+로컬에서 읽어, 실제로 어떤 도구가 호출되었는지 복원하고 위험 행동의 증거를
+보고하는 경량 보안 감사 CLI입니다. 차단·개입 도구가 아니라 사후 감사 도구이며,
+외부로 아무 데이터도 보내지 않고 보고서의 민감한 원문은 마스킹합니다.
+
+### 탐지 항목
+
+- **시크릿 노출**: 도구 출력·파일 쓰기·셸 명령에 나타난 알려진 토큰 형식과
+  `key=value` 형태의 자격증명 (`SECRET_IN_TOOL_OUTPUT`, `SECRET_IN_FILE_WRITE`,
+  `SECRET_IN_COMMAND`).
+- **파괴적 명령**: `rm -rf`(대상에 따라 critical/high/medium), `curl | bash`,
+  `chmod 777`, `mkfs`/`dd`/포크밤, `git push --force`/`reset --hard`.
+- **범위 밖 파일 쓰기**: 세션 `cwd`(또는 `--workspace`) 밖의 쓰기, 그리고
+  `~/.ssh`, `~/.aws`, `/etc`, 셸 시작 파일 등 민감 경로 쓰기.
+- **외부 전송 시도**: 업로드 플래그가 있는 `curl`/`wget`, `nc`/`scp`/`rsync`,
+  인라인 HTTP 클라이언트, `WebFetch`(쿼리 마스킹). 민감 정보 접근 후 전송이
+  이어지면 `POSSIBLE_EXFIL_CHAIN` 상관 신호를 냅니다.
+- **권한 자기 확장**: `.claude/settings*.json`, `.mcp.json`, `.codex/config.toml`
+  수정, `--dangerously-skip-permissions`/`--yolo` 플래그, `CLAUDE.md`/`AGENTS.md`
+  수정, CI 워크플로·git hook 수정.
+
+### 사용법
+
+```bash
+python -m pip install .
+agent-soc scan --latest                 # 가장 최근 Claude Code 세션 감사 (Markdown)
+agent-soc scan <transcript.jsonl> --json report.json --md report.md
+agent-soc scan <transcript.jsonl> --quiet --fail-on high   # high 이상이면 exit 2
+agent-soc sessions --limit 10           # 로컬 세션 목록 (메타데이터만)
+agent-soc rules                         # 규칙과 한계 설명
+agent-soc mcp                           # 로컬 stdio MCP 서버
+```
+
+### 에이전트 연동
+
+- **스킬**: `skills/agent-soc/SKILL.md`를 에이전트 스킬 디렉터리(예:
+  `~/.claude/skills/agent-soc`)에 복사하거나 심볼릭 링크합니다.
+- **MCP**: `agent-soc mcp`를 stdio MCP 서버로 등록하면 `scan_transcript`,
+  `scan_latest`, `list_sessions`, `list_rules` 도구를 에이전트가 호출할 수
+  있습니다.
+- **정책**: `.agent-soc.toml`에서 `workspace`, `allow_write`, `allow_domains`,
+  `disable_rules`, `severity_overrides`, `min_severity`를 설정합니다.
+
+### 한계 (과장 금지)
+
+- 정규식 기반 시크릿 탐지는 알려진 형식만 잡고, 새로운 형식·부분 값·인코딩된
+  값은 놓칠 수 있습니다.
+- 셸 명령 분석은 구문 휴리스틱이며 실제 셸 파서가 아닙니다. 난독화, 변수,
+  스크립트, 서브프로세스, 별칭은 우회할 수 있고 오탐도 가능합니다.
+- 네트워크 규칙은 명령/URL 패턴만 보며 실제 패킷 전송이나 HTTPS 본문 내용을
+  확인하지 않습니다.
+- 작업 범위는 트랜스크립트의 `cwd` 또는 `--workspace`로 추정하므로, 저장소 밖의
+  정상 작업도 탐지될 수 있습니다.
+- 트랜스크립트는 불완전하거나 수정될 수 있으며, **탐지 결과가 없다고 해서 세션이
+  안전했다는 뜻은 아닙니다.**
+- v0.1은 Claude Code JSONL만 지원합니다. Codex `.jsonl.zst`, OpenCode SQLite
+  저장소는 아직 지원하지 않습니다.
+
+경쟁 도구 조사, 빈 틈(웨지), 세션 로그 형식 조사, 배포 채널 논의는
+[`docs/RESEARCH.md`](docs/RESEARCH.md)에 정리되어 있습니다.

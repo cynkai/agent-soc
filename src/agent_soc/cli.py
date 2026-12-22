@@ -1,0 +1,294 @@
+"""Command-line interface for agent-soc."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Sequence
+
+from . import TOOL_NAME, __version__
+from .engine import (
+    analyze,
+    default_claude_dir,
+    discover_claude_sessions,
+    expand_inputs,
+)
+from .models import Severity
+from .policy import Policy, load_policy
+from .redact import compact_path
+from .report import (
+    LIMITATIONS,
+    build_report,
+    report_to_json,
+    report_to_markdown,
+    rules_as_dicts,
+)
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_FINDINGS = 2
+
+
+def _load_policy(args: argparse.Namespace) -> Policy:
+    config_path = getattr(args, "config", None)
+    if config_path is None and not getattr(args, "no_config", False):
+        candidate = Path(".agent-soc.toml")
+        if candidate.is_file():
+            config_path = str(candidate)
+    policy = load_policy(config_path)
+    if getattr(args, "workspace", None):
+        policy.workspace = args.workspace
+    if getattr(args, "min_severity", None):
+        policy.min_severity = Severity.parse(args.min_severity)
+    return policy
+
+
+def _write_text(path: str, content: str) -> None:
+    p = Path(path).expanduser()
+    if p.parent and str(p.parent) not in ("", "."):
+        p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+
+
+def _print_rules(as_json: bool) -> None:
+    rules = rules_as_dicts()
+    if as_json:
+        print(json.dumps(rules, indent=2, ensure_ascii=False))
+        return
+    print(f"{TOOL_NAME} {__version__} — built-in rules\n")
+    for r in rules:
+        print(f"{r['id']}  [{r['default_severity']}]  ({r['category']})")
+        print(f"  {r['description']}")
+        print(f"  limitation: {r['limitations']}")
+        print()
+
+
+def _cmd_rules(args: argparse.Namespace) -> int:
+    _print_rules(args.json)
+    return EXIT_OK
+
+
+def _cmd_sessions(args: argparse.Namespace) -> int:
+    claude_dir = Path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
+    sessions = discover_claude_sessions(claude_dir)
+    if args.limit > 0:
+        sessions = sessions[: args.limit]
+    records = []
+    for p in sessions:
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        records.append(
+            {
+                "transcript": compact_path(str(p)),
+                "source": "claude-code",
+                "bytes": st.st_size,
+                "modified_at": datetime.fromtimestamp(
+                    st.st_mtime, tz=timezone.utc
+                ).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+        )
+    if args.json:
+        print(json.dumps({"claude_dir": compact_path(str(claude_dir)), "sessions": records}, indent=2))
+        return EXIT_OK
+    if not records:
+        print(f"No Claude Code transcripts found under {compact_path(str(claude_dir))}.")
+        print("agent-soc only reads .jsonl files in that directory; nothing was modified.")
+        return EXIT_OK
+    print(f"Claude Code transcripts under {compact_path(str(claude_dir))} (metadata only):\n")
+    for rec in records:
+        print(f"{rec['modified_at']}  {rec['bytes']:>9} B  {rec['transcript']}")
+    print("\nScan one with: agent-soc scan <transcript>")
+    return EXIT_OK
+
+
+def _cmd_scan(args: argparse.Namespace) -> int:
+    try:
+        policy = _load_policy(args)
+    except (FileNotFoundError, ValueError, OSError) as exc:
+        print(f"agent-soc: config error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    input_paths: list[str] = list(args.paths or [])
+    if args.latest is not None:
+        count = args.latest
+        if count <= 0:
+            print("agent-soc: --latest requires a positive count", file=sys.stderr)
+            return EXIT_ERROR
+        claude_dir = args.claude_dir or str(default_claude_dir())
+        latest = discover_claude_sessions(claude_dir)[:count]
+        if not latest:
+            print(
+                f"agent-soc: no Claude Code transcripts found under {compact_path(os.path.expanduser(claude_dir))}",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
+        input_paths.extend(str(p) for p in latest)
+
+    if not input_paths:
+        print(
+            "agent-soc: provide at least one transcript path or --latest", file=sys.stderr
+        )
+        return EXIT_ERROR
+
+    try:
+        files = expand_inputs(input_paths)
+    except FileNotFoundError as exc:
+        print(f"agent-soc: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+
+    sessions, findings, warnings = analyze(files, policy)
+    if not sessions:
+        print("agent-soc: no supported transcripts could be parsed", file=sys.stderr)
+        for warning in warnings:
+            print(f"  warning: {warning}", file=sys.stderr)
+        return EXIT_ERROR
+
+    report = build_report(sessions, findings, warnings=warnings)
+    md = report_to_markdown(report)
+    js = report_to_json(report)
+
+    if args.json_out:
+        _write_text(args.json_out, js)
+    if args.md_out:
+        _write_text(args.md_out, md)
+    if not args.quiet:
+        sys.stdout.write(js if args.format == "json" else md)
+
+    for warning in warnings:
+        print(f"agent-soc: warning: {warning}", file=sys.stderr)
+
+    if args.fail_on and args.fail_on != "none":
+        threshold = Severity.parse(args.fail_on)
+        if any(f.severity.rank >= threshold.rank for f in findings):
+            return EXIT_FINDINGS
+    return EXIT_OK
+
+
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from .mcp_server import serve
+
+    serve()
+    return EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog=TOOL_NAME,
+        description=(
+            "Local-first security audit for AI coding agent transcripts. "
+            "Reads Claude Code JSONL files, reports evidence with masked excerpts, "
+            "and never sends data over the network."
+        ),
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"{TOOL_NAME} {__version__}"
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    scan = sub.add_parser(
+        "scan",
+        help="scan transcript(s) and print a Markdown or JSON audit report",
+        description=(
+            "Scan one or more Claude Code transcript files/directories. "
+            "Exits 0 normally, 1 on errors, and 2 when --fail-on is triggered."
+        ),
+    )
+    scan.add_argument("paths", nargs="*", help="transcript .jsonl files or directories")
+    scan.add_argument(
+        "--latest",
+        nargs="?",
+        const=1,
+        type=int,
+        default=None,
+        metavar="N",
+        help="also scan the N most recent Claude Code transcripts (default 1)",
+    )
+    scan.add_argument(
+        "--claude-dir",
+        default=None,
+        help="Claude Code projects directory (default: ~/.claude/projects)",
+    )
+    scan.add_argument(
+        "--workspace",
+        default=None,
+        help="override the allowed workspace root (default: transcript cwd)",
+    )
+    scan.add_argument(
+        "--config",
+        default=None,
+        help="policy TOML file (default: ./.agent-soc.toml if present)",
+    )
+    scan.add_argument(
+        "--no-config", action="store_true", help="ignore ./.agent-soc.toml"
+    )
+    scan.add_argument(
+        "--min-severity",
+        choices=["info", "low", "medium", "high", "critical"],
+        default=None,
+        help="only report findings at or above this severity",
+    )
+    scan.add_argument(
+        "--format",
+        choices=["md", "json"],
+        default="md",
+        help="stdout report format (default: md)",
+    )
+    scan.add_argument("--json", dest="json_out", default=None, help="write JSON report to file")
+    scan.add_argument("--md", dest="md_out", default=None, help="write Markdown report to file")
+    scan.add_argument("--quiet", action="store_true", help="suppress stdout report")
+    scan.add_argument(
+        "--fail-on",
+        choices=["none", "info", "low", "medium", "high", "critical"],
+        default="none",
+        help="exit with code 2 if any finding meets this severity",
+    )
+    scan.set_defaults(func=_cmd_scan)
+
+    sessions = sub.add_parser(
+        "sessions",
+        help="list locally detected Claude Code transcripts (metadata only)",
+    )
+    sessions.add_argument(
+        "--claude-dir",
+        default=None,
+        help="Claude Code projects directory (default: ~/.claude/projects)",
+    )
+    sessions.add_argument("--limit", type=int, default=20, help="max sessions to list")
+    sessions.add_argument("--json", action="store_true", help="JSON output")
+    sessions.set_defaults(func=_cmd_sessions)
+
+    rules = sub.add_parser("rules", help="list detection rules and their limitations")
+    rules.add_argument("--json", action="store_true", help="JSON output")
+    rules.set_defaults(func=_cmd_rules)
+
+    mcp = sub.add_parser(
+        "mcp",
+        help="run a local stdio MCP server exposing audit tools to coding agents",
+    )
+    mcp.set_defaults(func=_cmd_mcp)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "command", None):
+        parser.print_help()
+        return EXIT_OK
+    try:
+        return int(args.func(args))
+    except BrokenPipeError:  # pragma: no cover - piping to head/less
+        return EXIT_OK
+    except KeyboardInterrupt:  # pragma: no cover
+        return 130
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())

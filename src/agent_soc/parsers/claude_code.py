@@ -1,0 +1,218 @@
+"""Parser for Claude Code transcript JSONL files.
+
+Format observed in local Claude Code transcripts (schema-only inspection):
+
+* One JSON object per line.
+* `type` in {"user", "assistant", ...}; only user/assistant lines carry tool I/O.
+* assistant lines: `message.content` is a list of blocks; tool calls are
+  `{"type": "tool_use", "id": ..., "name": ..., "input": {...}}`.
+* user lines: `message.content` blocks of
+  `{"type": "tool_result", "tool_use_id": ..., "content": str|list, "is_error": bool}`.
+* top-level fields include `sessionId`, `cwd`, `timestamp`, `uuid`.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+from ..models import Session, ToolCall
+from .base import ParseError
+
+
+def _stringify_result_content(content: Any) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                if isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+                elif block.get("type") == "image":
+                    parts.append("[image omitted]")
+                elif isinstance(block.get("content"), str):
+                    parts.append(block["content"])
+        return "\n".join(parts)
+    if isinstance(content, dict):
+        return json.dumps(content, ensure_ascii=False)
+    return str(content)
+
+
+def _stringify_tool_use_result(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        parts: list[str] = []
+        for key in ("stdout", "stderr", "content", "output", "text"):
+            item = value.get(key)
+            if isinstance(item, str) and item:
+                parts.append(item)
+            elif isinstance(item, list):
+                parts.append(_stringify_result_content(item))
+        return "\n".join(parts)
+    return ""
+
+
+def detect_claude_code(path: str | os.PathLike[str]) -> bool:
+    """Cheap detection: does this JSONL look like a Claude Code transcript?"""
+    p = Path(path)
+    if p.suffix.lower() != ".jsonl":
+        return False
+    try:
+        with p.open("r", encoding="utf-8", errors="replace") as fh:
+            checked = 0
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                checked += 1
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    if checked >= 10:
+                        return False
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                if "type" in obj and (
+                    "sessionId" in obj
+                    or "message" in obj
+                    or obj.get("type") in {"user", "assistant", "summary"}
+                ):
+                    return True
+                if checked >= 10:
+                    return False
+    except OSError:
+        return False
+    return False
+
+
+class ClaudeCodeParser:
+    """Parse a Claude Code JSONL transcript into normalized ToolCall objects."""
+
+    source = "claude-code"
+
+    def parse(self, path: str | os.PathLike[str]) -> Session:
+        p = Path(path)
+        if not p.exists():
+            raise ParseError(f"transcript not found: {p}")
+        if p.suffix.lower() == ".zst":
+            raise ParseError(
+                f"compressed transcripts are not supported in v0.1: {p}"
+            )
+
+        session = Session(source=self.source, path=str(p))
+        pending: dict[str, ToolCall] = {}
+        order = 0
+        first_ts: str | None = None
+        last_ts: str | None = None
+
+        try:
+            fh = p.open("r", encoding="utf-8", errors="replace")
+        except OSError as exc:
+            raise ParseError(f"cannot read transcript {p}: {exc}") from exc
+
+        with fh:
+            for line_no, raw in enumerate(fh, start=1):
+                raw = raw.strip()
+                if not raw:
+                    continue
+                try:
+                    obj = json.loads(raw)
+                except json.JSONDecodeError as exc:
+                    session.parse_warnings.append(
+                        f"line {line_no}: invalid JSON ({exc.msg})"
+                    )
+                    continue
+                if not isinstance(obj, dict):
+                    session.parse_warnings.append(
+                        f"line {line_no}: expected JSON object"
+                    )
+                    continue
+
+                session.event_count += 1
+                ts = obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None
+                if ts:
+                    if first_ts is None:
+                        first_ts = ts
+                    last_ts = ts
+                if session.session_id is None and isinstance(obj.get("sessionId"), str):
+                    session.session_id = obj["sessionId"]
+                if session.cwd is None and isinstance(obj.get("cwd"), str):
+                    session.cwd = obj["cwd"]
+
+                obj_type = obj.get("type")
+                message = obj.get("message")
+                if not isinstance(message, dict):
+                    continue
+                content = message.get("content")
+
+                if obj_type == "assistant" and isinstance(content, list):
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        if block.get("type") != "tool_use":
+                            continue
+                        name = block.get("name")
+                        if not isinstance(name, str) or not name:
+                            continue
+                        tool_input = block.get("input")
+                        if not isinstance(tool_input, dict):
+                            tool_input = {"_raw": tool_input}
+                        call = ToolCall(
+                            source=self.source,
+                            path=str(p),
+                            line=line_no,
+                            order=order,
+                            tool_name=name,
+                            tool_input=tool_input,
+                            session_id=session.session_id,
+                            timestamp=ts,
+                            uuid=obj.get("uuid")
+                            if isinstance(obj.get("uuid"), str)
+                            else None,
+                            cwd=obj.get("cwd")
+                            if isinstance(obj.get("cwd"), str)
+                            else session.cwd,
+                            tool_use_id=block.get("id")
+                            if isinstance(block.get("id"), str)
+                            else None,
+                        )
+                        order += 1
+                        session.tool_calls.append(call)
+                        if call.tool_use_id:
+                            pending[call.tool_use_id] = call
+
+                elif obj_type == "user" and isinstance(content, list):
+                    for block in content:
+                        if not isinstance(block, dict):
+                            continue
+                        if block.get("type") != "tool_result":
+                            continue
+                        tool_use_id = block.get("tool_use_id")
+                        call = pending.get(tool_use_id) if isinstance(tool_use_id, str) else None
+                        text = _stringify_result_content(block.get("content"))
+                        if not text:
+                            text = _stringify_tool_use_result(obj.get("toolUseResult"))
+                        if call is None:
+                            # Result whose tool_use was not captured (e.g. truncated transcript).
+                            continue
+                        if text:
+                            call.result_text = text
+                        call.result_line = line_no
+                        call.result_timestamp = ts
+                        call.result_uuid = obj.get("uuid") if isinstance(obj.get("uuid"), str) else None
+                        call.result_is_error = bool(block.get("is_error"))
+
+        session.started_at = first_ts
+        session.ended_at = last_ts
+        return session

@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.venv/
+venv/
+.DS_Store
+*.jsonl
+!tests/fixtures/*.jsonl
+agent-soc-report.json
+agent-soc-report.md
+.coverage
+htmlcov/

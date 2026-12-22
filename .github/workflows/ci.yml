@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install package with dev dependencies
+        run: python -m pip install -e '.[dev]'
+      - name: Run test suite
+        run: python -m pytest
+      - name: CLI smoke test (clean fixture should produce no findings)
+        run: |
+          agent-soc --version
+          agent-soc rules --json > /dev/null
+          agent-soc scan tests/fixtures/claude_code_clean.jsonl --quiet --fail-on low
+      - name: CLI smoke test (suspicious fixture should gate on high)
+        run: |
+          set +e
+          agent-soc scan tests/fixtures/claude_code_suspicious.jsonl --quiet --fail-on high
+          rc=$?
+          set -e
+          test "$rc" -eq 2
