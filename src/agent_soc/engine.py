@@ -6,29 +6,37 @@ import os
 import sqlite3
 
 import zstandard
-from .parsers.agents import codex, opencode
 from pathlib import Path
 
+from .catalog import (
+    DEFAULT_CLAUDE_DIR,
+    default_claude_dir,
+    default_codex_dir,
+    default_opencode_db,
+    discover_claude_sessions,
+    discover_codex_sessions,
+    discover_latest,
+    discover_opencode_dbs,
+)
 from .models import Finding, Session
 from .parsers import ClaudeCodeParser, ParseError, detect_claude_code
+from .parsers.agents import codex, opencode
 from .policy import Policy
 from .rules import run_rules
 
-DEFAULT_CLAUDE_DIR = "~/.claude/projects"
-
-
-def default_claude_dir() -> Path:
-    return Path(os.path.expanduser(DEFAULT_CLAUDE_DIR))
-
-
-def discover_claude_sessions(claude_dir: str | Path | None = None) -> list[Path]:
-    """Return Claude Code transcript paths, newest first. Metadata only."""
-    root = Path(os.path.expanduser(str(claude_dir or DEFAULT_CLAUDE_DIR)))
-    if not root.is_dir():
-        return []
-    files = [p for p in root.rglob("*.jsonl") if p.is_file()]
-    files.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-    return files
+__all__ = [
+    "DEFAULT_CLAUDE_DIR",
+    "analyze",
+    "default_claude_dir",
+    "default_codex_dir",
+    "default_opencode_db",
+    "discover_claude_sessions",
+    "discover_codex_sessions",
+    "discover_latest",
+    "discover_opencode_dbs",
+    "expand_inputs",
+    "load_sessions",
+]
 
 
 def expand_inputs(paths: list[str]) -> list[Path]:
@@ -39,7 +47,15 @@ def expand_inputs(paths: list[str]) -> list[Path]:
         p = Path(os.path.expanduser(raw))
         if not p.exists():
             raise FileNotFoundError(f"path not found: {raw}")
-        candidates = sorted(f for f in p.rglob("*") if f.name.endswith((".jsonl", ".jsonl.zst")) or f.name == "opencode.db") if p.is_dir() else [p]
+        candidates = (
+            sorted(
+                f
+                for f in p.rglob("*")
+                if f.name.endswith((".jsonl", ".jsonl.zst")) or f.name == "opencode.db"
+            )
+            if p.is_dir()
+            else [p]
+        )
         if p.is_dir() and not candidates:
             raise FileNotFoundError(f"no supported transcripts under directory: {raw}")
         for child in candidates:

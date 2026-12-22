@@ -1,40 +1,177 @@
 """Metadata-only transcript discovery shared by CLI and MCP."""
 
+from __future__ import annotations
+
+import os
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
 from .redact import compact_path
 
-SOURCES = ("claude-code", "codex", "all")
+SOURCES = ("claude-code", "codex", "opencode", "all")
+DEFAULT_CLAUDE_DIR = "~/.claude/projects"
+DEFAULT_CODEX_DIR = "~/.codex/sessions"
+DEFAULT_OPENCODE_DB = "~/.local/share/opencode/opencode.db"
 
 
-def list_sessions(claude_dir: str | Path, *, source: str = "claude-code",
-                  codex_dir: str = "~/.codex/sessions", search: str = "",
-                  limit: int = 20) -> list[dict]:
+def default_claude_dir() -> Path:
+    return Path(os.path.expanduser(DEFAULT_CLAUDE_DIR))
+
+
+def default_codex_dir() -> Path:
+    return Path(os.path.expanduser(DEFAULT_CODEX_DIR))
+
+
+def default_opencode_db() -> Path:
+    """Prefer the live OpenCode SQLite path when present on this machine."""
+    xdg = os.environ.get("XDG_DATA_HOME")
+    candidates: list[Path] = []
+    if xdg and xdg.strip():
+        xdg_path = Path(os.path.expanduser(xdg.strip()))
+        if xdg_path.is_absolute():
+            candidates.append(xdg_path / "opencode" / "opencode.db")
+    candidates.append(Path(os.path.expanduser(DEFAULT_OPENCODE_DB)))
+    for path in candidates:
+        if path.is_file():
+            return path
+    return candidates[0]
+
+
+def _mtime_ns(path: Path) -> int:
+    try:
+        return path.lstat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def discover_claude_sessions(claude_dir: str | Path | None = None) -> list[Path]:
+    """Return Claude Code transcript paths, newest first. Metadata only."""
+    root = Path(os.path.expanduser(str(claude_dir or DEFAULT_CLAUDE_DIR)))
+    if not root.is_dir():
+        return []
+    files = [p for p in root.rglob("*.jsonl") if p.is_file()]
+    files.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
+    return files
+
+
+def discover_codex_sessions(codex_dir: str | Path | None = None) -> list[Path]:
+    """Return Codex rollout paths (JSONL / JSONL.zst), newest first."""
+    root = Path(os.path.expanduser(str(codex_dir or DEFAULT_CODEX_DIR)))
+    if not root.is_dir():
+        return []
+    files = [
+        p for p in root.rglob("*")
+        if p.is_file() and p.name.endswith((".jsonl", ".jsonl.zst"))
+    ]
+    files.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
+    return files
+
+
+OPENCODE_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+
+
+def resolve_opencode_db_paths(opencode_db: str | Path | None = None) -> list[Path]:
+    """Resolve OpenCode SQLite path(s) for listing and latest scans.
+
+    Accepts a concrete DB file, a directory of backups (searches for
+    ``*.db``, ``*.sqlite``, and ``*.sqlite3``), or the default live path under
+    ``XDG_DATA_HOME`` / ``~/.local/share/opencode/opencode.db``.
+    """
+    raw = Path(os.path.expanduser(str(opencode_db))) if opencode_db is not None else default_opencode_db()
+    if raw.is_file():
+        return [raw]
+    if raw.is_dir():
+        found = [
+            p for p in raw.rglob("*")
+            if p.is_file() and p.name.lower().endswith(OPENCODE_DB_SUFFIXES)
+        ]
+        found.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
+        return found
+    return []
+
+
+def discover_opencode_dbs(opencode_db: str | Path | None = None) -> list[Path]:
+    """Return OpenCode SQLite DB paths, newest first."""
+    return resolve_opencode_db_paths(opencode_db)
+
+
+def discover_latest(
+    *,
+    source: str = "claude-code",
+    claude_dir: str | Path | None = None,
+    codex_dir: str | Path | None = None,
+    opencode_db: str | Path | None = None,
+) -> list[Path]:
+    """Return newest transcript/DB paths for ``scan --latest`` / MCP ``scan_latest``."""
+    if source not in SOURCES:
+        raise ValueError("invalid session source")
+    found: list[Path] = []
+    if source in ("claude-code", "all"):
+        found.extend(discover_claude_sessions(claude_dir))
+    if source in ("codex", "all"):
+        found.extend(discover_codex_sessions(codex_dir))
+    if source in ("opencode", "all"):
+        found.extend(discover_opencode_dbs(opencode_db))
+    # Deduplicate while preserving newest-first order.
+    seen: set[str] = set()
+    ordered: list[tuple[int, str, Path]] = []
+    for path in found:
+        key = str(path.resolve()) if path.exists() else str(path)
+        if key in seen:
+            continue
+        seen.add(key)
+        ordered.append((_mtime_ns(path), key, path))
+    ordered.sort(key=lambda row: (-row[0], row[1]))
+    return [path for _, _, path in ordered]
+
+
+def list_sessions(
+    claude_dir: str | Path,
+    *,
+    source: str = "claude-code",
+    codex_dir: str = DEFAULT_CODEX_DIR,
+    opencode_db: str | None = None,
+    search: str = "",
+    limit: int = 20,
+) -> list[dict]:
     if source not in SOURCES:
         raise ValueError("invalid session source")
     if not isinstance(search, str) or not isinstance(codex_dir, str) or not codex_dir.strip():
         raise ValueError("expected string search and nonempty codex_dir")
+    if opencode_db is not None and (not isinstance(opencode_db, str) or not opencode_db.strip()):
+        raise ValueError("expected nonempty opencode_db string when provided")
     needle = search.casefold()
-    roots = {"claude-code": Path(claude_dir), "codex": Path(codex_dir).expanduser()}
-    matches = []
-    for agent, root in roots.items():
-        if source not in ("all", agent):
-            continue
-        suffixes = (".jsonl", ".jsonl.zst") if agent == "codex" else (".jsonl",)
-        for path in root.rglob("*"):
-            if not path.name.endswith(suffixes):
-                continue
-            display = compact_path(str(path))
-            if needle not in display.casefold():
-                continue
-            try:
-                info = path.lstat()
-            except OSError:
-                continue
-            if stat.S_ISREG(info.st_mode):
-                matches.append((info.st_mtime_ns, display, agent, info.st_size))
+    matches: list[tuple[int, str, str, int]] = []
+
+    def _add_file(path: Path, agent: str) -> None:
+        display = compact_path(str(path))
+        if needle not in display.casefold():
+            return
+        try:
+            info = path.lstat()
+        except OSError:
+            return
+        if stat.S_ISREG(info.st_mode):
+            matches.append((info.st_mtime_ns, display, agent, info.st_size))
+
+    if source in ("claude-code", "all"):
+        root = Path(claude_dir).expanduser()
+        if root.is_dir():
+            for path in root.rglob("*.jsonl"):
+                _add_file(path, "claude-code")
+
+    if source in ("codex", "all"):
+        root = Path(codex_dir).expanduser()
+        if root.is_dir():
+            for path in root.rglob("*"):
+                if path.name.endswith((".jsonl", ".jsonl.zst")):
+                    _add_file(path, "codex")
+
+    if source in ("opencode", "all"):
+        for path in resolve_opencode_db_paths(opencode_db):
+            _add_file(path, "opencode")
+
     matches.sort(key=lambda row: (-row[0], row[1], row[2]))
     return [
         {
@@ -45,5 +182,5 @@ def list_sessions(claude_dir: str | Path, *, source: str = "claude-code",
                 modified // 1_000_000_000, tz=timezone.utc
             ).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        for modified, path, agent, size in matches[:limit if limit > 0 else None]
+        for modified, path, agent, size in matches[: limit if limit > 0 else None]
     ]

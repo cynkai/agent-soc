@@ -1,34 +1,84 @@
 import json
 import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
 
+from agent_soc.catalog import default_opencode_db, list_sessions, resolve_opencode_db_paths
 from agent_soc.cli import main
 from agent_soc.engine import load_sessions
 from agent_soc.mcp_server import call_tool
 
 
+def _make_opencode_db(path, sid="s1"):
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE session(id, directory);
+            CREATE TABLE part(session_id, time_created, data);
+        """)
+        db.execute("INSERT INTO session VALUES (?, '/repo')", (sid,))
+        part = {"type": "tool", "tool": "bash", "callID": "c1",
+                "state": {"input": {"command": "echo x > /outside/file"}, "output": "secret-marker"}}
+        db.execute("INSERT INTO part VALUES (?, 1, ?)", (sid, json.dumps(part)))
+        db.commit()
+
+
 def test_search_before_global_limit(tmp_path, capsys):
     claude = tmp_path / "claude"
     codex = tmp_path / "codex"
+    opencode_dir = tmp_path / "opencode"
     claude.mkdir()
     codex.mkdir()
+    opencode_dir.mkdir()
+    oc_db = opencode_dir / "match-backup.sqlite"
+    _make_opencode_db(oc_db)
     for index, path in enumerate([
         claude / "match.jsonl", codex / "MATCH.jsonl.zst",
         codex / "other.jsonl", claude / "match.jsonl.record",
     ]):
         path.write_text("private-marker")
         os.utime(path, (index, index))
+    os.utime(oc_db, (10, 10))
+    (opencode_dir / "match-backup.sqlite-wal").write_text("sidecar")
 
     args = dict(claude_dir=str(claude), codex_dir=str(codex),
-                search="Match", source="all", limit=1)
+                opencode_db=str(opencode_dir), search="Match", source="all", limit=2)
     assert main(["sessions", "--json", "--source", "all", "--search", "Match",
-                 "--claude-dir", str(claude), "--codex-dir", str(codex), "--limit", "1"]) == 0
+                 "--claude-dir", str(claude), "--codex-dir", str(codex),
+                 "--opencode-db", str(opencode_dir), "--limit", "2"]) == 0
     rows = json.loads(capsys.readouterr().out)["sessions"]
-    assert len(rows) == 1 and rows[0]["source"] == "codex"
-    assert rows[0]["transcript"].endswith("MATCH.jsonl.zst")
+    assert [(r["source"], r["transcript"].endswith(("match-backup.sqlite", "MATCH.jsonl.zst"))) for r in rows] == [
+        ("opencode", True),
+        ("codex", True),
+    ]
     result = call_tool("list_sessions", args)
     assert json.loads(result["content"][0]["text"])["sessions"] == rows
     result = call_tool("list_sessions", dict(args, search="private-marker"))
     assert json.loads(result["content"][0]["text"])["sessions"] == []
+
+
+def test_default_opencode_db_prefers_xdg(tmp_path, monkeypatch):
+    xdg_root = tmp_path / "xdg"
+    xdg_db = xdg_root / "opencode" / "opencode.db"
+    xdg_db.parent.mkdir(parents=True)
+    _make_opencode_db(xdg_db)
+    monkeypatch.setenv("XDG_DATA_HOME", str(xdg_root))
+    assert default_opencode_db() == xdg_db
+    assert resolve_opencode_db_paths() == [xdg_db]
+
+    # Relative XDG_DATA_HOME should be ignored.
+    monkeypatch.setenv("XDG_DATA_HOME", "relative/path")
+    assert default_opencode_db() != Path("relative/path/opencode/opencode.db")
+
+
+def test_list_sessions_expands_tilde_claude_dir(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    claude = home / ".claude" / "projects"
+    claude.mkdir(parents=True)
+    (claude / "a.jsonl").write_text("{}\n")
+    monkeypatch.setenv("HOME", str(home))
+    rows = list_sessions("~/.claude/projects", source="claude-code")
+    assert len(rows) == 1 and rows[0]["source"] == "claude-code"
 
 
 def test_malformed_record_does_not_hide_next_session(tmp_path):

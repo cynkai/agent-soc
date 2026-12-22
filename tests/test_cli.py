@@ -157,3 +157,95 @@ def test_sessions_command(clean_fixture: Path, tmp_path: Path, capsys) -> None:
     assert data["sessions"][0]["source"] == "claude-code"
     assert main(["sessions", "--claude-dir", str(tmp_path / "empty")]) == EXIT_OK
     assert "No Claude Code transcripts" in capsys.readouterr().out
+
+
+def test_scan_latest_multi_source(clean_fixture: Path, tmp_path: Path, capsys) -> None:
+    import os
+    import sqlite3
+    from contextlib import closing
+
+    claude_dir = tmp_path / "claude"
+    codex_dir = tmp_path / "codex"
+    oc_dir = tmp_path / "opencode"
+    claude_dir.mkdir()
+    codex_dir.mkdir()
+    oc_dir.mkdir()
+
+    claude_file = claude_dir / "c.jsonl"
+    shutil.copy(clean_fixture, claude_file)
+    os.utime(claude_file, (1_700_000_100, 1_700_000_100))
+
+    codex_file = codex_dir / "rollout.jsonl"
+    codex_file.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "session_meta", "payload": {"id": "cx1", "cwd": "/repo"}}),
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call",
+                            "call_id": "1",
+                            "name": "exec_command",
+                            "arguments": json.dumps({"cmd": "echo hi > /outside/codex.txt"}),
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.utime(codex_file, (1_700_000_200, 1_700_000_200))
+
+    oc_file = oc_dir / "opencode-backup.sqlite"
+    with closing(sqlite3.connect(oc_file)) as db:
+        db.executescript(
+            """
+            CREATE TABLE session(id, directory);
+            INSERT INTO session VALUES ('oc1', '/repo');
+            CREATE TABLE part(session_id, time_created, data);
+            """
+        )
+        part = {
+            "type": "tool",
+            "tool": "bash",
+            "callID": "1",
+            "state": {"input": {"command": "echo hi > /outside/oc.txt"}, "output": "ok"},
+        }
+        db.execute("INSERT INTO part VALUES ('oc1', 1, ?)", (json.dumps(part),))
+        db.commit()
+    os.utime(oc_file, (1_700_000_300, 1_700_000_300))
+
+    # Default source remains claude-code even when codex/opencode are newer.
+    rc = main(["scan", "--latest", "--claude-dir", str(claude_dir), "--codex-dir", str(codex_dir),
+               "--opencode-db", str(oc_dir), "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert [s["source"] for s in report["sessions"]] == ["claude-code"]
+
+    # Explicit codex source.
+    rc = main(["scan", "--latest", "--source", "codex", "--codex-dir", str(codex_dir), "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert [s["source"] for s in report["sessions"]] == ["codex"]
+    assert any(f["rule"] == "WRITE_OUTSIDE_WORKSPACE" for f in report["findings"])
+
+    # Explicit opencode source from a backup directory with a renamed .sqlite file.
+    rc = main(["scan", "--latest", "--source", "opencode", "--opencode-db", str(oc_dir), "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert [s["source"] for s in report["sessions"]] == ["opencode"]
+    assert any(f["rule"] == "WRITE_OUTSIDE_WORKSPACE" for f in report["findings"])
+
+    # Combined all source picks newest first.
+    rc = main(["scan", "--latest", "2", "--source", "all", "--claude-dir", str(claude_dir),
+               "--codex-dir", str(codex_dir), "--opencode-db", str(oc_dir), "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert [s["source"] for s in report["sessions"]] == ["opencode", "codex"]
+
+    # Empty source errors cleanly.
+    rc = main(["scan", "--latest", "--source", "opencode", "--opencode-db", str(tmp_path / "missing.db")])
+    assert rc == EXIT_ERROR
+    assert "no OpenCode transcripts found" in capsys.readouterr().err

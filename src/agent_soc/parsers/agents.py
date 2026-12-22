@@ -89,17 +89,37 @@ def codex(path: Path) -> Session:
 
 
 def opencode(path: Path) -> list[Session]:
-    # Immutable avoids creating journal/shm files. Never silently ignore pending WAL data.
-    if any(Path(str(path.resolve()) + ext).exists() for ext in ("-wal", "-journal")):
-        raise ParseError("provide a standalone OpenCode SQLite backup without WAL or journal")
+    """Parse an OpenCode SQLite database (live local DB or standalone backup).
+
+    Prefer ``mode=ro`` when a WAL/journal sidecar exists so committed frames are
+    visible; use ``immutable=1`` for clean backups so opening them does not
+    create journal/shm sidecars. Live reads are best-effort if OpenCode is
+    writing concurrently.
+    """
+    resolved = path.resolve()
+    live = any(Path(str(resolved) + ext).exists() for ext in ("-wal", "-journal"))
+    uri = resolved.as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1")
     sessions = {}
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+    with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
-        for sid, cwd in db.execute("SELECT id, directory FROM session"):
-            sessions[sid] = Session("opencode", str(path), _text(sid), _text(cwd))
-        for line, sid, data in db.execute(
-            "SELECT rowid, session_id, data FROM part ORDER BY time_created, rowid"
-        ):
+        try:
+            rows = list(db.execute("SELECT id, directory FROM session"))
+        except sqlite3.Error as exc:
+            raise ParseError(f"OpenCode database missing session table: {exc}") from exc
+        for index, (sid, cwd) in enumerate(rows):
+            session = Session("opencode", str(path), _text(sid), _text(cwd))
+            if live and index == 0:
+                session.parse_warnings.append(
+                    "read live OpenCode SQLite with WAL/journal; snapshot may race a concurrent writer"
+                )
+            sessions[sid] = session
+        try:
+            parts = db.execute(
+                "SELECT rowid, session_id, data FROM part ORDER BY time_created, rowid"
+            )
+        except sqlite3.Error as exc:
+            raise ParseError(f"OpenCode database missing part table: {exc}") from exc
+        for line, sid, data in parts:
             session = sessions.get(sid)
             if not session:
                 continue

@@ -32,12 +32,17 @@ Run from a shell (or via the MCP tools `scan_transcript`, `scan_latest`,
 # Audit the most recent Claude Code transcript (Markdown to stdout)
 agent-soc scan --latest
 
+# Audit the most recent Codex, OpenCode, or combined session
+agent-soc scan --latest --source codex
+agent-soc scan --latest --source opencode
+agent-soc scan --latest --source all
+
 # Audit a specific transcript or directory, writing both reports
 agent-soc scan ~/.claude/projects/<project>/<session>.jsonl \
   --format json --json /tmp/agent-soc-report.json --md /tmp/agent-soc-report.md
 
 # List local transcripts (metadata only)
-agent-soc sessions --limit 10
+agent-soc sessions --source all --search rollout --limit 10
 
 # List rules and their limitations
 agent-soc rules --json
