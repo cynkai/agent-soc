@@ -373,4 +373,4 @@ def test_codex_zst_and_unknown_files_are_skipped_with_warning(tmp_path: Path) ->
     zst.write_bytes(b"fake")
     sessions, findings, warnings = analyze([zst])
     assert sessions == [] and findings == []
-    assert any("not supported" in w for w in warnings)
+    assert any("invalid or unreadable" in w for w in warnings)

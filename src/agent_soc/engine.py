@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import os
+import sqlite3
+
+import zstandard
+from .parsers.agents import codex, opencode
 from pathlib import Path
 
 from .models import Finding, Session
@@ -35,9 +39,9 @@ def expand_inputs(paths: list[str]) -> list[Path]:
         p = Path(os.path.expanduser(raw))
         if not p.exists():
             raise FileNotFoundError(f"path not found: {raw}")
-        candidates = sorted(p.rglob("*.jsonl")) if p.is_dir() else [p]
+        candidates = sorted(f for f in p.rglob("*") if f.name.endswith((".jsonl", ".jsonl.zst")) or f.name == "opencode.db") if p.is_dir() else [p]
         if p.is_dir() and not candidates:
-            raise FileNotFoundError(f"no .jsonl transcripts under directory: {raw}")
+            raise FileNotFoundError(f"no supported transcripts under directory: {raw}")
         for child in candidates:
             if not child.is_file():
                 continue
@@ -56,28 +60,24 @@ def load_sessions(paths: list[str | Path]) -> tuple[list[Session], list[str]]:
     warnings: list[str] = []
     for raw in paths:
         p = Path(raw)
-        if p.suffix.lower() == ".zst":
-            warnings.append(f"skipped {p}: compressed .zst transcripts are not supported in v0.1")
-            continue
-        if p.suffix.lower() != ".jsonl":
-            warnings.append(f"skipped {p}: only .jsonl transcripts are supported in v0.1")
-            continue
-        if not detect_claude_code(p):
-            warnings.append(f"skipped {p}: not recognized as a Claude Code JSONL transcript")
-            continue
         try:
-            session = parser.parse(p)
-        except ParseError as exc:
-            warnings.append(f"skipped {p}: {exc}")
+            if p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+                parsed = opencode(p)
+            elif detect_claude_code(p):
+                parsed = [parser.parse(p)]
+            elif p.name.endswith((".jsonl", ".jsonl.zst")):
+                parsed = [codex(p)]
+            else:
+                raise ParseError("unsupported transcript extension")
+        except (ParseError, OSError, UnicodeError, sqlite3.Error, zstandard.ZstdError) as exc:
+            detail = str(exc) if isinstance(exc, ParseError) else "invalid or unreadable transcript"
+            warnings.append(f"skipped {p}: {detail}")
             continue
-        if session.parse_warnings:
-            for warning in session.parse_warnings[:5]:
-                warnings.append(f"{p}: {warning}")
+        for session in parsed:
+            warnings.extend(f"{p}: {w}" for w in session.parse_warnings[:5])
             if len(session.parse_warnings) > 5:
-                warnings.append(
-                    f"{p}: {len(session.parse_warnings) - 5} more parse warnings"
-                )
-        sessions.append(session)
+                warnings.append(f"{p}: {len(session.parse_warnings) - 5} more parse warnings")
+            sessions.append(session)
     return sessions, warnings
 
 

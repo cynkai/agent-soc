@@ -1,0 +1,72 @@
+import json
+import sqlite3
+from contextlib import closing
+
+import pytest
+import zstandard
+
+from agent_soc.cli import main
+from agent_soc.engine import analyze
+from agent_soc.mcp_server import call_tool
+from agent_soc.rules import _bash_write_targets
+
+
+@pytest.mark.parametrize("ext", ["jsonl", "jsonl.zst", "db"])
+def test_explicit_scan(tmp_path, ext, capsys):
+    path = tmp_path / ("opencode." + ext)
+    args = {"command": 'echo "a > /fake"; echo x 2>"/outside file"'}
+    if ext == "db":
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("""
+                CREATE TABLE session(id, directory);
+                INSERT INTO session VALUES ('a', '/repo'), ('b', '/other');
+                CREATE TABLE part(session_id, time_created, data);
+            """)
+            part = {"type": "tool", "tool": "bash", "callID": "c",
+                    "state": {"input": args, "output": "private-marker"}}
+            db.execute("INSERT INTO part VALUES ('a', 1, ?)", (json.dumps(part),))
+            db.commit()
+    else:
+        rows = [
+            {"type": "session_meta", "payload": {"id": "a", "cwd": "/repo"}},
+            {"type": "response_item", "payload": {"type": "function_call", "call_id": "c",
+             "name": "exec_command", "arguments": json.dumps({"cmd": args["command"]})}},
+            {"type": "response_item", "payload": {"type": "function_call_output",
+             "call_id": "c", "output": "private-marker"}},
+        ]
+        data = "\n".join(map(json.dumps, rows)).encode()
+        path.write_bytes(zstandard.ZstdCompressor().compress(data) if ext.endswith("zst") else data)
+    before = path.read_bytes()
+    sessions, findings, warnings = analyze([path])
+    assert not warnings
+    assert len(sessions) == (2 if ext == "db" else 1)
+    assert sessions[0].tool_calls[0].result_text == "private-marker"
+    assert len(findings) == 1
+    assert main(["scan", str(path)]) == 0
+    cli = capsys.readouterr().out
+    result = call_tool("scan_transcript", {"path": str(tmp_path), "format": "json"})
+    assert not result["isError"]
+    for report in [cli, result["content"][0]["text"]]:
+        assert "WRITE_OUTSIDE_WORKSPACE" in report
+        assert "private-marker" not in report
+    assert list(tmp_path.iterdir()) == [path]
+    assert before == path.read_bytes()
+
+
+def test_redirects():
+    assert not _bash_write_targets(r"""echo 'a > /fake' "b >> /fake" \> /fake 2>&1 >/dev/null""")
+    assert _bash_write_targets("cmd &>>/a 2>/b >/dev/null.bak | tee /d") == [
+        "/a", "/b", "/dev/null.bak", "/d"
+    ]
+    assert _bash_write_targets("bash -lc 'echo x >/outside'") == ["/outside"]
+    assert _bash_write_targets("cat <<'EOF' >/real\na > /fake\nEOF\ncmd >/next") == [
+        "/real", "/next"
+    ]
+
+
+def test_reject_wal(tmp_path):
+    path = tmp_path / "opencode.db"
+    path.touch()
+    (tmp_path / "opencode.db-wal").touch()
+    sessions, _, warnings = analyze([path])
+    assert not sessions and "WAL" in warnings[0]

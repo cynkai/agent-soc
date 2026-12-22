@@ -1,0 +1,117 @@
+"""Read Codex rollouts and static OpenCode snapshots without executing tools."""
+
+import io
+import json
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import zstandard
+
+from ..models import Session, ToolCall
+from .base import ParseError
+
+
+def _object(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _text(value):
+    return value if isinstance(value, str) else None
+
+
+def _add(session, line, name, args, call_id, timestamp=None):
+    args = _object(args)
+    if name in ("exec_command", "shell_command", "shell", "bash"):
+        cmd = args.get("cmd", args.get("command"))
+        if isinstance(cmd, list):
+            cmd = cmd[-1] if len(cmd) >= 3 and cmd[-2] in ("-c", "-lc") else " ".join(map(str, cmd))
+        args = dict(args, command=_text(cmd) or "")
+        name = "Bash"
+    call = ToolCall(
+        session.source, session.path, line, len(session.tool_calls) + 1, name, args,
+        session_id=session.session_id, timestamp=_text(timestamp),
+        cwd=_text(args.get("workdir")) or _text(args.get("cwd")) or session.cwd,
+        tool_use_id=_text(call_id),
+    )
+    session.tool_calls.append(call)
+    return call
+
+
+def codex(path: Path) -> Session:
+    session = Session("codex", str(path))
+    pending = {}
+    recognized = False
+    with path.open("rb") as raw:
+        stream = zstandard.ZstdDecompressor().stream_reader(raw) if path.suffix == ".zst" else raw
+        with io.TextIOWrapper(stream, encoding="utf-8") as lines:
+            for line, value in enumerate(lines, 1):
+                row = _object(value)
+                if not row:
+                    session.parse_warnings.append(f"invalid record at line {line}")
+                    continue
+                session.event_count += 1
+                item = _object(row.get("payload"))
+                if row.get("type") == "session_meta":
+                    recognized = True
+                    session.session_id = _text(item.get("id"))
+                    session.cwd = _text(item.get("cwd"))
+                    session.started_at = _text(row.get("timestamp"))
+                if row.get("type") != "response_item":
+                    continue
+                kind = item.get("type")
+                key = _text(item.get("call_id"))
+                if kind in ("function_call", "custom_tool_call") and _text(item.get("name")):
+                    recognized = True
+                    args = item.get("arguments", item.get("input"))
+                    if item["name"] == "apply_patch":
+                        patch = _object(args).get("patch", args)
+                        for header in (_text(patch) or "").splitlines():
+                            if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: ")):
+                                _add(session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key)
+                        continue
+                    call = _add(session, line, item["name"], args, key, row.get("timestamp"))
+                    if key:
+                        pending[key] = call
+                elif kind in ("function_call_output", "custom_tool_call_output") and key in pending:
+                    call = pending.pop(key)
+                    call.result_text = _text(item.get("output")) or ""
+                    call.result_line = line
+                    call.result_timestamp = _text(row.get("timestamp"))
+    if not recognized:
+        raise ParseError("not recognized as Claude Code or Codex JSONL")
+    return session
+
+
+def opencode(path: Path) -> list[Session]:
+    # Immutable avoids creating journal/shm files. Never silently ignore pending WAL data.
+    if any(Path(str(path.resolve()) + ext).exists() for ext in ("-wal", "-journal")):
+        raise ParseError("provide a standalone OpenCode SQLite backup without WAL or journal")
+    sessions = {}
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        for sid, cwd in db.execute("SELECT id, directory FROM session"):
+            sessions[sid] = Session("opencode", str(path), _text(sid), _text(cwd))
+        for line, sid, data in db.execute(
+            "SELECT rowid, session_id, data FROM part ORDER BY time_created, rowid"
+        ):
+            session = sessions.get(sid)
+            if not session:
+                continue
+            session.event_count += 1
+            part = _object(data)
+            if not part:
+                session.parse_warnings.append(f"invalid part at row {line}")
+            if part.get("type") != "tool" or not _text(part.get("tool")):
+                continue
+            state = _object(part.get("state"))
+            call = _add(session, line, part["tool"], state.get("input"), part.get("callID"))
+            call.result_text = _text(state.get("output")) or ""
+            call.result_is_error = state.get("status") == "error"
+            call.result_line = line
+    return list(sessions.values())

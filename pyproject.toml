@@ -32,6 +32,7 @@ classifiers = [
   "Topic :: Security",
 ]
 dependencies = [
+  "zstandard>=0.22",
   "tomli>=2.0; python_version < '3.11'",
 ]
 

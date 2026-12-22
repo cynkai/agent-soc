@@ -182,7 +182,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog=TOOL_NAME,
         description=(
             "Local-first security audit for AI coding agent transcripts. "
-            "Reads Claude Code JSONL files, reports evidence with masked excerpts, "
+            "Reads Claude Code, Codex and OpenCode sessions, reports evidence with masked excerpts, "
             "and never sends data over the network."
         ),
     )
@@ -195,11 +195,11 @@ def build_parser() -> argparse.ArgumentParser:
         "scan",
         help="scan transcript(s) and print a Markdown or JSON audit report",
         description=(
-            "Scan one or more Claude Code transcript files/directories. "
+            "Scan one or more agent transcript files/directories. "
             "Exits 0 normally, 1 on errors, and 2 when --fail-on is triggered."
         ),
     )
-    scan.add_argument("paths", nargs="*", help="transcript .jsonl files or directories")
+    scan.add_argument("paths", nargs="*", help="JSONL, .jsonl.zst, SQLite files or directories")
     scan.add_argument(
         "--latest",
         nargs="?",
