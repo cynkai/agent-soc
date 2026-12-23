@@ -13,20 +13,44 @@ import pytest
 
 
 @pytest.fixture
-def scan(tmp_path):
+def cli(tmp_path):
     script = shutil.which("agent-soc", path=sysconfig.get_path("scripts"))
     if not script:
         pytest.skip("Console script unavailable in this interpreter's scripts directory")
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
+    env["HOME"] = env["USERPROFILE"] = str(tmp_path)
     env["PYTHONIOENCODING"] = "utf-8"
 
     def run(*args):
         return subprocess.run(
-            [script, "scan", *args, "--format", "json"],
+            [script, *args],
             cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=30,
         )
     return run
+
+
+@pytest.fixture
+def scan(cli):
+    return lambda *args: cli("scan", *args, "--format", "json")
+
+
+def test_first_run_demo(tmp_path, cli):
+    assert "agent-soc demo" in cli("--help").stdout
+    assert "--output" in cli("demo", "--help").stdout
+    before = set(tmp_path.iterdir())
+    result = cli("demo")
+    assert result.returncode == 0, result.stderr
+    assert "Synthetic demo" in result.stdout and "demo.jsonl" in result.stdout
+    assert set(tmp_path.iterdir()) == before
+    path = tmp_path / "PRIVATE café.html"
+    saved = cli("demo", "-o", str(path))
+    assert saved.returncode == 0, saved.stderr
+    assert "Synthetic demo" in path.read_text(encoding="utf-8")
+    path.write_bytes(b"sentinel")
+    retry = cli("demo", "-o", str(path))
+    assert retry.returncode == 2 and "PRIVATE" not in retry.stderr
+    assert path.read_bytes() == b"sentinel"
 
 
 def test_private_diagnostics(tmp_path, scan):
