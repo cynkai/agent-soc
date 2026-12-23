@@ -641,11 +641,32 @@ def _chmod_is_world_writable(mode: str) -> bool:
     return writable
 
 
-# Only a standalone display command with literal arguments. Keep the original
-# evidence for substitutions, pipelines, redirects and ambiguous quoting.
+# Only complete leading display commands with literal arguments. Never skip
+# pipelines, redirects or substitutions; scan the remaining suffix verbatim.
 _LITERAL_DISPLAY = re.compile(
     r"""(?:echo|printf)(?:[ \t]+(?:'[^']*'|"[^"$`\\]*"|[\w%./:-]+))+"""
+    r"[ \t]*(?:;|\n|&&|\|\||\Z)\s*"
 )
+
+
+def _after_displays(command: str) -> str:
+    command = command.strip()
+    start = 0
+    while match := _LITERAL_DISPLAY.match(command, start):
+        start = match.end()
+    return command[start:]
+
+
+def _backup_destination(path: str) -> bool:
+    # Lexical only: never resolve transcript paths against the scanning host.
+    if path == "/dev/null" or "/" not in path:
+        return True
+    parts = path.split("/")
+    return (
+        path.startswith("/")
+        and parts[1] not in {"dev", "proc", "sys"}
+        and not any(part in {"", ".", ".."} for part in parts[1:])
+    )
 
 
 def _simple_dd_read(command: str) -> bool:
@@ -655,7 +676,7 @@ def _simple_dd_read(command: str) -> bool:
         return False
     operands = command.split()[1:]
     return any(arg.startswith("if=/dev/") for arg in operands) and all(
-        not arg.startswith("of=") or arg == "of=/dev/null" or "/" not in arg
+        not arg.startswith("of=") or _backup_destination(arg[3:])
         for arg in operands
     )
 
@@ -1067,7 +1088,7 @@ def _evaluate_call(
                 )
             )
 
-        action = "" if _LITERAL_DISPLAY.fullmatch(command.strip()) else command
+        action = _after_displays(command)
         if _FORK_BOMB_RE.search(action):
             findings.append(
                 _finding(
