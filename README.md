@@ -13,6 +13,15 @@ masks sensitive excerpts and makes no network calls. It reviews recorded
 activity after the fact; it cannot block actions. Rules are experimental
 and pattern-based. See [limitations](#limitations).
 
+## Why not just a viewer, a hook, or a diff review?
+
+| Adjacent approach | It answers | What this adds |
+| --- | --- | --- |
+| Transcript viewer | What happened, in order? | Severity, confidence, masked evidence and a link from a read to a later outbound attempt |
+| Hook or sandbox | Can this call be stopped? | A post-hoc audit of what was already recorded; it cannot block |
+| Model red team or eval | Is the model unsafe in general? | What this agent session actually did |
+| Diff or code review | What changed in the repo? | The reads and outbound attempts that never appear in a diff |
+
 ## Replay an incident offline
 
 [**Investigate a build change on GitHub**](docs/investigate.md) (no download)
@@ -27,11 +36,11 @@ With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python
 No Git checkout or permanent `agent-soc` installation is needed.
 
 ```sh
-uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/4249505dffe534ae83a7aa206da5925c2c10a57c.zip agent-soc demo
+uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/402a08eeda64b398ab8f8283a9b75e9a282b936b.zip agent-soc demo
 ```
 
 **Before running:** this downloads and executes code with your user permissions.
-Review the [pinned revision](https://github.com/cynkai/agent-soc/tree/4249505dffe534ae83a7aa206da5925c2c10a57c)
+Review the [pinned revision](https://github.com/cynkai/agent-soc/tree/402a08eeda64b398ab8f8283a9b75e9a282b936b)
 and trust the package sources you use. The pin covers the project, not its
 build or runtime dependencies. Each run needs network access to GitHub and
 your package index. The demo itself runs offline without reading local
@@ -41,7 +50,7 @@ sessions or executing the recorded commands.
 install the same snapshot. It stays installed in that environment.
 
 ```sh
-python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/4249505dffe534ae83a7aa206da5925c2c10a57c.zip
+python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/402a08eeda64b398ab8f8283a9b75e9a282b936b.zip
 agent-soc demo
 ```
 
