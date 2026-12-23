@@ -1,0 +1,180 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+agent-soc is a local-first security audit for AI coding-agent sessions: it reads
+Claude Code, Codex and OpenCode transcripts, applies built-in rules and reports
+evidence-based findings with masked evidence. Findings are heuristic leads to
+verify, not proof of compromise, and a clean report does not prove a session was
+safe.
+
+## 0.1.0 - 2026-12-24
+
+First public release.
+
+### Added
+
+- Audit Codex and OpenCode sessions through the CLI and MCP server, including
+  Zstandard-compressed Codex rollouts and read-only OpenCode SQLite access
+  ([#1]).
+- List and search Claude Code and Codex session metadata, including compressed
+  rollouts, with one shared newest-first limit ([#2]).
+- Multi-source latest scans: `scan --latest` and MCP `scan_latest` accept
+  `claude-code`, `codex`, `opencode` or `all`, and OpenCode is discovered from
+  its data directory or an explicit backup ([#3]).
+- `replay`: render a session as a standalone offline HTML timeline ([#4]).
+- A synthetic incident to try offline, with findings that link to their
+  evidence, fixed risk explanations and adaptive playback ([#5]).
+- Replay severity counts, per-finding navigation and bounded timeline
+  rendering ([#6]).
+- Private first-scan diagnostics with provider root hints and supported-input
+  guidance instead of raw failure details ([#7]).
+- `agent-soc demo`: a first audit that needs no local session data ([#16]).
+- An optional demo walkthrough that explains evidence, uncertainty and
+  follow-up ([#17]).
+- `scan --summary`: fixed JSON aggregate counts and coverage only, without
+  arguments, paths or input diagnostics ([#23]).
+- Opt-in strict coverage checks for automated audits ([#25]).
+- Reported tool outcomes in offline replay, with combined severity and status
+  filters ([#28]).
+- `config-audit`: review one explicitly supplied `SKILL.md` or MCP JSON
+  configuration, returning only server counts, indices and fixed review flags
+  ([#31]).
+- `config-audit {skill,mcp} --example` with bundled synthetic inputs, packaged
+  in the wheel ([#32]).
+- A composite GitHub Action that audits changed session files or explicit paths
+  and publishes a masked aggregate summary ([#34]).
+
+### Changed
+
+- Installed console-script audits now run across providers and Unicode paths
+  outside the checkout ([#12]).
+- CI requires installed-wheel audits on Windows and Linux, with no skipped
+  cases ([#13]).
+- Local audits are opt-in in the demo guidance; scans that skip files exit 1
+  with a usable partial report, and malformed records surface warnings ([#20]).
+- Ambiguous tool statuses stay unknown across retries and session boundaries;
+  output-only records can increase parsed record counts ([#26]).
+- Literal Git history-rewrite detection is parsed from quoted, compound and
+  wrapped shell forms instead of regex-matching the whole command ([#33]).
+- Release preparation: a single-sourced version, SPDX MIT license metadata,
+  PyPI project URLs, a `release` extra, a manual-dispatch PyPI workflow and a
+  release runbook ([#36]).
+- Large-session memory is bounded with slotted dataclasses, streamed sessions
+  and chunked replay rendering (72% lower replay-render peak on 1M synthetic
+  events) ([#38]).
+- Rule evaluation is 74-77% faster on synthetic benchmarks through shared
+  shell analysis and bounded memoization, with identical findings ([#41]).
+
+### Fixed
+
+- Explicit `chmod` grants are detected and later revocations are accounted
+  for ([#8]).
+- Chained `chmod` actions are evaluated in order ([#10]).
+- Literal documentation and device reads are no longer reported as risky shell
+  actions ([#14]).
+- Nearby replay findings wrap, and keyboard focus is preserved at navigation
+  boundaries ([#15]).
+- Compound display commands and absolute backup destinations no longer raise
+  false alarms ([#18]).
+- Display and backup detection share conservative literal shell context
+  ([#21]).
+- Attempt alerts are retained, and evidence distinguishes provider-reported
+  tool status ([#24]).
+- Keyboard focus stays on the sole replay match after filtering ([#29]).
+- The pinned demo matches replay tool status, and future pins are checked
+  ([#30]).
+- The replay demo uses accessible landmarks, verified at desktop and mobile
+  widths ([#37]).
+
+### Security
+
+- Hardened the parsers, rule engine, report renderers and replay against
+  hostile transcripts: fixed crashes from deeply nested JSON and NUL or
+  surrogate path text, bounded quadratic work in shell tokenization, PEM
+  markers, secret spans, URL masking and heredocs, and stripped or escaped
+  control characters, bidi overrides and Markdown/HTML injection in reports.
+  Codex transcripts now decode invalid UTF-8 with replacement instead of
+  discarding the file ([#42]).
+
+### Docs
+
+- README comparison of diff review and transcript review, with refreshed demo
+  screenshots ([#9]).
+- Explained replay keyboard navigation and shared event counts on small
+  screens, with a linked single-play GIF ([#11]).
+- An investigation guide for the demo evidence and navigation, checked across
+  the CLI, player and walkthrough ([#22]).
+- A linked GitHub walkthrough for the synthetic investigation ([#19]).
+- A verified one-command demo from a pinned public snapshot, checked on macOS,
+  Ubuntu and Windows ([#27]).
+- README positioning against adjacent approaches, plus draft Show HN, Reddit
+  and X launch materials in `docs/launch/` ([#35]).
+- `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, issue and pull
+  request templates, `CITATION.cff` and a Dependabot configuration ([#39]).
+
+### Known limitations
+
+- Detection is heuristic and pattern-based: findings are leads to verify, not
+  proof of compromise, and a session with no findings may still be unsafe.
+- Masking is pattern-based and can miss secrets split by arbitrary
+  obfuscation.
+- Shell analysis is conservative and literal: aliases, variables, script files
+  and non-shell interpreters are unresolved, and unsupported syntax can
+  produce a conservative alert or keep a raw suffix.
+- Workspace scope is inferred, network findings are command-level, and
+  correlation is order-based.
+- OpenCode support parses only the legacy `session`/`part` tables; newer
+  `session_v2`/`session_part` tables are not parsed yet. Live OpenCode reads
+  with WAL or journal sidecars are best-effort and may race a concurrent
+  writer.
+- Work remains linear in transcript size: very large transcripts cost
+  proportional time and memory, and `.jsonl.zst` decompression is not
+  size-capped.
+- agent-soc reads and reports on sessions; it does not prevent actions or
+  sandbox the agent.
+
+[#1]: https://github.com/cynkai/agent-soc/pull/1
+[#2]: https://github.com/cynkai/agent-soc/pull/2
+[#3]: https://github.com/cynkai/agent-soc/pull/3
+[#4]: https://github.com/cynkai/agent-soc/pull/4
+[#5]: https://github.com/cynkai/agent-soc/pull/5
+[#6]: https://github.com/cynkai/agent-soc/pull/6
+[#7]: https://github.com/cynkai/agent-soc/pull/7
+[#8]: https://github.com/cynkai/agent-soc/pull/8
+[#9]: https://github.com/cynkai/agent-soc/pull/9
+[#10]: https://github.com/cynkai/agent-soc/pull/10
+[#11]: https://github.com/cynkai/agent-soc/pull/11
+[#12]: https://github.com/cynkai/agent-soc/pull/12
+[#13]: https://github.com/cynkai/agent-soc/pull/13
+[#14]: https://github.com/cynkai/agent-soc/pull/14
+[#15]: https://github.com/cynkai/agent-soc/pull/15
+[#16]: https://github.com/cynkai/agent-soc/pull/16
+[#17]: https://github.com/cynkai/agent-soc/pull/17
+[#18]: https://github.com/cynkai/agent-soc/pull/18
+[#19]: https://github.com/cynkai/agent-soc/pull/19
+[#20]: https://github.com/cynkai/agent-soc/pull/20
+[#21]: https://github.com/cynkai/agent-soc/pull/21
+[#22]: https://github.com/cynkai/agent-soc/pull/22
+[#23]: https://github.com/cynkai/agent-soc/pull/23
+[#24]: https://github.com/cynkai/agent-soc/pull/24
+[#25]: https://github.com/cynkai/agent-soc/pull/25
+[#26]: https://github.com/cynkai/agent-soc/pull/26
+[#27]: https://github.com/cynkai/agent-soc/pull/27
+[#28]: https://github.com/cynkai/agent-soc/pull/28
+[#29]: https://github.com/cynkai/agent-soc/pull/29
+[#30]: https://github.com/cynkai/agent-soc/pull/30
+[#31]: https://github.com/cynkai/agent-soc/pull/31
+[#32]: https://github.com/cynkai/agent-soc/pull/32
+[#33]: https://github.com/cynkai/agent-soc/pull/33
+[#34]: https://github.com/cynkai/agent-soc/pull/34
+[#35]: https://github.com/cynkai/agent-soc/pull/35
+[#36]: https://github.com/cynkai/agent-soc/pull/36
+[#37]: https://github.com/cynkai/agent-soc/pull/37
+[#38]: https://github.com/cynkai/agent-soc/pull/38
+[#39]: https://github.com/cynkai/agent-soc/pull/39
+[#41]: https://github.com/cynkai/agent-soc/pull/41
+[#42]: https://github.com/cynkai/agent-soc/pull/42
