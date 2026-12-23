@@ -63,8 +63,8 @@ const events = Array.from({length:6}, (_,i) => ({
     focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){}, querySelector(){return i===4},
     getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
   }));
-const buttons = [4,4,5].map(event => ({dataset:{event,level:event===4?'critical':'medium'},
-  setAttribute(){},removeAttribute(){}}));
+const buttons = [4,4,5].map(event => ({attrs:{}, dataset:{event,level:event===4?'critical':'medium'},
+  setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}}));
 const document = {
   createElement: () => ({}),
   querySelector: () => ({options:[],after(b){document.back=b},focus(){document.activeElement=this},
@@ -87,12 +87,15 @@ play.onclick(); assert.equal(index,0);
 rows[2].onclick(); assert.equal(index,2); assert.equal(tick,null);
 next.onclick(); assert.equal(index,4); assert.equal(selected,0);
 next.onclick(); assert.equal(index,4); assert.equal(selected,1);
+assert.equal(buttons[0].attrs['aria-current'],undefined);
+assert.equal(buttons[1].attrs['aria-current'],'true');
 next.focus(); next.onclick(); assert.equal(index,5); assert(next.disabled);
 assert.equal(document.activeElement,prev);
 assert.equal(seek['aria-valuetext'],'Event 6 of 6');
 assert(summary.textContent.includes('Finding 3 of 3'));
 filter.value='critical'; filter.onchange(); prev.onclick(); assert.equal(selected,1);
 filter.value='low'; filter.onchange(); assert(prev.disabled && next.disabled);
+assert(buttons.every(button => button.attrs['aria-current'] === undefined));
 reset.onclick(); assert.equal(index,4); assert.equal(visible.length,3);
 assert.equal(document.activeElement,filter);
 outcome.value='denied'; outcome.onchange(); assert.equal(visible.length,1);

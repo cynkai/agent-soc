@@ -84,7 +84,7 @@ def render(sessions, synthetic=False, incomplete=False):
         raise ValueError("No tool calls")
     title = "Synthetic demo" if synthetic else "Session replay"
     warning = " · Partial input (parser warnings)" if incomplete else ""
-    return HEAD + (
+    return HEAD + "<main>" + (
         f"<h1>{title}</h1>{len(rows)} events · {total} findings{warning}"
     ) + (GUIDE if synthetic else "") + '<template>' + "".join(jumps) + '</template>' + CONTROLS + "".join(rows) + FOOT
 
@@ -147,7 +147,7 @@ section{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:1rem;align-items:center
 section button,select{font:inherit;padding:.5rem;border-radius:6px}
 button:disabled{cursor:default;opacity:.6}
 aside [aria-current=true]{color:white}
-main{overflow-anchor:none;position:relative}
+#events{overflow-anchor:none;position:relative}
 span{display:none;margin-top:.4rem;line-height:1.45}
 [aria-current] span{display:block}
 h1,nav{margin:.6rem 0}
@@ -156,8 +156,8 @@ nav{display:flex;gap:1rem;align-items:center}
 input{flex:1;min-width:0;accent-color:#75e6ce}
 button{cursor:pointer;border:2px solid transparent;border-radius:8px;padding:1rem;font:inherit}
 nav button{background:#75e6ce;width:6rem}
-main{max-height:55vh;overflow:auto}
-main button{background:#142534;color:inherit;width:100%;margin-bottom:6px;text-align:left}
+#events{max-height:55vh;overflow:auto}
+#events button{background:#142534;color:inherit;width:100%;margin-bottom:6px;text-align:left}
 button[aria-current=true]{border-color:#75e6ce;background:#183937}
 small{display:inline-block;width:8rem}
 strong{display:block;color:#ffaf83;font:14px monospace;margin-top:.6rem;overflow-wrap:anywhere}
@@ -179,15 +179,15 @@ unknown means no reliable status. Side effects are unverified.</p>
 </section>
 <div role="status" aria-atomic="true"></div><aside aria-label="Nearby findings"></aside>
 <nav><button>Play</button><input type=range min=0 value=0 aria-label="Event"><output></output></nav>
-<main></main><template>
+<div id="events"></div><template>
 """
 FOOT = """
-</template><p>S = session · L = source line · File names and arguments masked</p>
+</template></main><footer><p>S = session · L = source line · File names and arguments masked</p></footer>
 <script>
 const [shortcuts, timeline] = document.querySelectorAll('template');
 const rows = Array.from(timeline.content.children);
 const findings = Array.from(shortcuts.content.children);
-const list = document.querySelector('main');
+const list = document.querySelector('#events');
 const aside = document.querySelector('aside');
 const filter = document.querySelector('select');
 const outcome = document.querySelector('#outcome');

@@ -2,11 +2,39 @@ import re
 import socket
 import subprocess
 from collections import Counter
+from html.parser import HTMLParser
 from pathlib import Path
 
 from agent_soc import cli, replay
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class Elements(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.buttons = []
+        self.ids = []
+        self.tabindex = []
+        self.open = None
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        if "id" in attrs:
+            self.ids.append(attrs["id"])
+        if "tabindex" in attrs:
+            self.tabindex.append(attrs["tabindex"])
+        if tag == "button":
+            self.open = {"attrs": attrs, "text": ""}
+            self.buttons.append(self.open)
+
+    def handle_data(self, data):
+        if self.open is not None:
+            self.open["text"] += data
+
+    def handle_endtag(self, tag):
+        if tag == "button":
+            self.open = None
 
 
 def test_demo_evidence(tmp_path, capsys):
@@ -42,6 +70,31 @@ def test_demo_evidence(tmp_path, capsys):
     ]
     for index, _, line, _ in shortcuts:
         assert calls[int(index)].line == int(line)
+
+
+def test_demo_accessibility():
+    page = (ROOT / "docs/demo.html").read_text(encoding="utf-8")
+    assert '<html lang="en">' in page
+    viewport = re.search(r'<meta name="viewport" content="([^"]*)">', page).group(1)
+    assert "maximum-scale" not in viewport and "user-scalable=no" not in viewport.replace(" ", "")
+    assert page.count("<h1>") == page.count("<main>") == 1
+    assert page.index("<header>") < page.index("<main>") < page.index("<h1>")
+    for marker in ('<details>', '<section>', '<aside aria-label="Nearby findings">',
+                   '<nav>', '<div id="events">'):
+        assert page.index("<main>") < page.index(marker) < page.index("</main>")
+    assert page.index("</main>") < page.index("<footer>")
+    assert "<footer><p>S = session" in page
+    assert '<div role="status" aria-atomic="true">' in page
+    assert 'aria-label="Event"' in page
+    assert "@media(prefers-reduced-motion:reduce)" in page
+    assert len(re.findall(r"<label>[^<]*<select", page)) == 2
+    elements = Elements()
+    elements.feed(page)
+    assert elements.buttons
+    for button in elements.buttons:
+        assert button["text"].strip() or button["attrs"].get("aria-label")
+    assert len(set(elements.ids)) == len(elements.ids)
+    assert all(int(value) <= 0 for value in elements.tabindex)
 
 
 def test_walkthrough_links():
