@@ -15,39 +15,29 @@ and pattern-based. See [limitations](#limitations).
 
 ## Replay an incident offline
 
-[**Download the interactive demo**](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo.html)
-· [Mobile screenshot](docs/demo-mobile.png) · [Install](#install)
+[**Investigate a build change on GitHub**](docs/investigate.md) (no download)
+· [Download the offline player](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo.html)
+· [Mobile screenshot](docs/demo-mobile.png)
 · [Watch the read and both findings (6-second GIF)](docs/replay.gif)
 
-Open the saved HTML in a browser. The six calls are synthetic. Nothing runs
-on your shell, and you need no account, server or transcript.
+After [installation](#install), run the same six synthetic calls through
+the auditor without opening your sessions or executing the recorded commands:
 
-Expand **Walkthrough: what a diff misses** to follow the edit, sensitive
-read and upload request. Each step pauses playback and focuses the event.
-Choose **Back to walkthrough** below the timeline to continue.
+```sh
+agent-soc demo
+```
 
-Or select **POSSIBLE_EXFIL_CHAIN** directly. Up to three nearby shortcuts appear at a
-time. With a keyboard, Tab to **Next finding**
-and press Enter until the status reads **Finding 2 of 3**.
-
-Why does the event counter stay at **5 / 6**? The outbound attempt triggers
-two findings. The second points to the sensitive read at line 4. Check the
-payload, destination and network logs before drawing conclusions.
+Expect three findings. To inspect them visually, open the downloaded HTML
+and expand **Walkthrough: what a diff misses**. Tab to **Next finding**
+and press Enter twice to see how two findings share event 5.
 
 ![Event 5 of 6: the curl attempt triggers two critical findings, including a link to the read at line 4](docs/demo.png)
 
 Severity filters narrow the shortcuts. The slider still covers every event.
 **Reset filter** keeps the current event.
 
-To regenerate from a checkout:
-
-```sh
-uv run agent-soc replay --demo
-```
-
-Open `replay.html` locally. Press **Play**, drag the slider, or select an event
-to pause there. Watch a synthetic build edit turn into a sensitive read and
-an attempted upload. No commands run and the page needs no server.
+To generate the player locally, run `agent-soc demo -o replay.html` and
+open `replay.html` in a browser.
 
 After installation: `agent-soc replay session.jsonl -o incident.html`.
 Use a new output path. The player groups sessions in parser order, advances
