@@ -11,6 +11,9 @@ from .policy import Policy
 from .rules import RULES, run_rules
 
 
+STATUSES = ("completed", "failed", "denied", "pending", "unknown")
+
+
 def demo():
     session = Session("demo", "demo.jsonl", cwd="/project")
     for i, (name, data) in enumerate([
@@ -22,6 +25,7 @@ def demo():
         ("Bash", {"command": "rm -rf /project/build"}),
     ], 1):
         session.tool_calls.append(ToolCall("demo", session.path, i, i, name, data))
+        session.tool_calls[-1].outcome = ("completed", "failed", "pending", "completed", "unknown", "denied")[i-1]
     return session
 
 
@@ -55,13 +59,14 @@ def render(sessions, synthetic=False, incomplete=False):
             total += 1
         files = {}
         for call in session.tool_calls:
+            status = call.outcome if call.outcome in STATUSES else "unknown"
             flags = alerts.pop((call.line, call.tool_use_id, False), [])
             flags += alerts.pop((call.result_line or call.line, call.tool_use_id, True), [])
             badges = ""
             for flag in flags:
                 line = int(flag.evidence.line)
                 jumps.append(f'<button data-event="{len(rows)}" data-level="{flag.severity.value}">'
-                             f'S{number} L{line} · {escape(flag.rule)}</button>')
+                             f'S{number} L{line} · {escape(flag.rule)} · {status}</button>')
                 reason = {
                     "EXTERNAL_DATA_TRANSFER": "An outbound command includes a data payload.",
                     "POSSIBLE_EXFIL_CHAIN": "Sensitive material and an outbound attempt coincide. Success is unknown.",
@@ -71,8 +76,8 @@ def render(sessions, synthetic=False, incomplete=False):
                 badges += (f"<strong>{flag.severity.value.upper()} · {escape(flag.rule)} · L{line}</strong>"
                            f"<span>{reason}{related} {escape(advice[flag.rule])}</span>")
             rows.append(
-                f"<button><small>S{number} / L{int(call.line)}</small>"
-                f"{escape(label(call, files))}{badges}</button>"
+                f'<button data-status="{status}"><small>S{number} / L{int(call.line)}</small>'
+                f"{escape(label(call, files))} · Tool: {status}{badges}</button>"
             )
     if not rows:
         raise ValueError("No tool calls")
@@ -159,9 +164,14 @@ strong{display:block;color:#ffaf83;font:14px monospace;margin-top:.6rem;overflow
 <header>AGENT-SOC / OFFLINE</header>
 """
 CONTROLS = """
+<p>Filter findings below. Playback keeps all events. Tool status reflects the log;
+unknown means no reliable status. Side effects are unverified.</p>
 <section>
 <label>Severity <select><option value="">All</option>""" + "".join(
     f'<option value="{level.value}">{level.name.title()}</option>' for level in Severity
+) + """</select></label>
+<label>Tool status <select id="outcome"><option value="">All</option>""" + "".join(
+    f'<option value="{s}">{s.title()}</option>' for s in STATUSES
 ) + """</select></label>
 <button id="prev">Previous finding</button><button id="next">Next finding</button>
 <button id="reset">Reset filter</button>
@@ -179,12 +189,16 @@ const findings = Array.from(shortcuts.content.children);
 const list = document.querySelector('main');
 const aside = document.querySelector('aside');
 const filter = document.querySelector('select');
+const outcome = document.querySelector('#outcome');
 const prev = document.querySelector('#prev');
 const next = document.querySelector('#next');
 const reset = document.querySelector('#reset');
 const summary = document.querySelector('[role=status]');
-const matches = option => findings.filter(b => !option.value || b.dataset.level === option.value);
-for (const option of filter.options) option.textContent += ` (${matches(option).length})`;
+const matches = (level, status) => findings.filter(b =>
+  (!level || b.dataset.level === level) &&
+  (!status || rows[b.dataset.event].dataset.status === status));
+for (const option of filter.options) option.textContent += ` (${matches(option.value).length})`;
+for (const option of outcome.options) option.textContent += ` (${matches('',option.value).length})`;
 let visible = findings, selected = -1, start = -1, strip = -1;
 function position(i) {
   let lo = 0, hi = visible.length;
@@ -231,17 +245,17 @@ function jump(j) {
 }
 prev.onclick = () => jump((selected < 0 ? position(index) : selected)-1);
 next.onclick = () => jump(selected < 0 ? position(index) : selected+1);
-filter.onchange = () => {
+outcome.onchange = filter.onchange = () => {
   pause();
   visible[selected]?.removeAttribute('aria-current');
   selected = -1;
-  visible = matches(filter);
+  visible = matches(filter.value, outcome.value);
   strip = -1;
-  reset.disabled = !filter.value;
+  reset.disabled = !filter.value && !outcome.value;
   show(index);
 };
 reset.disabled = true;
-reset.onclick = () => { filter.value = ''; filter.onchange(); filter.focus(); };
+reset.onclick = () => { outcome.value = filter.value = ''; filter.onchange(); filter.focus(); };
 const play = document.querySelector('nav button');
 const seek = document.querySelector('input');
 const count = document.querySelector('output');

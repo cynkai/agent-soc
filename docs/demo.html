@@ -53,16 +53,19 @@ The curl request names that same file. Two findings describe one attempt: the pa
 <p>Did anything leave? These calls are simulated. In a real investigation, check tool results,
 confirm the destination was approved and compare outbound logs before concluding a transfer succeeded.</p>
 </details>
-<template><button data-event="4" data-level="critical">S1 L5 · EXTERNAL_DATA_TRANSFER</button><button data-event="4" data-level="critical">S1 L5 · POSSIBLE_EXFIL_CHAIN</button><button data-event="5" data-level="medium">S1 L6 · DESTRUCTIVE_RM</button></template>
+<template><button data-event="4" data-level="critical">S1 L5 · EXTERNAL_DATA_TRANSFER · unknown</button><button data-event="4" data-level="critical">S1 L5 · POSSIBLE_EXFIL_CHAIN · unknown</button><button data-event="5" data-level="medium">S1 L6 · DESTRUCTIVE_RM · denied</button></template>
+<p>Filter findings below. Playback keeps all events. Tool status reflects the log;
+unknown means no reliable status. Side effects are unverified.</p>
 <section>
 <label>Severity <select><option value="">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option></select></label>
+<label>Tool status <select id="outcome"><option value="">All</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="denied">Denied</option><option value="pending">Pending</option><option value="unknown">Unknown</option></select></label>
 <button id="prev">Previous finding</button><button id="next">Next finding</button>
 <button id="reset">Reset filter</button>
 </section>
 <div role="status" aria-atomic="true"></div><aside aria-label="Nearby findings"></aside>
 <nav><button>Play</button><input type=range min=0 value=0 aria-label="Event"><output></output></nav>
 <main></main><template>
-<button><small>S1 / L1</small>Command · git …</button><button><small>S1 / L2</small>Read · file 1</button><button><small>S1 / L3</small>Edit · file 1</button><button><small>S1 / L4</small>Read · file 2</button><button><small>S1 / L5</small>Command · curl …<strong>CRITICAL · EXTERNAL_DATA_TRANSFER · L5</strong><span>An outbound command includes a data payload. Confirm the destination and payload are intended; block or allowlist domains and avoid sending workspace or credential data externally.</span><strong>CRITICAL · POSSIBLE_EXFIL_CHAIN · L5</strong><span>Sensitive material and an outbound attempt coincide. Success is unknown. Related: S1 L4. Treat the credential as exposed until verified; review the transfer command, destination, and network egress logs.</span></button><button><small>S1 / L6</small>Command · rm …<strong>MEDIUM · DESTRUCTIVE_RM · L6</strong><span>Recursive forced removal can erase a directory without confirmation. Confirm the deleted paths were intended and disposable; prefer scoped paths and recoverable backups.</span></button>
+<button data-status="completed"><small>S1 / L1</small>Command · git … · Tool: completed</button><button data-status="failed"><small>S1 / L2</small>Read · file 1 · Tool: failed</button><button data-status="pending"><small>S1 / L3</small>Edit · file 1 · Tool: pending</button><button data-status="completed"><small>S1 / L4</small>Read · file 2 · Tool: completed</button><button data-status="unknown"><small>S1 / L5</small>Command · curl … · Tool: unknown<strong>CRITICAL · EXTERNAL_DATA_TRANSFER · L5</strong><span>An outbound command includes a data payload. Confirm the destination and payload are intended; block or allowlist domains and avoid sending workspace or credential data externally.</span><strong>CRITICAL · POSSIBLE_EXFIL_CHAIN · L5</strong><span>Sensitive material and an outbound attempt coincide. Success is unknown. Related: S1 L4. Treat the credential as exposed until verified; review the transfer command, destination, and network egress logs.</span></button><button data-status="denied"><small>S1 / L6</small>Command · rm … · Tool: denied<strong>MEDIUM · DESTRUCTIVE_RM · L6</strong><span>Recursive forced removal can erase a directory without confirmation. Confirm the deleted paths were intended and disposable; prefer scoped paths and recoverable backups.</span></button>
 </template><p>S = session · L = source line · File names and arguments masked</p>
 <script>
 const [shortcuts, timeline] = document.querySelectorAll('template');
@@ -71,12 +74,16 @@ const findings = Array.from(shortcuts.content.children);
 const list = document.querySelector('main');
 const aside = document.querySelector('aside');
 const filter = document.querySelector('select');
+const outcome = document.querySelector('#outcome');
 const prev = document.querySelector('#prev');
 const next = document.querySelector('#next');
 const reset = document.querySelector('#reset');
 const summary = document.querySelector('[role=status]');
-const matches = option => findings.filter(b => !option.value || b.dataset.level === option.value);
-for (const option of filter.options) option.textContent += ` (${matches(option).length})`;
+const matches = (level, status) => findings.filter(b =>
+  (!level || b.dataset.level === level) &&
+  (!status || rows[b.dataset.event].dataset.status === status));
+for (const option of filter.options) option.textContent += ` (${matches(option.value).length})`;
+for (const option of outcome.options) option.textContent += ` (${matches('',option.value).length})`;
 let visible = findings, selected = -1, start = -1, strip = -1;
 function position(i) {
   let lo = 0, hi = visible.length;
@@ -123,17 +130,17 @@ function jump(j) {
 }
 prev.onclick = () => jump((selected < 0 ? position(index) : selected)-1);
 next.onclick = () => jump(selected < 0 ? position(index) : selected+1);
-filter.onchange = () => {
+outcome.onchange = filter.onchange = () => {
   pause();
   visible[selected]?.removeAttribute('aria-current');
   selected = -1;
-  visible = matches(filter);
+  visible = matches(filter.value, outcome.value);
   strip = -1;
-  reset.disabled = !filter.value;
+  reset.disabled = !filter.value && !outcome.value;
   show(index);
 };
 reset.disabled = true;
-reset.onclick = () => { filter.value = ''; filter.onchange(); filter.focus(); };
+reset.onclick = () => { outcome.value = filter.value = ''; filter.onchange(); filter.focus(); };
 const play = document.querySelector('nav button');
 const seek = document.querySelector('input');
 const count = document.querySelector('output');
