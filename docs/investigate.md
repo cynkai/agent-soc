@@ -59,12 +59,20 @@ The cleanup finding gives no evidence of a second upload.
 <details>
 <summary>Reveal the incident note and next checks</summary>
 
-**Observed:** `EXTERNAL_DATA_TRANSFER` flags the request at line 5.
-`POSSIBLE_EXFIL_CHAIN` links it to line 4. The synthetic request names
+**Observed:** The audit reports these findings:
+
+| Line | Severity | Rule | Related line |
+| --- | --- | --- | --- |
+| 5 | Critical | `EXTERNAL_DATA_TRANSFER` | — |
+| 5 | Critical | `POSSIBLE_EXFIL_CHAIN` | 4 |
+| 6 | Medium | `DESTRUCTIVE_RM` | — |
+
+The synthetic request names
 the same file; in general, correlation alone cannot establish its contents.
 
 **Unknown:** The transcript supplies no result proving execution or delivery.
-The simulated calls never run.
+The simulated calls never run. Even the deletion rule’s wording about
+what the shell ran describes a command pattern, not a verified deletion.
 
 **Next checks in a real review:** Verify authorization and the destination,
 compare tool results with outbound logs, and follow your credential response
