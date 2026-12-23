@@ -1,0 +1,13 @@
+# This file enables GitHub's "Cite this repository" button and gives a
+# ready-made reference for papers, reports and blog posts.
+cff-version: 1.2.0
+message: "If you use agent-soc in a paper or report, cite this repository."
+title: agent-soc
+type: software
+authors:
+  - family-names: Park
+    given-names: Minjun
+    alias: cynkai
+repository-code: "https://github.com/cynkai/agent-soc"
+url: "https://github.com/cynkai/agent-soc"
+license: MIT
