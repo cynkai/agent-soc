@@ -1,0 +1,53 @@
+name: Feature request
+description: Suggest a new capability, rule, parser, report option or doc improvement.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Ideas are welcome. For a security problem in the existing code, use
+        [SECURITY.md](https://github.com/cynkai/agent-soc/blob/main/SECURITY.md)
+        instead. For a rule that misses something, a concrete transcript shape
+        (with fake values) helps a lot.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the situation you hit, not only the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should agent-soc do differently?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other rules, flags or workflows you tried.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Audit rule or detection
+        - Parser or provider support
+        - Report or replay output
+        - MCP server
+        - Config audit
+        - GitHub Action
+        - Documentation
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues for the same request.
+          required: true
