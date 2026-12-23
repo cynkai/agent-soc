@@ -20,8 +20,32 @@ and pattern-based. See [limitations](#limitations).
 · [Mobile screenshot](docs/demo-mobile.png)
 · [Watch the read and both findings (6-second GIF)](docs/replay.gif)
 
-After [installation](#install), run the same 6 synthetic calls through
-the auditor without opening your sessions or executing the recorded commands:
+### Try the audit without a checkout
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python
+3.10+ available, audit 6 synthetic calls in a temporary environment.
+No Git checkout or permanent `agent-soc` installation is needed.
+
+```sh
+uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/d9f5dd9f0cf67322fd9053d87cc16bf803595459.zip agent-soc demo
+```
+
+**Before running:** this downloads and executes code with your user permissions.
+Review the [pinned revision](https://github.com/cynkai/agent-soc/tree/d9f5dd9f0cf67322fd9053d87cc16bf803595459)
+and trust the package sources you use. The pin covers the project, not its
+build or runtime dependencies. Each run needs network access to GitHub and
+your package index. The demo itself runs offline without reading local
+sessions or executing the recorded commands.
+
+**Prefer pip?** In an activated, disposable Python 3.10+ virtual environment,
+install the same snapshot. It stays installed in that environment.
+
+```sh
+python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/d9f5dd9f0cf67322fd9053d87cc16bf803595459.zip
+agent-soc demo
+```
+
+Already [installed](#install)? Run:
 
 ```sh
 agent-soc demo
