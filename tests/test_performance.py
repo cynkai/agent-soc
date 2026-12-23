@@ -13,7 +13,8 @@ import tracemalloc
 
 from agent_soc.engine import load_sessions
 from agent_soc.models import Session, ToolCall
-from agent_soc import replay
+from agent_soc.policy import Policy
+from agent_soc import replay, rules
 
 
 def _calls(n: int) -> list[dict]:
@@ -84,3 +85,73 @@ def test_streamed_render_matches_string_render():
     streamed = io.StringIO()
     replay.render_into(streamed, sessions, synthetic=True, warnings=[])
     assert streamed.getvalue() == expected
+
+
+# ---------------------------------------------------------------------------
+# Rule evaluation work bounds
+# ---------------------------------------------------------------------------
+
+REPEATED_COMMAND = "git status --short && ls -la src | head -20"
+
+
+def _bash_session(n: int, command: str = REPEATED_COMMAND) -> Session:
+    session = Session("bench", "bench.jsonl", session_id="bench", cwd="/repo")
+    for i in range(n):
+        session.tool_calls.append(
+            ToolCall(
+                "bench", session.path, i, i, "Bash", {"command": command}, cwd="/repo"
+            )
+        )
+    return session
+
+
+def _finding_keys(findings) -> list[tuple]:
+    return [
+        (f.rule, str(f.severity), f.evidence.matched, f.evidence.excerpt)
+        for f in findings
+    ]
+
+
+def test_repeated_commands_are_analyzed_once():
+    rules._tokens.cache_clear()
+    rules._split_shell.cache_clear()
+    rules.run_rules([_bash_session(200)], Policy())
+    # The single command has three segments; each is split and tokenized once
+    # no matter how many calls repeat it.
+    assert rules._split_shell.cache_info().misses == 1
+    assert rules._tokens.cache_info().misses <= 4
+
+
+def test_memoization_does_not_change_findings():
+    one = _finding_keys(rules.run_rules([_bash_session(1)], Policy()))
+    many = _finding_keys(rules.run_rules([_bash_session(200)], Policy()))
+    assert many == one
+
+
+def test_oversized_commands_are_not_retained():
+    rules._tokens.cache_clear()
+    rules._split_shell.cache_clear()
+    oversized = "echo " + "x" * rules._CACHE_TEXT_LIMIT
+    rules.run_rules([_bash_session(1, oversized)], Policy())
+    # An untrusted, oversized command must never become a cache entry.
+    assert rules._split_shell.cache_info().currsize == 0
+    assert rules._tokens.cache_info().currsize == 0
+
+
+def test_simple_segments_skip_shlex(monkeypatch):
+    calls = []
+    real = rules.shlex
+
+    class CountingShlex:
+        def split(self, *args, **kwargs):
+            calls.append(args)
+            return real.split(*args, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(real, name)
+
+    rules._tokens.cache_clear()
+    monkeypatch.setattr(rules, "shlex", CountingShlex())
+    # Text without quotes or escapes is split by the C-level regex fast path.
+    assert rules._tokens("git status --short") == ("git", "status", "--short")
+    assert calls == []
