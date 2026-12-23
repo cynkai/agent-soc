@@ -1,5 +1,21 @@
 # Replay checks
 
+## Long replay
+
+In Orca Chromium over loopback at 684 CSS px wide, compare #5 and this
+revision using `render([demo()]*1666 + [tail])`, where `tail` is another
+demo trimmed to its first four calls (10,000 events, 4,998 findings).
+Navigation `loadEventEnd` fell from 239 to 41 ms. Setting the range to
+317 × i for i=1…30, invoking `oninput()` and reading `body.offsetHeight`
+each time took 108 vs 36 ms total (`performance.now`). Document element
+count fell from 35,012 to 196 after seeking. Inactive nodes remain in
+templates or JS memory; file size and memory still scale with input.
+Single local runs measure synchronous layout, excluding subsequent paint.
+
+At 390×844 emulation, Low (0) showed reset guidance, reset then Next
+reached finding 4756/4998, body width stayed 390 and Resource Timing
+reported zero subresources. The screenshot below refers to the earlier UI.
+
 The previous first run required a checkout and Python tooling before anyone
 could inspect a finding. Downloading one standalone file removes that setup.
 The useful distinction from a command list is the link between separate

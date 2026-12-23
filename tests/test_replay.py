@@ -54,12 +54,16 @@ let tick;
 let delay;
 const setTimeout = (fn,ms) => { delay=ms; return tick=fn; };
 const clearTimeout = () => tick = null;
-const document = {
-  querySelector: () => ({}),
-  querySelectorAll: () => Array.from({length:6}, (_,i) => ({
+const events = Array.from({length:6}, (_,i) => ({
+    querySelectorAll(){return [{style:{}},{style:{}}]},
     removeAttribute(){}, setAttribute(){}, querySelector(){return i===4},
     getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
-  }))
+  }));
+const buttons = [4,4,5].map(event => ({dataset:{event,level:event===4?'critical':'medium'},
+  setAttribute(){},removeAttribute(){}}));
+const document = {
+  querySelector: () => ({options:[],replaceChildren(){},getBoundingClientRect(){return {top:0}}}),
+  querySelectorAll: () => [buttons,events].map(children=>({content:{children}}))
 };
 """ + script + """
 play.onclick(); assert.equal(delay,1000); tick(); assert.equal(index,1);
@@ -68,4 +72,10 @@ seek.value=4; seek.oninput(); assert.equal(index,4);
 play.onclick(); assert.equal(delay,6500); tick(); assert.equal(tick,null);
 play.onclick(); assert.equal(index,0);
 rows[2].onclick(); assert.equal(index,2); assert.equal(tick,null);
+next.onclick(); assert.equal(index,4); assert.equal(selected,0);
+next.onclick(); assert.equal(index,4); assert.equal(selected,1);
+next.onclick(); assert.equal(index,5); assert(next.disabled);
+filter.value='critical'; filter.onchange(); prev.onclick(); assert.equal(selected,1);
+filter.value='low'; filter.onchange(); assert(prev.disabled && next.disabled);
+reset.onclick(); assert.equal(index,4); assert.equal(visible.length,3);
 """], check=True)

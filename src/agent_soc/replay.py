@@ -6,7 +6,7 @@ from html import escape
 from pathlib import Path
 
 from .engine import load_sessions
-from .models import Session, ToolCall
+from .models import Session, Severity, ToolCall
 from .policy import Policy
 from .rules import RULES, run_rules
 
@@ -60,7 +60,8 @@ def render(sessions, synthetic=False, incomplete=False):
             badges = ""
             for flag in flags:
                 line = int(flag.evidence.line)
-                jumps.append(f'<button data-event="{len(rows)}">S{number} L{line} · {escape(flag.rule)}</button>')
+                jumps.append(f'<button data-event="{len(rows)}" data-level="{flag.severity.value}">'
+                             f'S{number} L{line} · {escape(flag.rule)}</button>')
                 reason = {
                     "EXTERNAL_DATA_TRANSFER": "An outbound command includes a data payload.",
                     "POSSIBLE_EXFIL_CHAIN": "Sensitive material and an outbound attempt coincide. Success is unknown.",
@@ -79,7 +80,7 @@ def render(sessions, synthetic=False, incomplete=False):
     warning = " · Partial input (parser warnings)" if incomplete else ""
     return HEAD + (
         f"<h1>{title}</h1>{len(rows)} events · {total} findings{warning}"
-    ) + '<aside>' + "".join(jumps) + '</aside>' + CONTROLS + "".join(rows) + FOOT
+    ) + '<template>' + "".join(jumps) + '</template>' + CONTROLS + "".join(rows) + FOOT
 
 
 def replay(args):
@@ -107,6 +108,11 @@ HEAD = """<!doctype html>
 body{background:#09141e;color:#daeaf7;max-width:52rem;margin:auto;padding:1rem;font:16px system-ui}
 aside{display:flex;gap:.4rem;overflow:auto;margin-top:1rem}
 aside button{background:#392c28;color:#ffbf97;white-space:nowrap;font:13px monospace;padding:.7rem}
+section{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:1rem;align-items:center}
+section button,select{font:inherit;padding:.5rem;border-radius:6px}
+button:disabled{cursor:default;opacity:.6}
+aside [aria-current=true]{color:white}
+main{overflow-anchor:none}
 span{display:none;margin-top:.4rem;line-height:1.45}
 [aria-current] span{display:block}
 h1,nav{margin:.6rem 0}
@@ -124,13 +130,87 @@ strong{display:block;color:#ffaf83;font:14px monospace;margin-top:.6rem;overflow
 <header>AGENT-SOC / OFFLINE</header>
 """
 CONTROLS = """
+<section>
+<label>Severity <select><option value="">All</option>""" + "".join(
+    f'<option value="{level.value}">{level.name.title()}</option>' for level in Severity
+) + """</select></label>
+<button id="prev">Previous finding</button><button id="next">Next finding</button>
+<button id="reset">Reset filter</button>
+</section>
+<div role="status"></div><aside aria-label="Nearby findings"></aside>
 <nav><button>Play</button><input type=range min=0 value=0 aria-label="Event"><output></output></nav>
-<main>
+<main></main><template>
 """
 FOOT = """
-</main><p>S = session · L = source line · File names and arguments masked</p>
+</template><p>S = session · L = source line · File names and arguments masked</p>
 <script>
-const rows = document.querySelectorAll('main button');
+const [shortcuts, timeline] = document.querySelectorAll('template');
+const rows = Array.from(timeline.content.children);
+const findings = Array.from(shortcuts.content.children);
+const list = document.querySelector('main');
+const aside = document.querySelector('aside');
+const filter = document.querySelector('select');
+const prev = document.querySelector('#prev');
+const next = document.querySelector('#next');
+const reset = document.querySelector('#reset');
+const summary = document.querySelector('[role=status]');
+const matches = option => findings.filter(b => !option.value || b.dataset.level === option.value);
+for (const option of filter.options) option.textContent += ` (${matches(option).length})`;
+let visible = findings, selected = -1, start = -1, strip = -1;
+function position(i) {
+  let lo = 0, hi = visible.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (+visible[mid].dataset.event < i) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+function update(i, target) {
+  const p = position(i);
+  const current = target ?? (+visible[p]?.dataset.event === i ? p : -1);
+  const offset = Math.max(0, (current < 0 ? p : current) - 5);
+  if (strip !== offset) {
+    strip = offset;
+    aside.replaceChildren(...visible.slice(strip, strip+11));
+  }
+  visible[selected]?.removeAttribute('aria-current');
+  selected = current;
+  const active = visible[current];
+  if (active) {
+    active.setAttribute('aria-current','true');
+    rows[i].querySelectorAll('strong')[+active.dataset.badge].style.color = '#75e6ce';
+  }
+  const anchor = active || visible[p];
+  if (anchor) aside.scrollLeft = anchor.offsetLeft - aside.offsetLeft;
+  prev.disabled = (active ? current : p) === 0;
+  next.disabled = (active ? current+1 : p) >= visible.length;
+  summary.textContent = !findings.length ? 'No findings. All events remain available.'
+    : !visible.length ? 'No matching findings. Reset filter to see all.'
+    : active ? `Finding ${current+1} of ${visible.length}` : `${visible.length} findings`;
+}
+let badge = 0;
+findings.forEach((b,j) => {
+  if (b.dataset.event !== findings[j-1]?.dataset.event) badge = 0;
+  b.dataset.badge = badge++;
+});
+function jump(j) {
+  pause();
+  show(+visible[j].dataset.event, j);
+}
+prev.onclick = () => jump((selected < 0 ? position(index) : selected)-1);
+next.onclick = () => jump(selected < 0 ? position(index) : selected+1);
+filter.onchange = () => {
+  pause();
+  visible[selected]?.removeAttribute('aria-current');
+  selected = -1;
+  visible = matches(filter);
+  strip = -1;
+  reset.disabled = !filter.value;
+  show(index);
+};
+reset.disabled = true;
+reset.onclick = () => { filter.value = ''; filter.onchange(); };
 const play = document.querySelector('nav button');
 const seek = document.querySelector('input');
 const count = document.querySelector('output');
@@ -142,13 +222,18 @@ function pause() {
   timer = null;
   play.textContent = 'Play';
 }
-function show(i) {
+function show(i, target) {
+  rows[index].querySelectorAll('strong').forEach(el => el.style.color = '');
   rows[index].removeAttribute('aria-current');
+  if (start < 0 || (start && i < start+5) || (i >= start+46 && start+51 < rows.length)) {
+    start = Math.max(0, i-25);
+    list.replaceChildren(...rows.slice(start,start+51));
+  }
   index = i;
   seek.value = i;
   count.textContent = `${i+1} / ${rows.length}`;
   rows[i].setAttribute('aria-current', 'true');
-  const list = rows[i].parentElement;
+  update(i, target);
   list.scrollTop += rows[i].getBoundingClientRect().top - list.getBoundingClientRect().top;
   if (i === last) pause();
 }
@@ -165,9 +250,8 @@ play.onclick = () => {
   advance();
 };
 seek.oninput = () => { pause(); show(Number(seek.value)); };
-document.querySelectorAll('aside button').forEach(button => button.onclick = () => {
-  pause();
-  show(Number(button.dataset.event));
+findings.forEach(button => button.onclick = () => {
+  jump(visible.indexOf(button));
   rows[index].focus({preventScroll:true});
 });
 rows.forEach((row,i) => row.onclick = () => { pause(); show(i); });
