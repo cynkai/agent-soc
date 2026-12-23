@@ -39,8 +39,8 @@ jobs:
           subprocess.check_call([python, "-I", "-m", "pytest", "-v", "test_installed_cli.py",
                                  "--junitxml=results.xml"])
           results = ET.parse("results.xml")
-          if results.findall(".//skipped") or len(results.findall(".//testcase")) < 5:
-              sys.exit("Expected the demo, three provider audits and private diagnostic checks")
+          if results.findall(".//skipped") or len(results.findall(".//testcase")) < 6:
+              sys.exit("Expected demo, home discovery, three provider audits and private diagnostics")
 
   test:
     runs-on: ubuntu-latest

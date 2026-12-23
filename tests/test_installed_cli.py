@@ -20,6 +20,7 @@ def cli(tmp_path):
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env["HOME"] = env["USERPROFILE"] = str(tmp_path)
+    env["XDG_DATA_HOME"] = str(tmp_path / ".local/share")
     env["PYTHONIOENCODING"] = "utf-8"
 
     def run(*args):
@@ -42,6 +43,7 @@ def test_first_run_demo(tmp_path, cli):
     result = cli("demo")
     assert result.returncode == 0, result.stderr
     assert "Synthetic demo" in result.stdout and "demo.jsonl" in result.stdout
+    assert "agent-soc sessions --source all" in result.stdout
     assert set(tmp_path.iterdir()) == before
     path = tmp_path / "PRIVATE café.html"
     saved = cli("demo", "-o", str(path))
@@ -88,3 +90,52 @@ def test_installed_first_scan(tmp_path, scan, source, flag):
     result = scan("--latest", "--source", source, flag, str(root))
     assert result.returncode == 0, result.stderr
     assert [s["source"] for s in json.loads(result.stdout)["sessions"]] == [source]
+    if source != "claude-code":
+        assert "no recognized tool calls" in result.stderr
+
+
+def test_home_discovery(tmp_path, cli, scan):
+    args = ("--source", "all")
+    assert scan("--latest", *args).returncode == 1
+    claude = tmp_path / ".claude/projects/project/session.jsonl"
+    codex = tmp_path / ".codex/sessions/day/rollout.jsonl"
+    database = tmp_path / ".local/share/opencode/opencode.db"
+    for path in (claude, codex, database):
+        path.parent.mkdir(parents=True)
+    shutil.copy(Path(__file__).parent / "fixtures/claude_code_clean.jsonl", claude)
+    codex.write_text(json.dumps({"type": "response_item", "payload": {
+        "type": "function_call", "name": "exec_command", "arguments": '{"cmd":"git status"}'
+    }}), encoding="utf-8")
+    with closing(sqlite3.connect(database)) as db:
+        db.executescript("""
+            CREATE TABLE session(id, directory);
+            INSERT INTO session VALUES ('sample', '/repo');
+            CREATE TABLE part(session_id, time_created, data);
+            INSERT INTO part VALUES ('sample', 1, '{"type":"tool","tool":"bash","state":{"input":{"command":"git status"}}}');
+        """)
+    for i, path in enumerate((claude, codex, database)):
+        os.utime(path, (1700000000 + i, 1700000000 + i))
+    listing = cli("sessions", *args, "--json")
+    assert len(json.loads(listing.stdout)["sessions"]) == 3
+    result = scan("--latest", "3", *args)
+    assert result.returncode == 0 and not result.stderr
+    sessions = json.loads(result.stdout)["sessions"]
+    assert [s["source"] for s in sessions] == ["opencode", "codex", "claude-code"]
+    assert all(s["tool_calls"] for s in sessions)
+
+    database.unlink()
+    broken = codex.with_name("PRIVATE.jsonl")
+    broken.write_bytes(b"SECRET")
+    assert scan("--latest", *args).returncode == 1
+    mixed = scan("--latest", "3", *args)
+    assert mixed.returncode == 1
+    assert "Incomplete audit" in mixed.stderr
+    assert len(json.loads(mixed.stdout)["sessions"]) == 2
+    for secret in ("PRIVATE", "SECRET"):
+        assert secret not in mixed.stdout + mixed.stderr
+    broken.unlink()
+    with codex.open("ab") as stream:
+        stream.write(b"\nSECRET\n")
+    partial = scan("--latest", *args)
+    assert "Incomplete audit" in partial.stderr
+    assert "SECRET" not in partial.stdout + partial.stderr
