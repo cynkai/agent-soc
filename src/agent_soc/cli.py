@@ -249,6 +249,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--version", action="version", version=f"{TOOL_NAME} {__version__}"
     )
     sub = parser.add_subparsers(dest="command")
+    from .replay import replay
+
+    player = sub.add_parser("replay", help="Create a private offline HTML timeline")
+    source = player.add_mutually_exclusive_group(required=True)
+    source.add_argument("transcript", nargs="?")
+    source.add_argument("--demo", action="store_true", help="Use synthetic events")
+    player.add_argument("-o", "--output", default="replay.html", help="New HTML file")
+    player.set_defaults(func=replay)
 
     scan = sub.add_parser(
         "scan",

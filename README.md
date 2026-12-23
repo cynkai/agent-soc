@@ -15,6 +15,37 @@ reports, and documents its detection limits below.
 
 ---
 
+## Replay an incident offline
+
+```sh
+uv run agent-soc replay --demo
+```
+
+Open `replay.html` locally. Press **Play**, drag the slider, or select an event
+to pause there. Watch a synthetic build edit turn into a sensitive read and
+an attempted upload. No commands run and the page needs no server.
+
+```text
+AGENT-SOC / OFFLINE                         6 events · 3 findings
+  Pause   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━●─────────           5 / 6
+
+  S1 / L3   Edit · file 1
+  S1 / L4   Read · file 2
+▶ S1 / L5   Command · curl …
+            CRITICAL · EXTERNAL_DATA_TRANSFER
+            CRITICAL · POSSIBLE_EXFIL_CHAIN
+  S1 / L6   Command · rm …
+            MEDIUM · DESTRUCTIVE_RM
+```
+
+After installation: `agent-soc replay session.jsonl -o incident.html`.
+Use a new output path. The player groups sessions in parser order, advances
+one call every 1.5 seconds and uses default rules. File numbers reset per
+session. Only selected executable names, tool categories, line numbers and
+finding labels are shown; arguments, paths, results and chat stay out of the
+HTML. Review the activity pattern before sharing. Findings flag attempts;
+they cannot establish whether an upload succeeded.
+
 ## What it detects
 
 | Rule | Category | Default severity | Evidence |
