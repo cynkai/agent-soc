@@ -22,7 +22,7 @@ section{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:1rem;align-items:center
 section button,select{font:inherit;padding:.5rem;border-radius:6px}
 button:disabled{cursor:default;opacity:.6}
 aside [aria-current=true]{color:white}
-main{overflow-anchor:none;position:relative}
+#events{overflow-anchor:none;position:relative}
 span{display:none;margin-top:.4rem;line-height:1.45}
 [aria-current] span{display:block}
 h1,nav{margin:.6rem 0}
@@ -31,14 +31,14 @@ nav{display:flex;gap:1rem;align-items:center}
 input{flex:1;min-width:0;accent-color:#75e6ce}
 button{cursor:pointer;border:2px solid transparent;border-radius:8px;padding:1rem;font:inherit}
 nav button{background:#75e6ce;width:6rem}
-main{max-height:55vh;overflow:auto}
-main button{background:#142534;color:inherit;width:100%;margin-bottom:6px;text-align:left}
+#events{max-height:55vh;overflow:auto}
+#events button{background:#142534;color:inherit;width:100%;margin-bottom:6px;text-align:left}
 button[aria-current=true]{border-color:#75e6ce;background:#183937}
 small{display:inline-block;width:8rem}
 strong{display:block;color:#ffaf83;font:14px monospace;margin-top:.6rem;overflow-wrap:anywhere}
 </style>
 <header>AGENT-SOC / OFFLINE</header>
-<h1>Synthetic demo</h1>6 events · 3 findings
+<main><h1>Synthetic demo</h1>6 events · 3 findings
 <details>
 <summary>Walkthrough: what a diff misses</summary>
 <p>Follow the synthetic calls. Each button pauses playback and selects an event.</p>
@@ -64,14 +64,14 @@ unknown means no reliable status. Side effects are unverified.</p>
 </section>
 <div role="status" aria-atomic="true"></div><aside aria-label="Nearby findings"></aside>
 <nav><button>Play</button><input type=range min=0 value=0 aria-label="Event"><output></output></nav>
-<main></main><template>
+<div id="events"></div><template>
 <button data-status="completed"><small>S1 / L1</small>Command · git … · Tool: completed</button><button data-status="failed"><small>S1 / L2</small>Read · file 1 · Tool: failed</button><button data-status="pending"><small>S1 / L3</small>Edit · file 1 · Tool: pending</button><button data-status="completed"><small>S1 / L4</small>Read · file 2 · Tool: completed</button><button data-status="unknown"><small>S1 / L5</small>Command · curl … · Tool: unknown<strong>CRITICAL · EXTERNAL_DATA_TRANSFER · L5</strong><span>An outbound command includes a data payload. Confirm the destination and payload are intended; block or allowlist domains and avoid sending workspace or credential data externally.</span><strong>CRITICAL · POSSIBLE_EXFIL_CHAIN · L5</strong><span>Sensitive material and an outbound attempt coincide. Success is unknown. Related: S1 L4. Treat the credential as exposed until verified; review the transfer command, destination, and network egress logs.</span></button><button data-status="denied"><small>S1 / L6</small>Command · rm … · Tool: denied<strong>MEDIUM · DESTRUCTIVE_RM · L6</strong><span>Recursive forced removal can erase a directory without confirmation. Check whether any paths were deleted and verify backups.</span></button>
-</template><p>S = session · L = source line · File names and arguments masked</p>
+</template></main><footer><p>S = session · L = source line · File names and arguments masked</p></footer>
 <script>
 const [shortcuts, timeline] = document.querySelectorAll('template');
 const rows = Array.from(timeline.content.children);
 const findings = Array.from(shortcuts.content.children);
-const list = document.querySelector('main');
+const list = document.querySelector('#events');
 const aside = document.querySelector('aside');
 const filter = document.querySelector('select');
 const outcome = document.querySelector('#outcome');
