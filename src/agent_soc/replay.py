@@ -242,7 +242,9 @@ findings.forEach((b,j) => {
 });
 function jump(j) {
   pause();
+  const fromNavigation = [prev, next].includes(document.activeElement);
   show(+visible[j].dataset.event, j);
+  if (fromNavigation && prev.disabled && next.disabled) rows[index].focus();
 }
 prev.onclick = () => jump((selected < 0 ? position(index) : selected)-1);
 next.onclick = () => jump(selected < 0 ? position(index) : selected+1);

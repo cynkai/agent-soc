@@ -109,14 +109,26 @@ def test_opencode_status_is_inline(tmp_path):
             ("a", "x", "error", 1), ("b", "x", "completed", 0),
             ("a", "x", "pending", None), ("b", None, "denied", None),
             ("a", "retry", "completed", 2), ("b", "retry", "failed", 0),
+            ("b", "missingCanary", None, None),
         ]:
             state = dict(input={"command": "chmod 777 artifact"}, status=status,
                          metadata={"exit": code})
+            if status is None:
+                del state["status"], state["metadata"]
+                state["output"] = "privateOutputCanary"
             part = dict(type="tool", tool="bash", callID=key, state=state)
             db.execute("INSERT INTO part VALUES (?, 1, ?)", (sid, json.dumps(part)))
         db.commit()
     _, findings, warnings = analyze([path])
     assert not warnings
     assert [f.to_dict()["evidence"]["tool_status"] for f in findings] == [
-        "failed", "completed", "pending", "denied", "unknown", "unknown"
+        "failed", "completed", "pending", "denied", "unknown", "unknown", "unknown"
     ]
+    output = tmp_path / "replay.html"
+    assert main(["replay", str(path), "-o", str(output)]) == 0
+    page = output.read_text()
+    statuses = re.findall(r'data-status="(\w+)"', page)
+    assert statuses == ["failed", "pending", "unknown", "completed", "denied", "unknown", "unknown"]
+    shortcuts = re.findall(r'data-event="(\d+)"[^>]*>[^<]+ · (\w+)</button>', page)
+    assert shortcuts == [(str(i), status) for i, status in enumerate(statuses)]
+    assert "Canary" not in page and "777 artifact" not in page
