@@ -32,9 +32,12 @@ class Severity(str, Enum):
             raise ValueError(f"unknown severity: {value!r}") from exc
 
 
-@dataclass
+@dataclass(slots=True)
 class ToolCall:
-    """One tool invocation found in a transcript, with its result when available."""
+    """One tool invocation found in a transcript, with its result when available.
+
+    Slotted to keep millions of calls compact in memory.
+    """
 
     source: str
     path: str
@@ -52,9 +55,10 @@ class ToolCall:
     result_timestamp: str | None = None
     result_uuid: str | None = None
     result_is_error: bool = False
+    outcome: str = "unknown"
 
 
-@dataclass
+@dataclass(slots=True)
 class Session:
     """A parsed agent session (one transcript file)."""
 
@@ -69,7 +73,7 @@ class Session:
     parse_warnings: list[str] = field(default_factory=list)
 
 
-@dataclass
+@dataclass(slots=True)
 class Evidence:
     """Where a finding was observed. Excerpts must already be redacted."""
 
@@ -106,7 +110,7 @@ class Evidence:
         return out
 
 
-@dataclass
+@dataclass(slots=True)
 class Finding:
     rule: str
     severity: Severity

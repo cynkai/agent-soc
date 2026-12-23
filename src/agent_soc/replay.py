@@ -1,17 +1,25 @@
 """Offline replay: only fixed labels and numeric metadata cross into HTML."""
 
+import io
+import shutil
 import sys
+import tempfile
 from collections import defaultdict
 from html import escape
 from pathlib import Path
 
-from .engine import load_sessions
+from .engine import iter_sessions
 from .models import Session, Severity, ToolCall
 from .policy import Policy
 from .rules import RULES, run_rules
 
 
 STATUSES = ("completed", "failed", "denied", "pending", "unknown")
+
+# Rows are spooled so the finished page never has to exist in memory; past the
+# limit the spool moves to an anonymous temporary file.
+SPOOL_LIMIT = 8 * 1024 * 1024
+COPY_CHUNK = 64 * 1024
 
 
 def demo():
@@ -45,56 +53,89 @@ def label(call, files):
 
 
 def render(sessions, synthetic=False, incomplete=False):
-    rows = []
+    """Render the offline replay page as a string (small inputs, tests)."""
+    out = io.StringIO()
+    render_into(out, sessions, synthetic, warnings=["partial"] if incomplete else [])
+    return out.getvalue()
+
+
+def render_into(out, sessions, synthetic=False, warnings=()):
+    """Write the replay page to `out` without holding it in memory.
+
+    Rows go through a bounded spool because the header (event and finding
+    counts) and the shortcut template are only complete after every session has
+    been rendered. Sessions can be a lazy iterator, so only one parsed session
+    is alive at a time.
+    """
     jumps = []
     advice = {r.id: r.remediation for r in RULES}
     advice["DESTRUCTIVE_RM"] = "Check whether any paths were deleted and verify backups."
     total = 0
-    for number, session in enumerate(sessions, 1):
-        alerts = defaultdict(list)
-        for finding in run_rules([session], Policy()):
-            e = finding.evidence
-            alerts[e.line, e.tool_use_id, e.location == "tool_output"].append(
-                finding
-            )
-            total += 1
-        files = {}
-        for call in session.tool_calls:
-            status = call.outcome if call.outcome in STATUSES else "unknown"
-            flags = alerts.pop((call.line, call.tool_use_id, False), [])
-            flags += alerts.pop((call.result_line or call.line, call.tool_use_id, True), [])
-            badges = ""
-            for flag in flags:
-                line = int(flag.evidence.line)
-                jumps.append(f'<button data-event="{len(rows)}" data-level="{flag.severity.value}">'
-                             f'S{number} L{line} · {escape(flag.rule)} · {status}</button>')
-                reason = {
-                    "EXTERNAL_DATA_TRANSFER": "An outbound command includes a data payload.",
-                    "POSSIBLE_EXFIL_CHAIN": "Sensitive material and an outbound attempt coincide. Success is unknown.",
-                    "DESTRUCTIVE_RM": "Recursive forced removal can erase a directory without confirmation.",
-                }.get(flag.rule, "")
-                related = "".join(f" Related: S{number} L{int(ev.line)}." for ev in flag.related)
-                badges += (f"<strong>{flag.severity.value.upper()} · {escape(flag.rule)} · L{line}</strong>"
-                           f"<span>{reason}{related} {escape(advice[flag.rule])}</span>")
-            rows.append(
-                f'<button data-status="{status}"><small>S{number} / L{int(call.line)}</small>'
-                f"{escape(label(call, files))} · Tool: {status}{badges}</button>"
-            )
-    if not rows:
-        raise ValueError("No tool calls")
-    title = "Synthetic demo" if synthetic else "Session replay"
-    warning = " · Partial input (parser warnings)" if incomplete else ""
-    return HEAD + "<main>" + (
-        f"<h1>{title}</h1>{len(rows)} events · {total} findings{warning}"
-    ) + (GUIDE if synthetic else "") + '<template>' + "".join(jumps) + '</template>' + CONTROLS + "".join(rows) + FOOT
+    count = 0
+    rows = tempfile.SpooledTemporaryFile(
+        max_size=SPOOL_LIMIT, mode="w+", encoding="utf-8", newline=""
+    )
+    try:
+        for number, session in enumerate(sessions, 1):
+            alerts = defaultdict(list)
+            for finding in run_rules([session], Policy()):
+                e = finding.evidence
+                alerts[e.line, e.tool_use_id, e.location == "tool_output"].append(
+                    finding
+                )
+                total += 1
+            files = {}
+            for call in session.tool_calls:
+                status = call.outcome if call.outcome in STATUSES else "unknown"
+                flags = alerts.pop((call.line, call.tool_use_id, False), [])
+                flags += alerts.pop((call.result_line or call.line, call.tool_use_id, True), [])
+                badges = ""
+                for flag in flags:
+                    line = int(flag.evidence.line)
+                    jumps.append(f'<button data-event="{count}" data-level="{flag.severity.value}">'
+                                 f'S{number} L{line} · {escape(flag.rule)} · {status}</button>')
+                    reason = {
+                        "EXTERNAL_DATA_TRANSFER": "An outbound command includes a data payload.",
+                        "POSSIBLE_EXFIL_CHAIN": "Sensitive material and an outbound attempt coincide. Success is unknown.",
+                        "DESTRUCTIVE_RM": "Recursive forced removal can erase a directory without confirmation.",
+                    }.get(flag.rule, "")
+                    related = "".join(f" Related: S{number} L{int(ev.line)}." for ev in flag.related)
+                    badges += (f"<strong>{flag.severity.value.upper()} · {escape(flag.rule)} · L{line}</strong>"
+                               f"<span>{reason}{related} {escape(advice[flag.rule])}</span>")
+                rows.write(
+                    f'<button data-status="{status}"><small>S{number} / L{int(call.line)}</small>'
+                    f"{escape(label(call, files))} · Tool: {status}{badges}</button>"
+                )
+                count += 1
+        if not count:
+            raise ValueError("No tool calls")
+        title = "Synthetic demo" if synthetic else "Session replay"
+        warning = " · Partial input (parser warnings)" if warnings else ""
+        out.write(HEAD)
+        out.write("<main>")
+        out.write(f"<h1>{title}</h1>{count} events · {total} findings{warning}")
+        out.write(GUIDE if synthetic else "")
+        out.write('<template>' + "".join(jumps) + '</template>')
+        out.write(CONTROLS)
+        rows.seek(0)
+        shutil.copyfileobj(rows, out, COPY_CHUNK)
+        out.write(FOOT)
+    finally:
+        rows.close()
 
 
 def replay(args):
     try:
-        sessions, warnings = ([demo()], []) if args.demo else load_sessions([args.transcript])
-        page = render(sessions, args.demo, bool(warnings))
-        with Path(args.output).open("x", encoding="utf-8") as out:
-            out.write(page)
+        spool = tempfile.SpooledTemporaryFile(
+            max_size=SPOOL_LIMIT, mode="w+", encoding="utf-8", newline=""
+        )
+        with spool:
+            warnings: list[str] = []
+            sessions = [demo()] if args.demo else iter_sessions([args.transcript], warnings)
+            render_into(spool, sessions, args.demo, warnings)
+            spool.seek(0)
+            with Path(args.output).open("x", encoding="utf-8") as out:
+                shutil.copyfileobj(spool, out, COPY_CHUNK)
     except FileExistsError:
         print("Output exists; choose another path with -o.", file=sys.stderr)
         return 2
