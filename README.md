@@ -22,7 +22,11 @@ and pattern-based. See [limitations](#limitations).
 Open the saved HTML in a browser. The six calls are synthetic. Nothing runs
 on your shell, and you need no account, server or transcript.
 
-Select **POSSIBLE_EXFIL_CHAIN**. Up to three nearby shortcuts appear at a
+Expand **Walkthrough: what a diff misses** to follow the edit, sensitive
+read and upload request. Each step pauses playback and focuses the event.
+Choose **Back to walkthrough** below the timeline to continue.
+
+Or select **POSSIBLE_EXFIL_CHAIN** directly. Up to three nearby shortcuts appear at a
 time. With a keyboard, Tab to **Next finding**
 and press Enter until the status reads **Finding 2 of 3**.
 
