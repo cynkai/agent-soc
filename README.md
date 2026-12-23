@@ -211,6 +211,20 @@ only) exposing four read-only tools: `scan_transcript`, `scan_latest`,
 }
 ```
 
+### Review a skill or MCP configuration
+
+`agent_soc.config_audit` reviews one explicitly supplied `SKILL.md` or MCP
+JSON file on stdin and returns private JSON review flags. It reads no paths,
+does not start servers or contact endpoints, and omits names and values:
+
+```sh
+python -m agent_soc.config_audit skill < SKILL.md
+python -m agent_soc.config_audit mcp < .mcp.json
+```
+
+See [configuration audit](docs/config-audit.md) for triggers, exit codes,
+privacy and limitations.
+
 ### CLI in hooks / pre-commit / CI
 
 Because `scan` returns exit code `2` when findings meet `--fail-on`, it can be

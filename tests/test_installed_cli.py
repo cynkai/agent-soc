@@ -5,6 +5,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import sysconfig
 from contextlib import closing
 from pathlib import Path
@@ -12,16 +13,21 @@ from pathlib import Path
 import pytest
 
 
-@pytest.fixture
-def cli(tmp_path):
-    script = shutil.which("agent-soc", path=sysconfig.get_path("scripts"))
-    if not script:
-        pytest.skip("Console script unavailable in this interpreter's scripts directory")
+def isolated_env(tmp_path):
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env["HOME"] = env["USERPROFILE"] = str(tmp_path)
     env["XDG_DATA_HOME"] = str(tmp_path / ".local/share")
     env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+@pytest.fixture
+def cli(tmp_path):
+    script = shutil.which("agent-soc", path=sysconfig.get_path("scripts"))
+    if not script:
+        pytest.skip("Console script unavailable in this interpreter's scripts directory")
+    env = isolated_env(tmp_path)
 
     def run(*args):
         return subprocess.run(
@@ -149,6 +155,42 @@ def test_installed_first_scan(tmp_path, scan, source, flag):
     assert [s["source"] for s in json.loads(result.stdout)["sessions"]] == [source]
     if source != "claude-code":
         assert "no recognized tool calls" in result.stderr
+
+
+def test_installed_config_audit(tmp_path, cli):
+    sentinel = "PRIVATE café"
+    payload = json.dumps({"mcpServers": {sentinel: {
+        "command": sentinel,
+        "args": ["--token", sentinel, "https://example.invalid/" + sentinel],
+        "env": {"API_KEY": sentinel},
+        "autoApprove": ["*"],
+    }}}, ensure_ascii=False).encode("utf-8")
+
+    def run(kind, data):
+        return subprocess.run(
+            [sys.executable, "-I", "-m", "agent_soc.config_audit", kind],
+            input=data, cwd=tmp_path, env=isolated_env(tmp_path),
+            capture_output=True, timeout=30,
+        )
+
+    result = run("mcp", payload)
+    assert result.returncode == 0 and not result.stderr
+    assert result.stdout.isascii() and sentinel.encode() not in result.stdout
+    assert json.loads(result.stdout) == {"servers": 1, "findings": [{
+        "server": 1, "flags": ["broad-tools", "credential-argument",
+                               "credential-binding", "http-reference"]}]}
+
+    skill = run("skill", b"---\r\nallowed-tools: Bash(*)\r\n---\r\n"
+                        b"API_KEY=PRIVATE https://example.invalid")
+    assert skill.returncode == 0 and not skill.stderr
+    assert b"PRIVATE" not in skill.stdout
+    assert json.loads(skill.stdout) == {
+        "flags": ["broad-tools", "credential-mention", "http-reference"]}
+
+    bad = run("mcp", b'{"mcpServers": "' + sentinel.encode())
+    assert bad.returncode == 2 and not bad.stderr
+    assert json.loads(bad.stdout) == {"error": "invalid input"}
+    assert sentinel.encode() not in bad.stdout
 
 
 def test_home_discovery(tmp_path, cli, scan):
