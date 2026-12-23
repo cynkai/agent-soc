@@ -3,8 +3,11 @@
 import json
 import re
 import sys
+from importlib import resources
+from pathlib import Path
 
 LIMIT = 256 * 1024
+INVALID = '{"error":"invalid input"}'
 SECRET = re.compile(r"token|secret|password|api[-_]?key|authorization|credential|private[-_]?key", re.I)
 REMOTE = re.compile(r"https?://", re.I)
 BROAD = re.compile(r"(?<![\w-])(?:bash|shell|exec|mcp__\S*?\*|\*)(?![\w-])", re.I)
@@ -82,16 +85,54 @@ def audit(kind: str, data: bytes) -> dict:
     return {"servers": len(servers), "findings": findings}
 
 
-def main() -> int:
+def review(kind: str, data: bytes) -> tuple[int, str]:
+    if kind not in ("skill", "mcp"):
+        return 2, INVALID
     try:
-        if sys.argv[1:] not in (["skill"], ["mcp"]):
-            raise ValueError
-        report = audit(sys.argv[1], sys.stdin.buffer.read(LIMIT + 1))
-    except (ValueError, RecursionError, OSError):
-        print('{"error":"invalid input"}')
+        report = audit(kind, data)
+    except (ValueError, RecursionError):
+        return 2, INVALID
+    return 0, json.dumps(report)
+
+
+def bundled_example(kind: str) -> bytes:
+    name = "mcp.json" if kind == "mcp" else "SKILL.md"
+    try:
+        return (resources.files("agent_soc") / "examples/config-audit" / name).read_bytes()
+    except (FileNotFoundError, ModuleNotFoundError, OSError):
+        return (Path(__file__).resolve().parents[2] / "examples/config-audit" / name).read_bytes()
+
+
+def review_example(kind: str) -> tuple[int, str]:
+    if kind not in ("skill", "mcp"):
+        return 2, INVALID
+    try:
+        data = bundled_example(kind)
+    except OSError:
+        return 2, INVALID
+    return review(kind, data)
+
+
+def review_stdin(kind: str) -> tuple[int, str]:
+    try:
+        data = sys.stdin.buffer.read(LIMIT + 1)
+    except OSError:
+        return 2, INVALID
+    return review(kind, data)
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    if args in (["skill"], ["mcp"]):
+        code, out = review_stdin(args[0])
+    elif len(args) == 2 and "--example" in args:
+        kind = args[0] if args[1] == "--example" else args[1]
+        code, out = review_example(kind)
+    else:
+        print(INVALID)
         return 2
-    print(json.dumps(report))
-    return 0
+    print(out)
+    return code
 
 
 if __name__ == "__main__":

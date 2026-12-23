@@ -284,6 +284,17 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_config_audit(args: argparse.Namespace) -> int:
+    from .config_audit import review_example, review_stdin
+
+    if args.example:
+        code, out = review_example(args.kind)
+    else:
+        code, out = review_stdin(args.kind)
+    print(out)
+    return code
+
+
 def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--source",
@@ -430,6 +441,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="run a local stdio MCP server exposing audit tools to coding agents",
     )
     mcp.set_defaults(func=_cmd_mcp)
+
+    config_audit = sub.add_parser(
+        "config-audit",
+        help="review one explicit SKILL.md or MCP JSON config from stdin or --example",
+        description=(
+            "Review one explicitly supplied SKILL.md or MCP JSON configuration on "
+            "stdin, or a bundled synthetic example with --example. Takes no file "
+            "path arguments, reads no transcripts, starts no servers and contacts "
+            "no endpoints. Prints only fixed JSON flags; exit 2 means invalid input."
+        ),
+    )
+    config_audit.add_argument("kind", choices=["skill", "mcp"])
+    config_audit.add_argument(
+        "--example", action="store_true",
+        help="review the bundled synthetic example instead of reading stdin",
+    )
+    config_audit.set_defaults(func=_cmd_config_audit)
 
     return parser
 

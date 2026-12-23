@@ -177,6 +177,40 @@ secret redaction (`[REDACTED:...]`); URL userinfo/query strings are stripped.
 Reports never contain the raw matched credential values produced by the
 detectors.
 
+## Review one skill or MCP configuration
+
+This is a separate explicit-input review, not transcript scanning. It reads one
+`SKILL.md` or MCP JSON configuration from stdin, or a bundled synthetic example
+with `--example`. It discovers no local configuration files or transcripts,
+starts no servers, contacts no endpoints and writes no files. Review flags are
+heuristic leads, not proof of risk or safety.
+
+Try the bundled synthetic MCP example from a checkout (no install, network,
+personal configuration or transcript needed; POSIX shell):
+
+```sh
+PYTHONPATH=src python -m agent_soc.config_audit mcp --example
+```
+
+Expected output:
+
+```json
+{"servers": 3, "findings": [{"server": 2, "flags": ["broad-tools", "credential-binding", "endpoint"]}, {"server": 3, "flags": ["credential-argument", "http-reference"]}]}
+```
+
+Use `skill` instead of `mcp` for the bundled skill example. Both inputs live
+under [`examples/config-audit/`](examples/config-audit/README.md). After
+installation, `agent-soc config-audit mcp --example` uses the bundled copy, or
+pass your own file on stdin with `agent-soc config-audit mcp < .mcp.json` or
+`agent-soc config-audit skill < SKILL.md`; `python -m agent_soc.config_audit`
+remains equivalent. Output includes only server counts, flagged indices and
+fixed flag labels—never names, commands, arguments, URLs, headers or skill
+text. Exit 0 prints JSON flags (an empty list when nothing matched); exit 2
+prints `{"error":"invalid input"}`.
+
+See [configuration audit](docs/config-audit.md) for triggers, privacy, exit
+codes and limitations.
+
 ## Agent integration
 
 ### Skill
@@ -210,20 +244,6 @@ only) exposing four read-only tools: `scan_transcript`, `scan_latest`,
   }
 }
 ```
-
-### Review a skill or MCP configuration
-
-`agent_soc.config_audit` reviews one explicitly supplied `SKILL.md` or MCP
-JSON file on stdin and returns private JSON review flags. It reads no paths,
-does not start servers or contact endpoints, and omits names and values:
-
-```sh
-python -m agent_soc.config_audit skill < SKILL.md
-python -m agent_soc.config_audit mcp < .mcp.json
-```
-
-See [configuration audit](docs/config-audit.md) for triggers, exit codes,
-privacy and limitations.
 
 ### CLI in hooks / pre-commit / CI
 
@@ -378,6 +398,7 @@ agent-soc scan <transcript.jsonl> --quiet --fail-on high   # high 이상이면 e
 agent-soc sessions --limit 10           # 로컬 세션 목록 (메타데이터만)
 agent-soc rules                         # 규칙과 한계 설명
 agent-soc mcp                           # 로컬 stdio MCP 서버
+agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검토 (트랜스크립트 스캔과 별개)
 ```
 
 ### 에이전트 연동
@@ -402,6 +423,10 @@ agent-soc mcp                           # 로컬 stdio MCP 서버
   정상 작업도 탐지될 수 있습니다.
 - 트랜스크립트는 불완전하거나 수정될 수 있으며, **탐지 결과가 없다고 해서 세션이
   안전했다는 뜻은 아닙니다.**
+- **설정 검토(`config-audit`)는 별도의 명시적 입력 전용 휴리스틱입니다.** stdin으로
+  넘긴 `SKILL.md` 또는 MCP JSON 하나만 검토하며 YAML/전체 스키마 검증, 실제 권한·노출
+  판단, 서버 실행이나 네트워크 접속을 하지 않습니다. 플래그와 플래그 없음은 위험·안전의
+  증거가 아닙니다.
 - CLI `scan`과 MCP `scan_transcript`에 Codex `.jsonl`, `.jsonl.zst` 또는
   OpenCode SQLite(`.db`, `.sqlite`, `.sqlite3`) 경로를 지정할 수 있습니다.
   일반 디렉터리 스캔(`scan <dir>`)은 JSONL, JSONL.zst와 `opencode.db`를 찾습니다.

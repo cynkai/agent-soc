@@ -1,13 +1,51 @@
-# Review one configuration offline
+# Review one skill or MCP configuration offline
+
+This is a separate explicit-input review, not transcript scanning
+(`agent-soc scan` or `agent-soc demo`). It reviews one `SKILL.md` or MCP JSON
+configuration passed on stdin, or a bundled synthetic example with `--example`,
+and returns heuristic review flags. It does not read recorded sessions,
+discover configuration files, resolve environment references, start servers or
+contact endpoints.
+
+## Try the bundled synthetic examples
+
+From a checkout with Python 3.10+ (no install, network, personal configuration
+or transcript needed; POSIX shell):
+
+```sh
+PYTHONPATH=src python -m agent_soc.config_audit mcp --example
+```
+
+Expected JSON:
+
+```json
+{"servers": 3, "findings": [{"server": 2, "flags": ["broad-tools", "credential-binding", "endpoint"]}, {"server": 3, "flags": ["credential-argument", "http-reference"]}]}
+```
+
+The fake MCP example has three servers; server 1 is clean and omitted from
+`findings`. Use `skill` instead of `mcp` to review the fake skill, which
+returns `{"flags": ["broad-tools", "credential-mention", "http-reference"]}`.
+Both synthetic inputs live at [`examples/config-audit/`](../examples/config-audit/README.md)
+for inspection; they contain only placeholder strings and `.invalid` hosts. Do
+not install or run them as real configuration.
+
+After installation, `agent-soc config-audit mcp --example` and
+`agent-soc config-audit skill --example` use the bundled copies.
+
+## Review your own configuration
 
 Supply one UTF-8 file on stdin (examples for a POSIX shell):
 
 ```sh
-python -m agent_soc.config_audit skill < SKILL.md
-python -m agent_soc.config_audit mcp < .mcp.json
+agent-soc config-audit skill < SKILL.md
+agent-soc config-audit mcp < .mcp.json
 ```
 
-The module reads at most 256 KiB plus one overflow byte. It reads only stdin:
+`python -m agent_soc.config_audit skill` and `... mcp` are equivalent; for
+example, `PYTHONPATH=src python -m agent_soc.config_audit mcp < examples/config-audit/mcp.json`
+reads the bundled example file through stdin.
+
+The review reads at most 256 KiB plus one overflow byte. It reads only stdin:
 it does not take a path, discover files, follow symlinks, resolve environment
 references, start servers or contact endpoints. It writes no files and sends
 no telemetry.
@@ -31,8 +69,9 @@ never echoed. JSON output is ASCII-escaped, so input cannot inject terminal
 control sequences. Error output is the fixed `{"error":"invalid input"}`.
 
 The server count and flagged indices are still visible and can reveal the
-shape of a configuration. Keep reports private, avoid placing secrets in shell
-history, and remember that the input remains in process memory.
+shape of a configuration. Keep reports private, avoid putting secret values
+directly on a command line or in shell history, and remember that the input
+remains in process memory.
 
 ## What triggers review
 
@@ -56,5 +95,5 @@ Only the first `allowed-tools` header is reviewed, and any token resembling
 shell or wildcard access in it can trigger a flag. Flags and their absence are
 review leads, not proof of risk or safety.
 
-The bundled transcript-review skill and stdio MCP server do not automatically
-run this check.
+Running `config-audit` is never automatic. The bundled transcript-review skill
+and stdio MCP server do not run this check.
