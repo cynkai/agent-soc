@@ -21,7 +21,12 @@ reports, and documents its detection limits below.
 and open the saved HTML in a browser. No install or transcript needed.
 Select **POSSIBLE_EXFIL_CHAIN** to see why a sensitive read at line 4
 changes how you should investigate the upload attempt at line 5.
-Swipe the findings strip on small screens.
+Choose a severity to narrow the finding shortcuts. Counts include separate
+findings on the same event. **Next finding** and **Previous finding** step
+through matches in event order; the selected rule turns teal. **Reset filter**
+keeps your event. Playback and the slider always cover the full session.
+For long sessions, scroll through nearby events (up to 51) or use the slider
+to move farther. Swipe the nearby findings strip on small screens.
 
 ![Synthetic replay showing the flagged curl event, related read and investigation steps](docs/demo.png)
 
