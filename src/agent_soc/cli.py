@@ -80,6 +80,20 @@ def _cmd_rules(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_demo(args: argparse.Namespace) -> int:
+    from .replay import demo, replay
+    from .rules import run_rules
+
+    sessions = [demo()]
+    report = build_report(sessions, run_rules(sessions, Policy()), warnings=[])
+    print("Synthetic demo: no local sessions read or sample commands executed.")
+    print(report_to_markdown(report))
+    if args.output is not None:
+        return replay(args)
+    print("Save an offline replay with: agent-soc demo -o replay.html")
+    return EXIT_OK
+
+
 def _source_hint(source: str) -> str:
     flags = {"claude-code": "--claude-dir", "codex": "--codex-dir", "opencode": "--opencode-db"}
     options = ", ".join(flags.values()) if source == "all" else flags[source]
@@ -114,6 +128,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         return EXIT_OK
     if not records:
         print(f"No {_SOURCE_LABEL[args.source]} transcripts found.")
+        print("Try a synthetic audit: agent-soc demo")
         print("Clear --search and retry." if args.search else _source_hint(args.source))
         return EXIT_OK
     print(f"{_SOURCE_LABEL[args.source]} transcripts (metadata only):")
@@ -145,7 +160,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         if not latest:
             print(
                 f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts found. "
-                + _source_hint(args.source),
+                + _source_hint(args.source) + " Try a synthetic audit: agent-soc demo",
                 file=sys.stderr,
             )
             return EXIT_ERROR
@@ -238,12 +253,22 @@ def build_parser() -> argparse.ArgumentParser:
             "Reads Claude Code, Codex and OpenCode sessions, reports evidence with masked excerpts, "
             "and never sends data over the network."
         ),
+        epilog="First run? Try agent-soc demo without any local sessions.",
     )
     parser.add_argument(
         "--version", action="version", version=f"{TOOL_NAME} {__version__}"
     )
     sub = parser.add_subparsers(dest="command")
     from .replay import replay
+
+    sample = sub.add_parser(
+        "demo", help="Try a synthetic audit without local sessions",
+        description="Audit bundled synthetic events offline. No local sessions are read "
+                    "and no sample commands are executed. Prints a Markdown report.",
+    )
+    sample.add_argument("-o", "--output", metavar="FILE",
+                        help="Also save an offline HTML replay (new file only)")
+    sample.set_defaults(func=_cmd_demo, demo=True)
 
     player = sub.add_parser("replay", help="Create a private offline HTML timeline")
     source = player.add_mutually_exclusive_group(required=True)
