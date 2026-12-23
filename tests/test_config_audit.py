@@ -1,10 +1,14 @@
 import io
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
+from agent_soc.cli import main as cli_main
 from agent_soc.config_audit import LIMIT, main
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def invoke(monkeypatch, capsys, data, *args):
@@ -134,6 +138,51 @@ def test_input_limit(monkeypatch, capsys):
     exact = skill + b" " * (LIMIT - len(skill))
     assert run(monkeypatch, capsys, exact, "skill") == {"flags": []}
     assert run(monkeypatch, capsys, exact + b" ", "skill", status=2) == {"error": "invalid input"}
+
+
+def test_bundled_synthetic_examples(monkeypatch, capsys):
+    mcp = (ROOT / "examples/config-audit/mcp.json").read_bytes()
+    code, out = invoke(monkeypatch, capsys, mcp, "mcp")
+    assert code == 0
+    assert json.loads(out) == {
+        "servers": 3,
+        "findings": [
+            {"server": 2, "flags": ["broad-tools", "credential-binding", "endpoint"]},
+            {"server": 3, "flags": ["credential-argument", "http-reference"]},
+        ],
+    }
+    assert "example.invalid" not in out and "SYNTHETIC_PLACEHOLDER" not in out
+
+    skill = (ROOT / "examples/config-audit/SKILL.md").read_bytes()
+    code, out = invoke(monkeypatch, capsys, skill, "skill")
+    assert code == 0
+    assert json.loads(out) == {
+        "flags": ["broad-tools", "credential-mention", "http-reference"]}
+
+    code, out = invoke(monkeypatch, capsys, b"", "mcp", "--example")
+    assert code == 0 and json.loads(out)["servers"] == 3
+    code, out = invoke(monkeypatch, capsys, b"", "skill", "--example")
+    assert code == 0 and json.loads(out) == {
+        "flags": ["broad-tools", "credential-mention", "http-reference"]}
+
+    for name in ("README.md", "docs/config-audit.md"):
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert (
+            "PYTHONPATH=src python -m agent_soc.config_audit mcp --example"
+        ) in text
+
+
+def test_cli_config_audit(monkeypatch, capsys):
+    data = (ROOT / "examples/config-audit/mcp.json").read_bytes()
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+    assert cli_main(["config-audit", "mcp"]) == 0
+    out, err = capsys.readouterr()
+    assert not err and json.loads(out)["servers"] == 3
+
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(b"{")))
+    assert cli_main(["config-audit", "mcp"]) == 2
+    out, err = capsys.readouterr()
+    assert not err and json.loads(out) == {"error": "invalid input"}
 
 
 def test_output_stays_private(monkeypatch, capsys):

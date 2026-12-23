@@ -29,10 +29,10 @@ def cli(tmp_path):
         pytest.skip("Console script unavailable in this interpreter's scripts directory")
     env = isolated_env(tmp_path)
 
-    def run(*args):
+    def run(*args, input=None):
         return subprocess.run(
             [script, *args],
-            cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=30,
+            cwd=tmp_path, env=env, input=input, capture_output=True, encoding="utf-8", timeout=30,
         )
     return run
 
@@ -191,6 +191,24 @@ def test_installed_config_audit(tmp_path, cli):
     assert bad.returncode == 2 and not bad.stderr
     assert json.loads(bad.stdout) == {"error": "invalid input"}
     assert sentinel.encode() not in bad.stdout
+
+    installed = cli("config-audit", "mcp", input=payload.decode("utf-8"))
+    assert installed.returncode == 0 and not installed.stderr
+    assert installed.stdout.isascii() and sentinel not in installed.stdout
+    assert json.loads(installed.stdout) == {"servers": 1, "findings": [{
+        "server": 1, "flags": ["broad-tools", "credential-argument",
+                               "credential-binding", "http-reference"]}]}
+
+    example = cli("config-audit", "mcp", "--example")
+    assert example.returncode == 0 and not example.stderr
+    assert json.loads(example.stdout) == {"servers": 3, "findings": [
+        {"server": 2, "flags": ["broad-tools", "credential-binding", "endpoint"]},
+        {"server": 3, "flags": ["credential-argument", "http-reference"]},
+    ]}
+    skill_example = cli("config-audit", "skill", "--example")
+    assert skill_example.returncode == 0 and not skill_example.stderr
+    assert json.loads(skill_example.stdout) == {
+        "flags": ["broad-tools", "credential-mention", "http-reference"]}
 
 
 def test_home_discovery(tmp_path, cli, scan):

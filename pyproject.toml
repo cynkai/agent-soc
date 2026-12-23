@@ -45,6 +45,9 @@ agent-soc = "agent_soc.cli:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_soc"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"examples/config-audit" = "agent_soc/examples/config-audit"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

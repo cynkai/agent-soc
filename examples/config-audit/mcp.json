@@ -1,0 +1,19 @@
+{
+  "mcpServers": {
+    "synthetic-local": {
+      "command": "example-mcp-server",
+      "args": ["--stdio"]
+    },
+    "synthetic-remote": {
+      "url": "https://mcp.example.invalid/mcp",
+      "headers": {
+        "Authorization": "Bearer SYNTHETIC_PLACEHOLDER"
+      },
+      "autoApprove": ["read_file", "*"]
+    },
+    "synthetic-args": {
+      "command": "example-mcp-server",
+      "args": ["--api-key", "SYNTHETIC_PLACEHOLDER", "https://example.invalid/docs"]
+    }
+  }
+}

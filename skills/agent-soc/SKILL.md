@@ -22,6 +22,8 @@ a third-party service unless the human explicitly asks.
   files outside the repo were changed, or data was sent externally.
 - When reviewing changes to agent config (`CLAUDE.md`, `.claude/settings*.json`,
   `.mcp.json`, CI workflows, hooks).
+- When the user explicitly asks to review one supplied `SKILL.md` or MCP JSON
+  configuration; that uses the separate stdin-only `config-audit` command below.
 
 ## Commands
 
@@ -49,6 +51,10 @@ agent-soc rules --json
 
 # CI gate: exit code 2 if any high or critical finding is present
 agent-soc scan --latest --quiet --fail-on high
+
+# Separate explicit-input config review (stdin only, not a transcript scan)
+agent-soc config-audit mcp < .mcp.json
+agent-soc config-audit skill < SKILL.md
 ```
 
 Useful flags: `--workspace DIR` (allowed write root), `--config FILE`
@@ -70,6 +76,8 @@ Useful flags: `--workspace DIR` (allowed write root), `--config FILE`
    detection cannot prove a session was safe.
 6. Never reproduce raw secrets. The CLI already masks excerpts; if you quote the
    transcript yourself, quote only the masked excerpt.
+7. `config-audit` returns only server counts, indices and fixed flag labels.
+   Treat them as heuristic review leads, not proof of risk or safety.
 
 ## Reporting back
 

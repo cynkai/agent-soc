@@ -20,6 +20,7 @@ def test_version_and_help(capsys) -> None:
     assert excinfo.value.code == 0
     out = capsys.readouterr().out
     assert "scan" in out and "sessions" in out and "mcp" in out
+    assert "config-audit" in out
     assert main([]) == EXIT_OK
 
 
@@ -29,6 +30,8 @@ def test_parser_has_expected_subcommands() -> None:
     assert args.command == "scan" and args.fail_on == "high"
     args = parser.parse_args(["scan", "--latest"])
     assert args.latest == 1
+    args = parser.parse_args(["config-audit", "mcp"])
+    assert args.command == "config-audit" and args.kind == "mcp"
 
 
 def test_scan_markdown_default(suspicious_fixture: Path, capsys) -> None:
