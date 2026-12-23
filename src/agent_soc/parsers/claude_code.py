@@ -22,6 +22,20 @@ from ..models import Session
 from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 
 
+def _decode_json(raw: str) -> tuple[Any, str | None]:
+    """Decode one JSONL record, treating pathological nesting as invalid.
+
+    json.loads raises RecursionError (not JSONDecodeError) for deeply nested
+    input, so an untrusted transcript could otherwise crash the scan.
+    """
+    try:
+        return json.loads(raw), None
+    except json.JSONDecodeError as exc:
+        return None, exc.msg
+    except RecursionError:
+        return None, "nesting too deep"
+
+
 def _stringify_result_content(content: Any) -> str:
     if content is None:
         return ""
@@ -41,7 +55,10 @@ def _stringify_result_content(content: Any) -> str:
                     parts.append(block["content"])
         return "\n".join(parts)
     if isinstance(content, dict):
-        return json.dumps(content, ensure_ascii=False)
+        try:
+            return json.dumps(content, ensure_ascii=False)
+        except (RecursionError, TypeError, ValueError):
+            return "[unserializable result]"
     return str(content)
 
 
@@ -75,9 +92,8 @@ def detect_claude_code(path: str | os.PathLike[str]) -> bool:
                 if not line:
                     continue
                 checked += 1
-                try:
-                    obj = json.loads(line)
-                except json.JSONDecodeError:
+                obj, _ = _decode_json(line)
+                if obj is None:
                     if checked >= 10:
                         return False
                     continue
@@ -128,11 +144,10 @@ class ClaudeCodeParser:
                 raw = raw.strip()
                 if not raw:
                     continue
-                try:
-                    obj = json.loads(raw)
-                except json.JSONDecodeError as exc:
+                obj, json_error = _decode_json(raw)
+                if json_error is not None:
                     session.parse_warnings.append(
-                        f"line {line_no}: invalid JSON ({exc.msg})"
+                        f"line {line_no}: invalid JSON ({json_error})"
                     )
                     continue
                 if not isinstance(obj, dict):
