@@ -21,14 +21,13 @@ jobs:
         run: |
           import os, subprocess, tempfile, sys
           with tempfile.TemporaryDirectory(prefix="demo café ") as work:
-              os.chdir(work)
               url = "https://github.com/cynkai/agent-soc/archive/d9f5dd9f0cf67322fd9053d87cc16bf803595459.zip"
               def check(cmd):
-                  data = subprocess.check_output(cmd)
+                  data = subprocess.check_output(cmd, cwd=work)
                   assert b"**6**" in data and b"Findings: **3**" in data
                   print(cmd[0], "six calls, three findings")
               check(["uvx", "--isolated", "--no-cache", "--from", url, "agent-soc", "demo"])
-              subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-cache-dir", url])
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-cache-dir", url], cwd=work)
               check(["agent-soc", "demo"])
 
   wheel:

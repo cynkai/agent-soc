@@ -23,7 +23,7 @@ and pattern-based. See [limitations](#limitations).
 ### Try the audit without a checkout
 
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python
-3.10+ available, run the six synthetic calls in a temporary environment.
+3.10+ available, audit 6 synthetic calls in a temporary environment.
 No Git checkout or permanent `agent-soc` installation is needed.
 
 ```sh
