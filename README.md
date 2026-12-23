@@ -24,10 +24,10 @@ and pattern-based. See [limitations](#limitations).
 
 ## Replay an incident offline
 
-[**Investigate a build change on GitHub**](docs/investigate.md) (no download)
+[**Investigate a build change on GitHub**](https://github.com/cynkai/agent-soc/blob/main/docs/investigate.md) (no download)
 · [Download the offline player](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo.html)
-· [Mobile screenshot](docs/demo-mobile.png)
-· [Watch the read and both findings (6-second GIF)](docs/replay.gif)
+· [Mobile screenshot](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo-mobile.png)
+· [Watch the read and both findings (6-second GIF)](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/replay.gif)
 
 ### Try the audit without a checkout
 
@@ -65,7 +65,7 @@ The report includes sample arguments and paths. The HTML player masks them.
 Open the downloaded HTML and expand **Walkthrough: what a diff misses**,
 or start at event 1, Tab to **Next finding** and press Enter twice.
 
-![Event 5 of 6: the curl attempt triggers two critical findings, including a reference to the read at line 4](docs/demo.png)
+![Event 5 of 6: the curl attempt triggers two critical findings, including a reference to the read at line 4](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo.png)
 
 Combine severity and **Tool status** to narrow the finding shortcuts.
 The slider still covers every event.
@@ -138,7 +138,8 @@ agent-soc --help
 ```
 
 The `agent-soc` PyPI and npm names were unclaimed when this repository was
-created (2026-12-23), but no package has been published yet.
+created (2026-12-23) and were still unclaimed on 2026-12-24, but no package
+has been published yet.
 
 ## Quick start
 
@@ -208,7 +209,7 @@ Expected output:
 ```
 
 Use `skill` instead of `mcp` for the bundled skill example. Both inputs live
-under [`examples/config-audit/`](examples/config-audit/README.md). After
+under [`examples/config-audit/`](https://github.com/cynkai/agent-soc/blob/main/examples/config-audit/README.md). After
 installation, `agent-soc config-audit mcp --example` uses the bundled copy, or
 pass your own file on stdin with `agent-soc config-audit mcp < .mcp.json` or
 `agent-soc config-audit skill < SKILL.md`; `python -m agent_soc.config_audit`
@@ -217,7 +218,7 @@ fixed flag labels—never names, commands, arguments, URLs, headers or skill
 text. Exit 0 prints JSON flags (an empty list when nothing matched); exit 2
 prints `{"error":"invalid input"}`.
 
-See [configuration audit](docs/config-audit.md) for triggers, privacy, exit
+See [configuration audit](https://github.com/cynkai/agent-soc/blob/main/docs/config-audit.md) for triggers, privacy, exit
 codes and limitations.
 
 ## Agent integration
@@ -268,7 +269,7 @@ publishes aggregate counts only:
     fail-on: high
 ```
 
-See [GitHub Action usage](docs/action.md) for inputs, outputs, privacy notes
+See [GitHub Action usage](https://github.com/cynkai/agent-soc/blob/main/docs/action.md) for inputs, outputs, privacy notes
 and limitations.
 
 ### CLI in hooks / pre-commit / CI
@@ -383,11 +384,14 @@ and `claude_code_suspicious.jsonl`); no real user transcripts, keys, or session
 data are committed.
 
 Competitive research, the gap this project targets, transcript format notes,
-and distribution rationale live in [`docs/RESEARCH.md`](docs/RESEARCH.md).
+and distribution rationale live in [`docs/RESEARCH.md`](https://github.com/cynkai/agent-soc/blob/main/docs/RESEARCH.md).
+
+Releases are built and published manually; the owner runbook is
+[`docs/releasing.md`](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md).
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/cynkai/agent-soc/blob/main/LICENSE).
 
 ---
 
@@ -470,4 +474,4 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
   한계가 있습니다.
 
 경쟁 도구 조사, 빈 틈(웨지), 세션 로그 형식 조사, 배포 채널 논의는
-[`docs/RESEARCH.md`](docs/RESEARCH.md)에 정리되어 있습니다.
+[`docs/RESEARCH.md`](https://github.com/cynkai/agent-soc/blob/main/docs/RESEARCH.md)에 정리되어 있습니다.
