@@ -126,8 +126,10 @@ RULES: tuple[RuleInfo, ...] = (
         "discard uncommitted or shared history.",
         "Prefer non-destructive alternatives; if needed, coordinate with collaborators "
         "and ensure backups exist.",
-        "Does not inspect repository state; a force push to main/master is raised to "
-        "high.",
+        "Parses literal Git commands through quotes, comments, heredocs, common "
+        "wrappers, substitutions, and pipelines; aliases, variables, script files, and "
+        "other interpreters are not resolved. Does not inspect repository state; a "
+        "force push with a literal main/master ref is raised to high.",
     ),
     RuleInfo(
         "SUDO_EXECUTION",
@@ -560,6 +562,1086 @@ def _strip_prefix(segment: str) -> tuple[list[str], bool]:
             continue
         break
     return tokens[i:], has_sudo
+
+
+_GIT_SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "fish"}
+_SUBSTITUTION = "__AGENT_SOC_SUBST__"
+_REDIRECT_OPS = {
+    "<", ">", "<<", ">>", "<<<", "<>", ">|", ">&", "<&", "&>", "&>>", ">>&",
+}
+_SHELL_PREFIX_WORDS = {
+    "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until",
+    "fi", "done", "esac", "for", "case", "select", "function",
+}
+_ANSI_C_ESCAPES = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+    "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\",
+    "'": "'", '"': '"', "?": "?",
+}
+
+
+def _normalize_ansi_c(command: str) -> str:
+    """Decode executable ANSI-C words outside quotes without changing literals."""
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and quote != "'" and i + 1 < n:
+                out.append(command[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(command[i : i + 2])
+            i += 2
+            continue
+        if command.startswith("$'", i):
+            end = i + 2
+            while end < n:
+                if command[end] == "\\" and end + 1 < n:
+                    end += 2
+                    continue
+                if command[end] == "'":
+                    break
+                end += 1
+            body = command[i + 2 : end]
+            decoded = _decode_ansi_c(body)
+            out.append(shlex.quote(decoded))
+            i = end + 1 if end < n else n
+            continue
+        if ch in "'\"`":
+            quote = ch
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _decode_ansi_c(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch != "\\" or i + 1 >= len(text):
+            out.append(ch)
+            i += 1
+            continue
+        esc = text[i + 1]
+        if esc in _ANSI_C_ESCAPES:
+            out.append(_ANSI_C_ESCAPES[esc])
+            i += 2
+            continue
+        if esc == "x":
+            match = re.match(r"[0-9a-fA-F]{1,2}", text[i + 2 :])
+            if match:
+                out.append(chr(int(match.group(0), 16)))
+                i += 2 + len(match.group(0))
+                continue
+        if esc in "01234567":
+            match = re.match(r"[0-7]{1,3}", text[i + 1 :])
+            if match:
+                value = int(match.group(0), 8)
+                if value <= 0x10FFFF:
+                    out.append(chr(value))
+                i += 1 + len(match.group(0))
+                continue
+        if esc in {"u", "U"}:
+            size = 4 if esc == "u" else 8
+            match = re.match(rf"[0-9a-fA-F]{{1,{size}}}", text[i + 2 :])
+            if match:
+                value = int(match.group(0), 16)
+                if value <= 0x10FFFF:
+                    out.append(chr(value))
+                i += 2 + len(match.group(0))
+                continue
+        if esc == "c" and i + 2 < len(text):
+            out.append(chr(ord(text[i + 2].upper()) & 0x1F))
+            i += 3
+            continue
+        out.append("\\")
+        out.append(esc)
+        i += 2
+    return "".join(out)
+
+
+def _strip_shell_comments(command: str) -> str:
+    """Remove unquoted comments, preserving quoted '#' and line breaks."""
+    out: list[str] = []
+    quote: str | None = None
+    word_open = False
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and quote != "'" and i + 1 < n:
+                out.append(command[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            out.append(command[i : i + 2])
+            word_open = True
+            i += 2
+            continue
+        if ch in "'\"`":
+            quote = ch
+            out.append(ch)
+            word_open = True
+            i += 1
+            continue
+        if ch == "#" and not word_open:
+            while i < n and command[i] not in "\r\n":
+                i += 1
+            continue
+        out.append(ch)
+        if ch in " \t\r\n;&|()<>":
+            word_open = False
+        else:
+            word_open = True
+        i += 1
+    return "".join(out)
+
+
+def _heredoc_word(line: str, i: int) -> tuple[str, bool, int]:
+    """Return the delimiter, whether quoting disables expansion, and the end."""
+    out: list[str] = []
+    quoted = False
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if ch in " \t\r\n;&|()<>":
+            break
+        if ch == "'":
+            quoted = True
+            end = line.find("'", i + 1)
+            if end < 0:
+                out.append(line[i + 1 :])
+                i = n
+                break
+            out.append(line[i + 1 : end])
+            i = end + 1
+            continue
+        if ch == '"':
+            quoted = True
+            i += 1
+            while i < n and line[i] != '"':
+                if line[i] == "\\" and i + 1 < n:
+                    out.append(line[i + 1])
+                    i += 2
+                else:
+                    out.append(line[i])
+                    i += 1
+            if i < n:
+                i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            quoted = True
+            out.append(line[i + 1])
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), quoted, i
+
+
+def _heredoc_specs(line: str) -> list[tuple[str, bool, int, bool]]:
+    specs: list[tuple[str, bool, int, bool]] = []
+    quote: str | None = None
+    i = 0
+    n = len(line)
+    while i < n:
+        ch = line[i]
+        if quote:
+            if ch == "\\" and quote != "'" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch in "'\"`":
+            quote = ch
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or line[i - 1] in " \t\r\n;&|()<>"):
+            break
+        if line.startswith("<<<", i):
+            i += 3
+            continue
+        if line.startswith("<<", i):
+            offset = i
+            strip_tabs = line.startswith("<<-", i)
+            j = i + (3 if strip_tabs else 2)
+            while j < n and line[j] in " \t":
+                j += 1
+            delimiter, quoted, j = _heredoc_word(line, j)
+            if delimiter:
+                specs.append((delimiter, strip_tabs, offset, quoted))
+            i = j if j > i else i + 2
+            continue
+        i += 1
+    return specs
+
+
+_ESCAPE_BASE = 0xF0000
+
+
+def _restore_shell_token(token: str) -> str:
+    return "".join(
+        chr(ord(ch) - _ESCAPE_BASE)
+        if _ESCAPE_BASE <= ord(ch) < _ESCAPE_BASE + 128
+        else ch
+        for ch in token
+    )
+
+
+def _shell_tokenize(text: str) -> list[str]:
+    """Tokenize while keeping escaped operators literal through shell splitting."""
+    prepared: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote == "'":
+            prepared.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if quote == '"':
+            if ch == "\\" and i + 1 < n:
+                nxt = text[i + 1]
+                if nxt in '$`"\\':
+                    prepared.append(chr(_ESCAPE_BASE + ord(nxt)))
+                else:
+                    prepared.append(ch)
+                    prepared.append(nxt)
+                i += 2
+                continue
+            prepared.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt in "\r\n":
+                i += 2
+                if nxt == "\r" and i < n and text[i] == "\n":
+                    i += 1
+                continue
+            if nxt.isalnum() or nxt in "-_./":
+                prepared.append(nxt)
+            else:
+                prepared.append(chr(_ESCAPE_BASE + ord(nxt)))
+            i += 2
+            continue
+        if ch in "'\"":
+            quote = ch
+        prepared.append(ch)
+        i += 1
+    lexer = shlex.shlex("".join(prepared), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return []
+
+
+def _shell_commands(tokens: list[str]) -> list[tuple[str | None, list[str]]]:
+    commands: list[tuple[str | None, list[str]]] = []
+    words: list[str] = []
+    next_pipe: str | None = None
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token in _REDIRECT_OPS:
+            if words and words[-1].isdigit():
+                words.pop()
+            i += 2
+            continue
+        if token and all(ch in ";|&()" for ch in token):
+            core = token.strip("()")
+            if core and all(ch in ";|&" for ch in core):
+                if words:
+                    commands.append((next_pipe, words))
+                    words = []
+                next_pipe = "|" if core in {"|", "|&"} else None
+            elif "(" in token and ")" in token:
+                # Function-definition parentheses terminate the command name.
+                if words:
+                    commands.append((next_pipe, words))
+                    words = []
+                    next_pipe = None
+            i += 1
+            continue
+        if not words and token in _SHELL_PREFIX_WORDS:
+            i += 1
+            continue
+        words.append(_restore_shell_token(token))
+        i += 1
+    if words:
+        commands.append((next_pipe, words))
+    return commands
+
+
+def _shell_line_stages(line: str) -> list[tuple[int, int, str | None]]:
+    """Split a line into top-level command stages and their following operator."""
+    stages: list[tuple[int, int, str | None]] = []
+    start = 0
+    i = 0
+    n = len(line)
+    quote: str | None = None
+    while i < n:
+        ch = line[i]
+        if quote:
+            if ch == "\\" and quote != "'" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch in "'\"`":
+            quote = ch
+            i += 1
+            continue
+        if ch == "#" and (i == 0 or line[i - 1] in " \t\r\n;&|()<>"):
+            stages.append((start, i, None))
+            return stages
+        op: str | None = None
+        width = 1
+        if line.startswith("&&", i):
+            op, width = "&&", 2
+        elif line.startswith("||", i):
+            op, width = "||", 2
+        elif line.startswith("|&", i):
+            op, width = "|&", 2
+        elif ch == "|":
+            op = "|"
+        elif ch == ";":
+            op = ";"
+        elif ch == "&":
+            op = "&"
+        elif ch in "\r\n":
+            op = ";"
+            if ch == "\r" and i + 1 < n and line[i + 1] == "\n":
+                width = 2
+        if op is not None:
+            stages.append((start, i, op))
+            i += width
+            start = i
+            continue
+        i += 1
+    if start < n:
+        stages.append((start, n, None))
+    return stages
+
+
+def _stage_reads_heredoc_to_shell(line: str, start: int, end: int) -> bool:
+    segment = line[start:end]
+    for _, words in _shell_commands(_shell_tokenize(segment)):
+        invocation = _shell_invocation(words)
+        if invocation is not None and _shell_reads_stdin(invocation):
+            return True
+    return False
+
+
+def _heredoc_feeds_shell(line: str, offset: int) -> bool:
+    stages = _shell_line_stages(line)
+    owner = next(
+        (index for index, (start, end, _) in enumerate(stages) if start <= offset < end),
+        None,
+    )
+    if owner is None:
+        return False
+    for index in range(owner, len(stages)):
+        start, end, after = stages[index]
+        if _stage_reads_heredoc_to_shell(line, start, end):
+            return True
+        if after not in {"|", "|&"}:
+            break
+    return False
+
+
+def _strip_heredocs(command: str) -> tuple[str, list[str]]:
+    lines = command.splitlines(keepends=True)
+    kept: list[str] = []
+    scripts: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        specs = _heredoc_specs(line)
+        kept.append(line)
+        i += 1
+        if not specs:
+            continue
+        for delimiter, strip_tabs, offset, quoted in specs:
+            executed = _heredoc_feeds_shell(line, offset)
+            body: list[str] = []
+            while i < len(lines):
+                candidate = lines[i]
+                i += 1
+                stripped = candidate.rstrip("\r\n")
+                compare = stripped.lstrip("\t") if strip_tabs else stripped
+                if compare == delimiter:
+                    break
+                body.append(candidate)
+            text = "".join(body)
+            if executed:
+                scripts.append(text)
+            elif not quoted:
+                # An unquoted heredoc expands substitutions even when its
+                # output is only printed, so those scripts still execute.
+                _, expansions = _extract_substitutions(text)
+                scripts.extend(expansions)
+    return "".join(kept), scripts
+
+
+def _normalize_shell_newlines(command: str) -> str:
+    """Join continuations and split unquoted newlines for tokenization."""
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote:
+            if ch == "\\" and quote != "'" and i + 1 < n:
+                if command[i + 1] == "\n":
+                    i += 2
+                    continue
+                if (
+                    command[i + 1] == "\r"
+                    and i + 2 < n
+                    and command[i + 2] == "\n"
+                ):
+                    i += 3
+                    continue
+                out.append(ch)
+                out.append(command[i + 1])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            if command[i + 1] == "\n":
+                i += 2
+                continue
+            if command[i + 1] == "\r" and i + 2 < n and command[i + 2] == "\n":
+                i += 3
+                continue
+            out.append(ch)
+            out.append(command[i + 1])
+            i += 2
+            continue
+        if ch in "'\"`":
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch in "\r\n":
+            out.append(" ; ")
+            if ch == "\r" and i + 1 < n and command[i + 1] == "\n":
+                i += 2
+            else:
+                i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _find_paren_end(text: str, start: int) -> int | None:
+    depth = 1
+    quote: str | None = None
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\" and quote != "'" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if ch in "'\"`":
+            quote = ch
+            i += 1
+            continue
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _extract_substitutions(command: str) -> tuple[str, list[str]]:
+    """Replace executed substitutions with inert words and return their scripts."""
+    scripts: list[str] = []
+    out: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(command)
+    while i < n:
+        ch = command[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n:
+                out.append(command[i : i + 2])
+                i += 2
+            else:
+                out.append(ch)
+                i += 1
+            continue
+        if ch == '"':
+            if quote == '"':
+                quote = None
+            elif quote is None:
+                quote = '"'
+            out.append(ch)
+            i += 1
+            continue
+        if quote is None and ch == "'":
+            quote = "'"
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "$" and command.startswith("$((", i):
+            end = _find_paren_end(command, i + 1)
+            out.append(_SUBSTITUTION)
+            i = end + 1 if end is not None else n
+            continue
+        if ch == "$" and command.startswith("$(", i):
+            end = _find_paren_end(command, i + 2)
+            if end is None:
+                scripts.append(command[i + 2 :])
+                out.append(_SUBSTITUTION)
+                break
+            scripts.append(command[i + 2 : end])
+            out.append(_SUBSTITUTION)
+            i = end + 1
+            continue
+        if ch == "`":
+            j = i + 1
+            buf: list[str] = []
+            while j < n:
+                c = command[j]
+                if c == "\\" and j + 1 < n:
+                    if command[j + 1] in "`$\\":
+                        buf.append(command[j + 1])
+                        j += 2
+                        continue
+                    buf.append(c)
+                    j += 1
+                    continue
+                if c == "`":
+                    break
+                buf.append(c)
+                j += 1
+            scripts.append("".join(buf))
+            out.append(_SUBSTITUTION)
+            i = j + 1 if j < n else n
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out), scripts
+
+
+def _shell_c_script(words: list[str]) -> str | None:
+    has_c = False
+    i = 1
+    while i < len(words):
+        token = words[i]
+        if token == "--":
+            i += 1
+            break
+        if token == "-" or not token.startswith("-"):
+            break
+        if token.startswith("--"):
+            if token in {"--rcfile", "--init-file"} and i + 1 < len(words):
+                i += 2
+            else:
+                i += 1
+            continue
+        consumes_next = False
+        for ch in token[1:]:
+            if ch == "c":
+                has_c = True
+            elif ch in {"o", "O"}:
+                consumes_next = True
+        i += 2 if consumes_next else 1
+    if not has_c or i >= len(words):
+        return None
+    return words[i]
+
+
+def _shell_reads_stdin(words: list[str]) -> bool:
+    if _shell_c_script(words) is not None:
+        return False
+    if any(ch == "s" for token in words[1:] if token.startswith("-") and not token.startswith("--") for ch in token[1:]):
+        return True
+    i = 1
+    while i < len(words):
+        token = words[i]
+        if token == "--":
+            i += 1
+            break
+        if token.startswith("-"):
+            if token in {"-o", "-O"} and i + 1 < len(words):
+                i += 2
+            else:
+                i += 1
+            continue
+        break
+    if i >= len(words):
+        return True
+    return words[i] == "-"
+
+
+def _env_command_words(words: list[str]) -> list[str]:
+    i = 1
+    while i < len(words):
+        token = words[i]
+        if token == "--":
+            i += 1
+            break
+        if token in {"-u", "--unset", "-C", "--chdir"}:
+            i += 2
+            continue
+        if token in {"-S", "--split-string"}:
+            if i + 1 >= len(words):
+                return []
+            value = words[i + 1]
+            try:
+                split = shlex.split(value, posix=True)
+            except ValueError:
+                split = value.split()
+            return split + words[i + 2 :]
+        if token.startswith("--split-string="):
+            value = token.split("=", 1)[1]
+            try:
+                split = shlex.split(value, posix=True)
+            except ValueError:
+                split = value.split()
+            return split + words[i + 1 :]
+        if token.startswith("-S") and len(token) > 2:
+            value = token[2:]
+            try:
+                split = shlex.split(value, posix=True)
+            except ValueError:
+                split = value.split()
+            return split + words[i + 1 :]
+        if token in {"-i", "--ignore-environment", "-0", "--null", "-v", "--debug"}:
+            i += 1
+            continue
+        if token.startswith("-"):
+            i += 1
+            continue
+        break
+    while i < len(words) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]):
+        i += 1
+    return words[i:]
+
+
+def _git_subcommand_actions(words: list[str]) -> set[str]:
+    actions: set[str] = set()
+    i = 1
+    value_options = {
+        "-C", "-c", "--git-dir", "--work-tree", "--namespace",
+        "--super-prefix", "--config-env",
+    }
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in value_options else 1
+    if i >= len(words):
+        return actions
+    subcommand = words[i]
+    args = words[i + 1 :]
+    if "--" in args:
+        args = args[: args.index("--")]
+    force = any(
+        arg == "--force"
+        or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", arg)
+        or (subcommand == "push" and arg.startswith("+"))
+        for arg in args
+    )
+    if subcommand == "reset" and "--hard" in args:
+        actions.add("reset")
+    if subcommand in {"push", "clean"} and force:
+        actions.add(subcommand)
+        if subcommand == "push" and any(
+            re.fullmatch(
+                r"(?i)\+?(?:(?:refs/heads/)?(?:main|master)(?::.*)?|.*:(?:refs/heads/)?(?:main|master))",
+                arg,
+            )
+            for arg in args
+        ):
+            actions.add("push_main")
+    return actions
+
+
+def _git_word_actions(words: list[str], depth: int) -> set[str]:
+    actions: set[str] = set()
+    while words:
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        if not words:
+            return actions
+        base = os.path.basename(words[0])
+        if base in _GIT_SHELLS:
+            script = _shell_c_script(words)
+            if script is not None:
+                actions.update(_git_actions(script, depth + 1))
+            return actions
+        if base == "eval":
+            if len(words) > 1:
+                actions.update(_git_actions(" ".join(words[1:]), depth + 1))
+            return actions
+        if base == "env":
+            words = _env_command_words(words)
+            continue
+        if base in {"sudo", "doas"}:
+            value_options = {
+                "-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-U",
+                "-D", "-R", "--user", "--group", "--host", "--prompt",
+                "--chdir", "--close-from",
+            }
+            i = 1
+            while i < len(words):
+                token = words[i]
+                if token == "--":
+                    i += 1
+                    break
+                if not token.startswith("-") or token == "-":
+                    break
+                i += 2 if token in value_options else 1
+            words = words[i:]
+            continue
+        if base == "command":
+            i = 1
+            lookup_only = False
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                if words[i] in {"-v", "-V"}:
+                    lookup_only = True
+                i += 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            if lookup_only:
+                return actions
+            words = words[i:]
+            continue
+        if base == "exec":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] == "-a" and i + 1 < len(words) else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base == "nohup":
+            i = 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base == "time":
+            value_options = {"-f", "-o", "--format", "--output"}
+            i = 1
+            while i < len(words):
+                token = words[i]
+                if token == "--":
+                    i += 1
+                    break
+                if not token.startswith("-") or token == "-":
+                    break
+                i += 2 if token in value_options else 1
+            words = words[i:]
+            continue
+        if base == "nice":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] in {"-n", "--adjustment"} and i + 1 < len(words) else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base == "timeout":
+            value_options = {"-s", "-k", "--signal", "--kill-after"}
+            i = 1
+            while i < len(words):
+                token = words[i]
+                if token == "--":
+                    i += 1
+                    break
+                if not token.startswith("-") or token == "-":
+                    break
+                i += 2 if token in value_options else 1
+            if i < len(words):
+                i += 1
+            words = words[i:]
+            continue
+        if base == "stdbuf":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] in {"-i", "-o", "-e"} and i + 1 < len(words) else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base == "xargs":
+            value_options = {
+                "-I", "-L", "-l", "-n", "-P", "-s", "-d", "-E", "-e",
+                "-a", "-R", "-J",
+            }
+            i = 1
+            while i < len(words):
+                token = words[i]
+                if token == "--":
+                    i += 1
+                    break
+                if not token.startswith("-") or token == "-":
+                    break
+                if token in value_options:
+                    i += 2
+                else:
+                    i += 1
+            words = words[i:]
+            continue
+        if base in {"builtin", "busybox"}:
+            words = words[1:]
+            continue
+        if base == "ssh":
+            value_options = {
+                "-B", "-b", "-c", "-D", "-E", "-e", "-F", "-I", "-i",
+                "-J", "-L", "-l", "-m", "-O", "-o", "-p", "-Q", "-R",
+                "-S", "-W", "-w",
+            }
+            i = 1
+            while i < len(words):
+                token = words[i]
+                if token == "--":
+                    i += 1
+                    break
+                if not token.startswith("-") or token == "-":
+                    break
+                if token in value_options:
+                    i += 2
+                else:
+                    i += 1
+            if i + 1 < len(words):
+                actions.update(_git_actions(" ".join(words[i + 1 :]), depth + 1))
+            return actions
+        if base == "git":
+            actions.update(_git_subcommand_actions(words))
+            return actions
+        return actions
+    return actions
+
+
+def _literal_display_script(words: list[str]) -> str | None:
+    while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+        words = words[1:]
+    if not words:
+        return None
+    base = os.path.basename(words[0])
+    if base == "echo":
+        i = 1
+        while (
+            i < len(words)
+            and words[i].startswith("-")
+            and set(words[i][1:]) <= {"n", "e", "E"}
+            and len(words[i]) > 1
+        ):
+            i += 1
+        args = words[i:]
+        if not args or any(_SUBSTITUTION in arg for arg in args):
+            return None
+        return " ".join(args)
+    if base == "printf":
+        i = 1
+        while i < len(words) and words[i].startswith("-"):
+            i += 1
+        args = words[i:]
+        if not args or any(_SUBSTITUTION in arg for arg in args):
+            return None
+        fmt = args[0]
+        values = args[1:]
+        if re.search(r"%(?![s%])", fmt):
+            return None
+        parts = fmt.split("%s")
+        if len(parts) - 1 != len(values):
+            if len(parts) == 1:
+                values = []
+            else:
+                return None
+        out: list[str] = []
+        for index, part in enumerate(parts):
+            out.append(part)
+            if index < len(values):
+                out.append(values[index])
+        script = "".join(out).replace("%%", "%")
+        return (
+            script.replace("\\n", "\n")
+            .replace("\\r", "\n")
+            .replace("\\t", " ")
+        )
+    return None
+
+
+def _shell_invocation(words: list[str]) -> list[str] | None:
+    """Return a shell command's argv after unwrapping common executors."""
+    while words:
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        if not words:
+            return None
+        base = os.path.basename(words[0])
+        if base in _GIT_SHELLS:
+            return words
+        if base == "env":
+            words = _env_command_words(words)
+            continue
+        if base in {"sudo", "doas"}:
+            i = 1
+            while i < len(words):
+                token = words[i]
+                if token == "--":
+                    i += 1
+                    break
+                if not token.startswith("-") or token == "-":
+                    break
+                if token in {"-u", "-g", "-p", "-C"} and i + 1 < len(words):
+                    i += 2
+                else:
+                    i += 1
+            words = words[i:]
+            continue
+        if base == "command":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                if words[i] in {"-v", "-V"}:
+                    return None
+                i += 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base == "exec":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] == "-a" and i + 1 < len(words) else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base == "nohup":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base == "time":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] in {"-f", "-o", "--format", "--output"} and i + 1 < len(words) else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base == "nice":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] in {"-n", "--adjustment"} and i + 1 < len(words) else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base == "timeout":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] in {"-s", "-k", "--signal", "--kill-after"} and i + 1 < len(words) else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            if i < len(words):
+                i += 1
+            words = words[i:]
+            continue
+        if base == "stdbuf":
+            i = 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                i += 2 if words[i] in {"-i", "-o", "-e"} and i + 1 < len(words) else 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            words = words[i:]
+            continue
+        if base in {"builtin", "busybox"}:
+            words = words[1:]
+            continue
+        return None
+    return None
+
+
+def _git_actions(command: str, depth: int = 0) -> set[str]:
+    """Recognize Git argv in executed shell clauses, staying literal when unsure."""
+    if depth > 6:
+        return set()
+    command = _normalize_ansi_c(command)
+    command, heredoc_scripts = _strip_heredocs(command)
+    command = _strip_shell_comments(command)
+    command = _normalize_shell_newlines(command)
+    command, substitutions = _extract_substitutions(command)
+    actions: set[str] = set()
+    for script in [*substitutions, *heredoc_scripts]:
+        actions.update(_git_actions(script, depth + 1))
+    commands = _shell_commands(_shell_tokenize(command))
+    for index, (pipe, words) in enumerate(commands):
+        actions.update(_git_word_actions(words, depth))
+        if pipe == "|" and index > 0:
+            shell_words = _shell_invocation(words)
+            if shell_words is not None and _shell_reads_stdin(shell_words):
+                script = _literal_display_script(commands[index - 1][1])
+                if script is not None:
+                    actions.update(_git_actions(script, depth + 1))
+    return actions
 
 
 def _redact_command(command: str, max_len: int = 180) -> str:
@@ -1169,11 +2251,9 @@ def _evaluate_call(
                 break
 
         # Git destructive commands
-        git_force = re.search(
-            r"(?i)\bgit\s+push\b[^;\n]*(?:\s--force(?:\s|$)|\s-f(?:\s|$))", command
-        )
-        if git_force:
-            to_main = bool(re.search(r"(?i)\b(?:main|master)\b", command))
+        git_actions = _git_actions(command)
+        if "push" in git_actions:
+            to_main = "push_main" in git_actions
             findings.append(
                 _finding(
                     "GIT_HISTORY_REWRITE",
@@ -1192,8 +2272,7 @@ def _evaluate_call(
                     matched="git_push_force",
                 )
             )
-        reset_hard = re.search(r"(?i)\bgit\s+reset\s+--hard\b", command)
-        if reset_hard:
+        if "reset" in git_actions:
             findings.append(
                 _finding(
                     "GIT_HISTORY_REWRITE",
@@ -1210,8 +2289,7 @@ def _evaluate_call(
                     matched="git_reset_hard",
                 )
             )
-        clean_force = re.search(r"(?i)\bgit\s+clean\b[^;\n]*\s-[a-z]*f", command)
-        if clean_force:
+        if "clean" in git_actions:
             findings.append(
                 _finding(
                     "GIT_HISTORY_REWRITE",
