@@ -13,6 +13,7 @@ import yaml
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "github_action.py"
 ACTION = ROOT / "action.yml"
+WORKFLOWS = ROOT / ".github" / "workflows"
 FIXTURES = ROOT / "tests" / "fixtures"
 
 _spec = importlib.util.spec_from_file_location("agent_soc_github_action", SCRIPT)
@@ -487,7 +488,22 @@ def test_action_metadata() -> None:
         assert spec["value"] == "${{ steps.audit.outputs." + name + " }}"
 
     used = [step["uses"] for step in data["runs"]["steps"] if "uses" in step]
-    assert used == ["actions/setup-python@v5"]
+    assert len(used) == 1
+    setup_python = used[0]
+    name, _, version = setup_python.partition("@")
+    assert name == "actions/setup-python"
+    assert version.startswith("v") and version[1:].isdigit()
+
+    # Every workflow must pin the same setup-python version as the action, so a
+    # grouped Dependabot bump passes without hardcoding a major here.
+    workflow_refs = set()
+    for workflow in sorted(WORKFLOWS.glob("*.yml")):
+        document = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+        for job in document.get("jobs", {}).values():
+            for step in job.get("steps", []):
+                if step.get("uses", "").startswith("actions/setup-python@"):
+                    workflow_refs.add(step["uses"])
+    assert workflow_refs == {setup_python}
     text = ACTION.read_text(encoding="utf-8")
     assert "secrets." not in text
     for forbidden in ("upload-artifact", "curl ", "wget "):
