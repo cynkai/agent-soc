@@ -20,18 +20,19 @@ and pattern-based. See [limitations](#limitations).
 · [Mobile screenshot](docs/demo-mobile.png)
 · [Watch the read and both findings (6-second GIF)](docs/replay.gif)
 
-After [installation](#install), run the same six synthetic calls through
+After [installation](#install), run the same 6 synthetic calls through
 the auditor without opening your sessions or executing the recorded commands:
 
 ```sh
 agent-soc demo
 ```
 
-Expect three findings. To inspect them visually, open the downloaded HTML
-and expand **Walkthrough: what a diff misses**. Tab to **Next finding**
-and press Enter twice to see how two findings share event 5.
+Expect **3 findings**: 2 critical at line 5 and 1 medium at line 6.
+The report includes sample arguments and paths. The HTML player masks them.
+Open the downloaded HTML and expand **Walkthrough: what a diff misses**,
+or start at event 1, Tab to **Next finding** and press Enter twice.
 
-![Event 5 of 6: the curl attempt triggers two critical findings, including a link to the read at line 4](docs/demo.png)
+![Event 5 of 6: the curl attempt triggers two critical findings, including a reference to the read at line 4](docs/demo.png)
 
 Severity filters narrow the shortcuts. The slider still covers every event.
 **Reset filter** keeps the current event.
