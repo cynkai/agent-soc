@@ -7,12 +7,18 @@ import pytest
 from agent_soc.config_audit import LIMIT, main
 
 
-def run(monkeypatch, capsys, data, kind="mcp", status=0):
-    monkeypatch.setattr(sys, "argv", ["audit", kind])
+def invoke(monkeypatch, capsys, data, *args):
+    monkeypatch.setattr(sys, "argv", ["audit", *args])
     monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
-    assert main() == status
+    code = main()
     out, err = capsys.readouterr()
     assert not err
+    return code, out
+
+
+def run(monkeypatch, capsys, data, kind="mcp", status=0):
+    code, out = invoke(monkeypatch, capsys, data, kind)
+    assert code == status
     return json.loads(out)
 
 
@@ -33,16 +39,120 @@ def test_untrusted(monkeypatch, capsys):
         ]}
 
 
+def test_mcp_clean_and_boundaries(monkeypatch, capsys):
+    def audit(servers):
+        data = json.dumps({"mcpServers": servers}).encode()
+        return run(monkeypatch, capsys, data)
+
+    assert audit({}) == {"servers": 0, "findings": []}
+    assert audit({"safe": {"command": "local-tool"}}) == {"servers": 1, "findings": []}
+    assert audit({"x": {"command": "x", "env": {"API_KEY": ""},
+                        "headers": {"Authorization": ""}}}) == {"servers": 1, "findings": []}
+    assert audit({"x": {"url": "http://localhost:3000/mcp"}}) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["endpoint"]}]}
+    assert audit({"x": {"serverUrl": "http://127.0.0.1:3000"}}) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["endpoint"]}]}
+    assert audit({"x": {"command": "x", "args": ["--api-key=value"]}}) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["credential-argument"]}]}
+    assert audit({"x": {"command": "x", "args": ["http://localhost/"]}}) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["http-reference"]}]}
+    assert audit({"x": {"command": "x", "env": {"API_KEY": "<set-me>"}}}) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["credential-binding"]}]}
+    assert audit({"x": {"command": "x", "headers": {"X-Token": "placeholder"}}}) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["credential-binding"]}]}
+    assert audit({"x": {"command": "x", "allowedTools": ["Read"] * 9}}) == {
+        "servers": 1, "findings": []}
+    assert audit({"x": {"command": "x", "allowedTools": ["Read"] * 10}}) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["broad-tools"]}]}
+    assert audit({"x": {"command": "x", "autoApprove": ["mcp__github__*"]}}) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["broad-tools"]}]}
+    assert audit({"x": {"command": "x", "allowedTools": ["Bash(git status)"]}}) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["broad-tools"]}]}
+    assert audit({"ok": {"command": "x"}, "bad": {"command": "x", "autoApprove": ["*"]},
+                  "ok2": {"command": "x"}}) == {
+        "servers": 3, "findings": [{"server": 2, "flags": ["broad-tools"]}]}
+
+
 def test_skill(monkeypatch, capsys):
     data = b"---\r\nallowed-tools: Bash(*)\r\n---\r\nAPI_KEY=CANARY https://example.invalid"
     assert run(monkeypatch, capsys, data, "skill") == {
         "flags": ["broad-tools", "credential-mention", "http-reference"]}
 
 
+def test_skill_clean_and_scoping(monkeypatch, capsys):
+    clean = (b"---\nname: demo\nallowed-tools: Read, Grep\n---\n"
+             b"Prose may mention bash and exec without granting tools.\n")
+    assert run(monkeypatch, capsys, clean, "skill") == {"flags": []}
+    multiline = b"---\nallowed-tools:\n  - Read\n  - Bash(git status)\n---\nbody\n"
+    assert run(monkeypatch, capsys, multiline, "skill") == {"flags": ["broad-tools"]}
+    wildcard = b"---\nallowed-tools: mcp__*\n---\nbody\n"
+    assert run(monkeypatch, capsys, wildcard, "skill") == {"flags": ["broad-tools"]}
+    docs = b"---\nname: docs\n---\nExample: API_KEY=... and https://example.invalid\n"
+    assert run(monkeypatch, capsys, docs, "skill") == {
+        "flags": ["credential-mention", "http-reference"]}
+    assert run(monkeypatch, capsys, b"---\nname: io\n---\nUse exec\n", "skill") == {
+        "flags": []}
+
+
 @pytest.mark.parametrize("data", [
-    b"", b"{}", b"[", b"\xff", b"[" * 5000, b"x" * (LIMIT + 1),
+    b"", b"{}", b"null", b"[]", b"[", b"\xff", b"[" * 5000, b"x" * (LIMIT + 1),
     b'{"mcpServers":{},"mcpServers":{}}', b'{"mcpServers":NaN}',
+    b'{"mcpServers":{},"extra":Infinity}', b'{"mcpServers":[]}',
+    b'{"mcpServers":{"CANARY":{}}}',
+    b'{"mcpServers":{"CANARY":{"command":""}}}',
+    b'{"mcpServers":{"CANARY":{"command":"x","url":""}}}',
+    b'{"mcpServers":{"CANARY":{"command":"x","url":1}}}',
     b'{"mcpServers":{"CANARY":{"command":"x","env":[]}}}',
+    b'{"mcpServers":{"CANARY":{"command":"x","env":{"K":1}}}}',
+    b'{"mcpServers":{"CANARY":{"command":"x","args":[1]}}}',
+    b'{"mcpServers":{"CANARY":{"command":"x","autoApprove":"*"}}}',
 ])
-def test_invalid(monkeypatch, capsys, data):
+def test_invalid_mcp(monkeypatch, capsys, data):
     assert run(monkeypatch, capsys, data, status=2) == {"error": "invalid input"}
+
+
+@pytest.mark.parametrize("data", [
+    b"", b"text", b"---", b"---\nallowed-tools: Bash", b"---\n\x00\n---\n",
+    b"\xff", b"x" * (LIMIT + 1),
+])
+def test_invalid_skill(monkeypatch, capsys, data):
+    assert run(monkeypatch, capsys, data, "skill", status=2) == {"error": "invalid input"}
+
+
+@pytest.mark.parametrize("args", [(), ("other",), ("skill", "extra"), ("--help",)])
+def test_invalid_arguments(monkeypatch, capsys, args):
+    code, out = invoke(monkeypatch, capsys, b"{}", *args)
+    assert code == 2 and json.loads(out) == {"error": "invalid input"}
+
+
+def test_input_limit(monkeypatch, capsys):
+    mcp = b'{"mcpServers":{"x":{"command":"c"}}}'
+    exact = mcp + b" " * (LIMIT - len(mcp))
+    assert run(monkeypatch, capsys, exact) == {"servers": 1, "findings": []}
+    assert run(monkeypatch, capsys, exact + b" ", status=2) == {"error": "invalid input"}
+    skill = b"---\n---\n"
+    exact = skill + b" " * (LIMIT - len(skill))
+    assert run(monkeypatch, capsys, exact, "skill") == {"flags": []}
+    assert run(monkeypatch, capsys, exact + b" ", "skill", status=2) == {"error": "invalid input"}
+
+
+def test_output_stays_private(monkeypatch, capsys):
+    sentinel = "PRIVATE_CANARY café \x1b[31m"
+    payload = json.dumps({"mcpServers": {sentinel: {
+        "command": sentinel, "args": ["--token", sentinel],
+        "env": {"API_KEY": sentinel},
+        "url": "https://example.invalid/" + sentinel,
+    }}}, ensure_ascii=False).encode("utf-8")
+    cases = [
+        (payload, ("mcp",), 0),
+        (b"{" + sentinel.encode("utf-8"), ("mcp",), 2),
+        (b"---\n" + sentinel.encode("utf-8"), ("skill",), 2),
+        (b"---\nallowed-tools: Bash(*)\n---\n" + sentinel.encode("utf-8"), ("skill",), 0),
+    ]
+    for data, args, status in cases:
+        code, out = invoke(monkeypatch, capsys, data, *args)
+        assert code == status
+        assert out.isascii() and sentinel not in out
+        assert "PRIVATE" not in out and "café" not in out and "\x1b" not in out
+        report = json.loads(out)
+        assert set(report) <= {"servers", "findings", "flags", "error"}
