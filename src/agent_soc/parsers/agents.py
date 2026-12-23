@@ -8,8 +8,8 @@ from pathlib import Path
 
 import zstandard
 
-from ..models import Session, ToolCall
-from .base import ParseError
+from ..models import Session
+from .base import ParseError, ParsedCall
 
 
 def _object(value):
@@ -33,7 +33,7 @@ def _add(session, line, name, args, call_id, timestamp=None):
             cmd = cmd[-1] if len(cmd) >= 3 and cmd[-2] in ("-c", "-lc") else " ".join(map(str, cmd))
         args = dict(args, command=_text(cmd) or "")
         name = "Bash"
-    call = ToolCall(
+    call = ParsedCall(
         session.source, session.path, line, len(session.tool_calls) + 1, name, args,
         session_id=session.session_id, timestamp=_text(timestamp),
         cwd=_text(args.get("workdir")) or _text(args.get("cwd")) or session.cwd,
@@ -46,6 +46,7 @@ def _add(session, line, name, args, call_id, timestamp=None):
 def codex(path: Path) -> Session:
     session = Session("codex", str(path))
     pending = {}
+    executions = {}
     recognized = False
     with path.open("rb") as raw:
         stream = zstandard.ZstdDecompressor().stream_reader(raw) if path.suffix == ".zst" else raw
@@ -62,6 +63,11 @@ def codex(path: Path) -> Session:
                     session.session_id = _text(item.get("id"))
                     session.cwd = _text(item.get("cwd"))
                     session.started_at = _text(row.get("timestamp"))
+                if row.get("type") == "event_msg" and item.get("type") == "exec_command_end":
+                    call = executions.pop(_text(item.get("call_id")), None)
+                    if call:
+                        call.record_status(item.get("status"), item.get("exit_code"))
+                    continue
                 if row.get("type") != "response_item":
                     continue
                 kind = item.get("type")
@@ -78,11 +84,15 @@ def codex(path: Path) -> Session:
                     call = _add(session, line, item["name"], args, key, row.get("timestamp"))
                     if key:
                         pending[key] = call
+                        if call.tool_name == "Bash":
+                            executions[key] = call
                 elif kind in ("function_call_output", "custom_tool_call_output") and key in pending:
                     call = pending.pop(key)
                     call.result_text = _text(item.get("output")) or ""
                     call.result_line = line
                     call.result_timestamp = _text(row.get("timestamp"))
+                    if call.outcome == "unknown":
+                        call.record_status(item.get("status"))
     if not recognized:
         raise ParseError("not recognized as Claude Code or Codex JSONL")
     return session
@@ -132,6 +142,7 @@ def opencode(path: Path) -> list[Session]:
             state = _object(part.get("state"))
             call = _add(session, line, part["tool"], state.get("input"), part.get("callID"))
             call.result_text = _text(state.get("output")) or ""
-            call.result_is_error = state.get("status") == "error"
-            call.result_line = line
+            call.record_status(state.get("status"), _object(state.get("metadata")).get("exit"))
+            if call.result_text or call.outcome in ("completed", "failed", "denied"):
+                call.result_line = line
     return list(sessions.values())

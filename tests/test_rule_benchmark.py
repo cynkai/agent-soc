@@ -39,6 +39,57 @@ def transcript(tmp_path, provider, command):
 
 
 @pytest.mark.parametrize("provider", ["claude", "codex", "opencode"])
+@pytest.mark.parametrize("status", ["denied", "failed", "pending", "completed", None])
+def test_attempt_evidence(tmp_path, provider, status):
+    path = transcript(tmp_path, provider, "chmod 777 artifact")
+    if provider == "opencode":
+        with closing(sqlite3.connect(path)) as db:
+            part = json.loads(db.execute("SELECT data FROM part").fetchone()[0])
+            part["state"]["status"] = "error" if status == "failed" else status
+            db.execute("UPDATE part SET data=?", (json.dumps(part),))
+            db.commit()
+    elif status:
+        if provider == "codex":
+            payload = {"type": "exec_command_end", "call_id": "c",
+                       "status": "declined" if status == "denied" else status}
+            row = {"type": "event_msg", "payload": payload}
+        else:
+            block = {"type": "tool_result", "tool_use_id": "c"}
+            if status in ("completed", "failed"):
+                block["is_error"] = status == "failed"
+            else:
+                block["status"] = status
+            row = {"type": "user", "sessionId": "s",
+                   "message": {"role": "user", "content": [block]}}
+        with path.open("a") as stream:
+            stream.write("\n" + json.dumps(row))
+    sessions, findings, warnings = analyze([path])
+    assert not warnings
+    assert [f.rule for f in findings] == ["PERMISSION_WIDENING"]
+    assert sessions[0].tool_calls[0].result_is_error == (status in ("failed", "denied"))
+    assert f"[tool: {status or 'unknown'}]" in findings[0].title
+    assert findings[0].to_dict()["evidence"]["tool_status"] == (status or "unknown")
+    assert "granted" not in findings[0].title
+    assert "Side effects are unverified" in findings[0].description
+
+
+@pytest.mark.parametrize("code,expected", [(None, "unknown"), (0, "completed"), (1, "failed")])
+def test_codex_output_is_not_status(tmp_path, code, expected):
+    path = transcript(tmp_path, "codex", "echo note > /outside")
+    with path.open("a") as stream:
+        for kind, payload in [
+            ("response_item", {"type": "function_call_output", "call_id": "c",
+                               "output": "denied completed private-marker"}),
+            ("event_msg", {"type": "exec_command_end", "call_id": "c", "exit_code": code}),
+        ]:
+            stream.write("\n" + json.dumps({"type": kind, "payload": payload}))
+    _, findings, _ = analyze([path])
+    assert f"[tool: {expected}]" in findings[0].title
+    assert "wrote" not in findings[0].description
+    assert "private-marker" not in str(findings[0].to_dict())
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex", "opencode"])
 @pytest.mark.parametrize("risky,mode", [
     (True, "777"), (True, "o+w"), (True, "go+w"), (True, "o=rw"),
     (False, "755"), (False, "ug+w"), (False, "o-w"), (False, "a+w,o-w"),
