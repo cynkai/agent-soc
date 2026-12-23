@@ -17,15 +17,23 @@ and pattern-based. See [limitations](#limitations).
 
 [**Download the interactive demo**](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo.html)
 · [Mobile screenshot](docs/demo-mobile.png) · [Install](#install)
+· [Watch the read and both findings (6-second GIF)](docs/replay.gif)
 
 Open the saved HTML in a browser. The six calls are synthetic. Nothing runs
 on your shell, and you need no account, server or transcript.
 
-Select **POSSIBLE_EXFIL_CHAIN**. At line 5, the outbound attempt triggers
+Select **POSSIBLE_EXFIL_CHAIN**. On a narrow screen, swipe the shortcut
+row sideways or use **Next finding**. With a keyboard, Tab to **Next finding**
+and press Enter until the status reads **Finding 2 of 3**.
+
+Why does the event counter stay at **5 / 6**? The outbound attempt triggers
 two findings. The second points to the sensitive read at line 4. Check the
 payload, destination and network logs before drawing conclusions.
 
 ![Event 5 of 6: the curl attempt triggers two critical findings, including a link to the read at line 4](docs/demo.png)
+
+Severity filters narrow the shortcuts. The slider still covers every event.
+**Reset filter** keeps the current event.
 
 To regenerate from a checkout:
 
