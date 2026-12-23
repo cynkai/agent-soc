@@ -1,6 +1,7 @@
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
@@ -38,6 +39,8 @@ def test_demo(tmp_path):
     page = out.read_text()
     assert "POSSIBLE_EXFIL_CHAIN" in page and "DESTRUCTIVE_RM" in page
     assert "collector.invalid" not in page
+    assert page == (Path(__file__).parents[1] / "docs/demo.html").read_text()
+    assert "Related: S1 L4" in page and page.count('data-event="4"') == 2
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="optional JS runtime")
@@ -48,19 +51,21 @@ def test_controls(tmp_path):
     subprocess.run(["node", "-e", """
 const assert = require('node:assert');
 let tick;
-const setInterval = fn => tick = fn;
-const clearInterval = () => tick = null;
+let delay;
+const setTimeout = (fn,ms) => { delay=ms; return tick=fn; };
+const clearTimeout = () => tick = null;
 const document = {
   querySelector: () => ({}),
-  querySelectorAll: () => Array.from({length:6}, () => ({
-    removeAttribute(){}, setAttribute(){}, scrollIntoView(){}
+  querySelectorAll: () => Array.from({length:6}, (_,i) => ({
+    removeAttribute(){}, setAttribute(){}, querySelector(){return i===4},
+    getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
   }))
 };
 """ + script + """
-play.onclick(); tick(); assert.equal(index,1);
+play.onclick(); assert.equal(delay,1000); tick(); assert.equal(index,1);
 play.onclick(); assert.equal(tick,null);
 seek.value=4; seek.oninput(); assert.equal(index,4);
-play.onclick(); tick(); assert.equal(tick,null);
+play.onclick(); assert.equal(delay,6500); tick(); assert.equal(tick,null);
 play.onclick(); assert.equal(index,0);
 rows[2].onclick(); assert.equal(index,2); assert.equal(tick,null);
 """], check=True)
