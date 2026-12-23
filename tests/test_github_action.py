@@ -1,0 +1,507 @@
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+SCRIPT = ROOT / "scripts" / "github_action.py"
+ACTION = ROOT / "action.yml"
+FIXTURES = ROOT / "tests" / "fixtures"
+
+_spec = importlib.util.spec_from_file_location("agent_soc_github_action", SCRIPT)
+action = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = action
+_spec.loader.exec_module(action)
+
+
+def completed(cmd, returncode: int = 0, stdout: str = "", stderr: str = ""):
+    return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
+
+
+def counts_json(**overrides) -> str:
+    payload = {
+        "sessions": 1,
+        "sessions_without_tool_calls": 0,
+        "tool_calls": 2,
+        "skipped_files": 0,
+        "partial_records": False,
+        "incomplete": False,
+        "findings": 0,
+        "by_severity": {},
+    }
+    payload.update(overrides)
+    return json.dumps(payload)
+
+
+def outputs(path: Path) -> dict[str, str]:
+    return dict(
+        line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines() if line
+    )
+
+
+def git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args], cwd=repo, check=True, capture_output=True, text=True
+    )
+
+
+@pytest.fixture
+def git_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "config", "user.email", "test@example.invalid")
+    git(repo, "config", "user.name", "Test")
+    (repo / "sessions").mkdir()
+    (repo / "sessions" / "one.jsonl").write_text("{}\n", encoding="utf-8")
+    (repo / "notes.md").write_text("notes\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "first")
+    return repo
+
+
+# --- inputs -----------------------------------------------------------------
+
+
+def test_input_defaults() -> None:
+    inputs = action.parse_inputs({})
+    assert inputs.paths == ()
+    assert inputs.changed is True
+    assert inputs.fail_on == "high"
+    assert inputs.strict_coverage is False
+    assert inputs.config == ""
+
+
+def test_input_paths_are_one_per_line_and_keep_spaces() -> None:
+    inputs = action.parse_inputs(
+        {"INPUT_PATH": "/tmp/a b/session.jsonl\n\n/tmp/c\n"}
+    )
+    assert inputs.paths == ("/tmp/a b/session.jsonl", "/tmp/c")
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"INPUT_FAIL_ON": "severe"}, "fail-on must be one of"),
+        ({"INPUT_MIN_SEVERITY": "urgent"}, "min-severity must be one of"),
+        ({"INPUT_CHANGED": "yes"}, "INPUT_CHANGED must be true or false"),
+        ({"INPUT_STRICT_COVERAGE": "maybe"}, "INPUT_STRICT_COVERAGE must be true or false"),
+    ],
+)
+def test_input_validation(env: dict[str, str], message: str) -> None:
+    with pytest.raises(action.InputError, match=message):
+        action.parse_inputs(env)
+
+
+# --- changed sessions -------------------------------------------------------
+
+
+def test_session_files_filter() -> None:
+    names = [
+        "sessions/a.jsonl",
+        "sessions/b.JSONL.ZST",
+        "opencode.db",
+        "backup.sqlite",
+        "backup.sqlite3",
+        "notes.md",
+        "config.json",
+    ]
+    assert action.session_files(names) == [
+        "sessions/a.jsonl",
+        "sessions/b.JSONL.ZST",
+        "opencode.db",
+        "backup.sqlite",
+        "backup.sqlite3",
+    ]
+
+
+def test_changed_files_from_git(git_repo: Path) -> None:
+    (git_repo / "sessions" / "two.jsonl").write_text("{}\n", encoding="utf-8")
+    git(git_repo, "add", ".")
+    git(git_repo, "commit", "-qm", "second")
+    names = action.changed_files("HEAD^", "HEAD", cwd=str(git_repo))
+    assert names == ["sessions/two.jsonl"]
+    assert action.session_files(names) == ["sessions/two.jsonl"]
+
+
+def test_changed_files_reports_unusable_history(tmp_path: Path) -> None:
+    def run(cmd, **kwargs):
+        return completed(cmd, 128, stderr="fatal: bad revision")
+
+    with pytest.raises(action.InputError, match="fetch-depth: 0"):
+        action.changed_files("missing", "HEAD", run=run)
+
+
+def test_event_base_prefers_pull_request(tmp_path: Path) -> None:
+    event = {
+        "pull_request": {"base": {"sha": "b" * 40}},
+        "before": "c" * 40,
+    }
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps(event), encoding="utf-8")
+    assert action.event_base({"GITHUB_EVENT_PATH": str(path)}) == "b" * 40
+
+
+def test_event_base_uses_push_before_and_ignores_zero(tmp_path: Path) -> None:
+    path = tmp_path / "event.json"
+    path.write_text(json.dumps({"before": "c" * 40}), encoding="utf-8")
+    assert action.event_base({"GITHUB_EVENT_PATH": str(path)}) == "c" * 40
+    path.write_text(json.dumps({"before": "0" * 40}), encoding="utf-8")
+    assert action.event_base({"GITHUB_EVENT_PATH": str(path)}) == ""
+    assert action.event_base({"GITHUB_EVENT_PATH": str(tmp_path / "missing")}) == ""
+
+
+def test_resolve_base_input_then_event_then_head_parent(tmp_path: Path) -> None:
+    inputs = action.Inputs(base="explicit")
+    assert action.resolve_base(inputs, {}) == "explicit"
+
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"before": "c" * 40}), encoding="utf-8")
+    assert action.resolve_base(action.Inputs(), {"GITHUB_EVENT_PATH": str(event)}) == "c" * 40
+
+    def run(cmd, **kwargs):
+        return completed(cmd, 0)
+
+    assert action.resolve_base(action.Inputs(), {}, run=run) == "HEAD^"
+
+    def missing(cmd, **kwargs):
+        return completed(cmd, 128)
+
+    with pytest.raises(action.InputError, match="no base revision"):
+        action.resolve_base(action.Inputs(), {}, run=missing)
+
+
+# --- command and summary ----------------------------------------------------
+
+
+def test_scan_command_defaults_to_no_config() -> None:
+    command = action.scan_command(["a.jsonl"], action.Inputs())
+    assert command == [
+        "agent-soc",
+        "scan",
+        "a.jsonl",
+        "--summary",
+        "--fail-on",
+        "high",
+        "--no-config",
+    ]
+
+
+def test_scan_command_optional_flags() -> None:
+    inputs = action.Inputs(
+        fail_on="critical",
+        min_severity="medium",
+        workspace="/work",
+        config="policy.toml",
+        strict_coverage=True,
+    )
+    command = action.scan_command(["a.jsonl"], inputs)
+    assert command[command.index("--config") + 1] == "policy.toml"
+    assert "--no-config" not in command
+    assert command[command.index("--workspace") + 1] == "/work"
+    assert command[command.index("--min-severity") + 1] == "medium"
+    assert "--strict-coverage" in command
+    assert command[command.index("--fail-on") + 1] == "critical"
+
+
+def test_parse_counts_keeps_only_aggregates() -> None:
+    payload = {
+        "sessions": 2,
+        "sessions_without_tool_calls": 1,
+        "tool_calls": 5,
+        "findings": 3,
+        "incomplete": False,
+        "by_severity": {"critical": 1, "high": 2, "path": "/home/secret"},
+        "path": "/home/secret/session.jsonl",
+        "excerpt": "sk-live-CANARY",
+    }
+    counts = action.parse_counts(json.dumps(payload))
+    text = json.dumps(counts)
+    assert "CANARY" not in text
+    assert "/home/secret" not in text
+    assert counts["sessions"] == 2
+    assert counts["by_severity"] == {
+        "info": 0,
+        "low": 0,
+        "medium": 0,
+        "high": 2,
+        "critical": 1,
+    }
+
+
+def test_parse_counts_invalid_output_is_incomplete() -> None:
+    counts = action.parse_counts("not json")
+    assert counts == action.empty_counts()
+    assert counts["incomplete"] is True
+
+
+def test_render_summary_is_aggregate_only() -> None:
+    counts = action.parse_counts(
+        counts_json(
+            sessions=2,
+            tool_calls=7,
+            findings=3,
+            by_severity={"critical": 1, "high": 2},
+            skipped_files=1,
+            incomplete=True,
+        )
+    )
+    summary = action.render_summary(counts, "high", action.EXIT_FINDINGS)
+    assert "| Critical | 1 |" in summary
+    assert "| High | 2 |" in summary
+    assert "| Fail on | `high` |" in summary
+    assert "incomplete (1 skipped file(s))" in summary
+    assert "Failed: a finding reached `high`" in summary
+    assert "Aggregate counts only" in summary
+    assert "session.jsonl" not in summary
+
+
+# --- entry point ------------------------------------------------------------
+
+
+def test_main_scans_explicit_path(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        "INPUT_PATH": "/tmp/sessions/a.jsonl",
+        "INPUT_FAIL_ON": "medium",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return completed(
+            cmd,
+            action.EXIT_FINDINGS,
+            counts_json(findings=1, by_severity={"high": 1}),
+        )
+
+    assert action.main(env=env, run=run, out=io.StringIO(), err=io.StringIO()) == 2
+    assert calls == [
+        [
+            "agent-soc",
+            "scan",
+            "/tmp/sessions/a.jsonl",
+            "--summary",
+            "--fail-on",
+            "medium",
+            "--no-config",
+        ]
+    ]
+    values = outputs(output)
+    assert values["findings"] == "1"
+    assert values["by-severity"] == '{"critical":0,"high":1,"info":0,"low":0,"medium":0}'
+    assert values["exit-code"] == "2"
+    assert values["coverage"] == "complete"
+    assert "Failed: a finding reached `medium`" in summary.read_text()
+
+
+def test_main_selects_changed_sessions(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        "INPUT_BASE": "base",
+        "GITHUB_SHA": "head",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "git":
+            return completed(cmd, 0, "sessions/a.jsonl\nREADME.md\nsessions/b.db\n")
+        return completed(cmd, 0, counts_json(sessions=2))
+
+    assert action.main(env=env, run=run, out=io.StringIO(), err=io.StringIO()) == 0
+    scan = next(cmd for cmd in calls if cmd[0] == "agent-soc")
+    assert "sessions/a.jsonl" in scan
+    assert "sessions/b.db" in scan
+    assert "README.md" not in scan
+    assert outputs(output)["sessions"] == "2"
+
+
+def test_main_no_changed_sessions(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        "INPUT_BASE": "base",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    out = io.StringIO()
+
+    def run(cmd, **kwargs):
+        assert cmd[0] == "git"
+        return completed(cmd, 0, "README.md\n")
+
+    assert action.main(env=env, run=run, out=out, err=io.StringIO()) == 0
+    assert "nothing to audit" in out.getvalue()
+    values = outputs(output)
+    assert values["findings"] == "0"
+    assert values["sessions"] == "0"
+    assert values["coverage"] == "incomplete"
+    assert "Passed" in summary.read_text()
+
+
+def test_main_requires_path_when_changed_disabled(tmp_path: Path) -> None:
+    err = io.StringIO()
+    code = action.main(
+        env={"INPUT_CHANGED": "false"},
+        run=lambda *args, **kwargs: pytest.fail("must not run"),
+        out=io.StringIO(),
+        err=err,
+    )
+    assert code == action.EXIT_ERROR
+    assert "path is empty and changed is false" in err.getvalue()
+
+
+def test_main_rejects_bad_input_without_publishing(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    err = io.StringIO()
+    code = action.main(
+        env={
+            "INPUT_FAIL_ON": "severe",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+        run=lambda *args, **kwargs: pytest.fail("must not run"),
+        out=io.StringIO(),
+        err=err,
+    )
+    assert code == action.EXIT_ERROR
+    assert "fail-on must be one of" in err.getvalue()
+    assert not output.exists()
+    assert not summary.exists()
+
+
+def test_main_does_not_echo_private_output(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        "INPUT_PATH": "sessions/a.jsonl",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    canary = "sk-live-CANARY /home/private/session.jsonl"
+    out = io.StringIO()
+    err = io.StringIO()
+
+    def run(cmd, **kwargs):
+        return completed(
+            cmd,
+            action.EXIT_OK,
+            counts_json() + "\n" + canary,
+            stderr=canary,
+        )
+
+    assert action.main(env=env, run=run, out=out, err=err) == 0
+    published = out.getvalue() + err.getvalue() + output.read_text() + summary.read_text()
+    assert "CANARY" not in published
+    assert "/home/private" not in published
+
+
+def test_main_scans_suspicious_fixture_offline(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        "INPUT_PATH": str(FIXTURES / "claude_code_suspicious.jsonl"),
+        "INPUT_FAIL_ON": "high",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+
+    def run_cli(cmd, **kwargs):
+        if cmd[0] == "agent-soc":
+            cmd = [sys.executable, "-m", "agent_soc", *cmd[1:]]
+        return subprocess.run(cmd, **kwargs)
+
+    assert action.main(env=env, run=run_cli, out=io.StringIO(), err=io.StringIO()) == 2
+    values = outputs(output)
+    assert int(values["findings"]) >= 1
+    assert values["sessions"] == "1"
+    assert values["exit-code"] == "2"
+    text = summary.read_text() + output.read_text()
+    assert "sk-proj-AbCdEf1234567890XyZ9876543210" not in text
+    assert str(FIXTURES) not in text
+
+
+# --- action definition ------------------------------------------------------
+
+
+def test_action_metadata() -> None:
+    data = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    assert data["runs"]["using"] == "composite"
+    inputs = data["inputs"]
+    assert set(inputs) == {
+        "path",
+        "changed",
+        "base",
+        "fail-on",
+        "min-severity",
+        "workspace",
+        "config",
+        "strict-coverage",
+        "python-version",
+    }
+    assert inputs["path"]["default"] == ""
+    assert inputs["changed"]["default"] == "true"
+    assert inputs["fail-on"]["default"] == "high"
+    assert inputs["strict-coverage"]["default"] == "false"
+
+    setup = next(step for step in data["runs"]["steps"] if "uses" in step)
+    assert setup["with"]["python-version"] == "${{ inputs.python-version }}"
+
+    audit = next(step for step in data["runs"]["steps"] if step.get("id") == "audit")
+    expected_env = {
+        "INPUT_" + name.upper().replace("-", "_"): "${{ inputs." + name + " }}"
+        for name in inputs
+        if name != "python-version"
+    }
+    assert audit["env"] == expected_env
+    assert audit["shell"] == "bash"
+    assert "scripts/github_action.py" in audit["run"]
+    assert "continue-on-error" not in audit
+
+    outputs = data["outputs"]
+    assert set(outputs) == {
+        "findings",
+        "by-severity",
+        "sessions",
+        "tool-calls",
+        "coverage",
+        "exit-code",
+    }
+    for name, spec in outputs.items():
+        assert spec["value"] == "${{ steps.audit.outputs." + name + " }}"
+
+    used = [step["uses"] for step in data["runs"]["steps"] if "uses" in step]
+    assert used == ["actions/setup-python@v5"]
+    text = ACTION.read_text(encoding="utf-8")
+    assert "secrets." not in text
+    for forbidden in ("upload-artifact", "curl ", "wget "):
+        assert forbidden not in text
+
+
+def test_action_script_imports_are_stdlib_only() -> None:
+    import ast
+
+    tree = ast.parse(SCRIPT.read_text(encoding="utf-8"))
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            names.add(node.module.split(".")[0])
+    assert names <= set(sys.stdlib_module_names)

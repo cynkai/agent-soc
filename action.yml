@@ -1,0 +1,107 @@
+name: agent-soc session audit
+description: >-
+  Audit AI coding agent session transcripts with agent-soc and publish aggregate
+  finding counts. Runs locally on the runner; no transcripts are uploaded.
+author: cynkai
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  path:
+    description: >-
+      Transcript file, directory or database to audit. Put one path per line for
+      several. When empty, session files changed in the push or pull request are
+      audited.
+    required: false
+    default: ""
+  changed:
+    description: >-
+      Audit session files changed in this push or pull request when path is
+      empty. Set to false to require an explicit path.
+    required: false
+    default: "true"
+  base:
+    description: >-
+      Git revision to compare against when selecting changed sessions. Defaults
+      to the event base (pull request base SHA, or the previous commit for a
+      push).
+    required: false
+    default: ""
+  fail-on:
+    description: >-
+      Minimum finding severity that fails the job: none, info, low, medium, high
+      or critical.
+    required: false
+    default: "high"
+  min-severity:
+    description: >-
+      Only report findings at or above this severity. Empty uses agent-soc's
+      default.
+    required: false
+    default: ""
+  workspace:
+    description: >-
+      Allowed workspace root for scope checks. Empty uses the workspace recorded
+      in each transcript.
+    required: false
+    default: ""
+  config:
+    description: >-
+      Policy TOML file to apply. Empty ignores any .agent-soc.toml in the
+      repository so a changed policy cannot silently weaken the gate.
+    required: false
+    default: ""
+  strict-coverage:
+    description: >-
+      Fail when records are partial or a session has no recognized tool calls.
+    required: false
+    default: "false"
+  python-version:
+    description: Python version used to install and run agent-soc.
+    required: false
+    default: "3.12"
+
+outputs:
+  findings:
+    description: Total findings across audited sessions.
+    value: ${{ steps.audit.outputs.findings }}
+  by-severity:
+    description: JSON object with finding counts by severity.
+    value: ${{ steps.audit.outputs.by-severity }}
+  sessions:
+    description: Number of sessions parsed.
+    value: ${{ steps.audit.outputs.sessions }}
+  tool-calls:
+    description: Number of recognized tool calls.
+    value: ${{ steps.audit.outputs.tool-calls }}
+  coverage:
+    description: complete or incomplete.
+    value: ${{ steps.audit.outputs.coverage }}
+  exit-code:
+    description: agent-soc exit code (0 clean, 2 fail-on threshold met, 1 error).
+    value: ${{ steps.audit.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ inputs.python-version }}
+    - name: Install agent-soc
+      shell: bash
+      run: python -m pip install --disable-pip-version-check --no-input "${{ github.action_path }}"
+    - name: Audit sessions
+      id: audit
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_CHANGED: ${{ inputs.changed }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_MIN_SEVERITY: ${{ inputs.min-severity }}
+        INPUT_WORKSPACE: ${{ inputs.workspace }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_STRICT_COVERAGE: ${{ inputs.strict-coverage }}
+      run: python "${{ github.action_path }}/scripts/github_action.py"

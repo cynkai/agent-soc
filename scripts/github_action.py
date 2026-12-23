@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Entry point for the composite GitHub Action.
+
+The action installs this package from the action checkout, then runs this
+script. It selects session files changed in the push or pull request (or the
+explicit ``path`` input), runs ``agent-soc scan --summary`` and publishes
+aggregate counts to the job summary and step outputs.
+
+Only counts are published. Transcript content, evidence excerpts and file
+paths from the audited repository are never written to the summary or the
+outputs.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Mapping, Sequence, TextIO
+
+SEVERITIES = ("info", "low", "medium", "high", "critical")
+FAIL_ON_CHOICES = ("none",) + SEVERITIES
+# Transcript and database formats accepted by ``agent-soc scan``.
+SESSION_SUFFIXES = (".jsonl", ".jsonl.zst", ".db", ".sqlite", ".sqlite3")
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_FINDINGS = 2
+
+Run = Callable[..., subprocess.CompletedProcess]
+
+
+class InputError(ValueError):
+    """Invalid action input or an unusable Git revision."""
+
+
+@dataclass(frozen=True)
+class Inputs:
+    paths: tuple[str, ...] = ()
+    changed: bool = True
+    base: str = ""
+    fail_on: str = "high"
+    min_severity: str = ""
+    workspace: str = ""
+    config: str = ""
+    strict_coverage: bool = False
+
+
+def _text(env: Mapping[str, str], name: str) -> str:
+    return (env.get(name) or "").strip()
+
+
+def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
+    value = _text(env, name).lower()
+    if not value:
+        return default
+    if value in ("true", "1"):
+        return True
+    if value in ("false", "0"):
+        return False
+    raise InputError(f"{name} must be true or false")
+
+
+def parse_inputs(env: Mapping[str, str]) -> Inputs:
+    """Read and validate the INPUT_* variables passed by action.yml."""
+    raw_paths = env.get("INPUT_PATH") or ""
+    paths = tuple(line.strip() for line in raw_paths.splitlines() if line.strip())
+
+    fail_on = (_text(env, "INPUT_FAIL_ON") or "high").lower()
+    if fail_on not in FAIL_ON_CHOICES:
+        raise InputError(f"fail-on must be one of {', '.join(FAIL_ON_CHOICES)}")
+
+    min_severity = _text(env, "INPUT_MIN_SEVERITY").lower()
+    if min_severity and min_severity not in SEVERITIES:
+        raise InputError(f"min-severity must be one of {', '.join(SEVERITIES)}")
+
+    return Inputs(
+        paths=paths,
+        changed=_flag(env, "INPUT_CHANGED", True),
+        base=_text(env, "INPUT_BASE"),
+        fail_on=fail_on,
+        min_severity=min_severity,
+        workspace=_text(env, "INPUT_WORKSPACE"),
+        config=_text(env, "INPUT_CONFIG"),
+        strict_coverage=_flag(env, "INPUT_STRICT_COVERAGE", False),
+    )
+
+
+def session_files(names: Sequence[str]) -> list[str]:
+    """Keep changed files that ``agent-soc scan`` can read as sessions."""
+    return [name for name in names if name.lower().endswith(SESSION_SUFFIXES)]
+
+
+def event_base(env: Mapping[str, str]) -> str:
+    """Base revision from the GitHub event payload, or an empty string."""
+    event_path = env.get("GITHUB_EVENT_PATH") or ""
+    if not event_path:
+        return ""
+    try:
+        event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(event, dict):
+        return ""
+    pull_request = event.get("pull_request")
+    if isinstance(pull_request, dict):
+        base = pull_request.get("base")
+        if isinstance(base, dict):
+            sha = str(base.get("sha") or "").strip()
+            if sha:
+                return sha
+    before = str(event.get("before") or "").strip()
+    if before and set(before) != {"0"}:
+        return before
+    return ""
+
+
+def head_revision(env: Mapping[str, str]) -> str:
+    return (env.get("GITHUB_SHA") or "").strip() or "HEAD"
+
+
+def changed_files(
+    base: str, head: str, *, cwd: str | None = None, run: Run = subprocess.run
+) -> list[str]:
+    """Names of files added or changed between two Git revisions."""
+    result = run(
+        ["git", "diff", "--name-only", "--diff-filter=ACMR", base, head, "--"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise InputError(
+            "could not compare the base and head revisions. Fetch enough history "
+            "(actions/checkout with fetch-depth: 0) or pass path instead."
+        )
+    return [line for line in (result.stdout or "").splitlines() if line.strip()]
+
+
+def resolve_base(
+    inputs: Inputs,
+    env: Mapping[str, str],
+    *,
+    cwd: str | None = None,
+    run: Run = subprocess.run,
+) -> str:
+    """Pick the revision to diff against for changed-session discovery."""
+    if inputs.base:
+        return inputs.base
+    base = event_base(env)
+    if base:
+        return base
+    probe = run(
+        ["git", "rev-parse", "--verify", "--quiet", "HEAD^"],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode == 0:
+        return "HEAD^"
+    raise InputError(
+        "no base revision for changed sessions. Pass base, or set changed to "
+        "false and pass path."
+    )
+
+
+def scan_command(targets: Sequence[str], inputs: Inputs) -> list[str]:
+    command = ["agent-soc", "scan", *targets, "--summary", "--fail-on", inputs.fail_on]
+    if inputs.workspace:
+        command += ["--workspace", inputs.workspace]
+    if inputs.config:
+        command += ["--config", inputs.config]
+    else:
+        # Ignore an ambient .agent-soc.toml so a changed policy file cannot
+        # silently weaken the gate. Pass config to apply a reviewed policy.
+        command.append("--no-config")
+    if inputs.min_severity:
+        command += ["--min-severity", inputs.min_severity]
+    if inputs.strict_coverage:
+        command.append("--strict-coverage")
+    return command
+
+
+def empty_counts() -> dict:
+    return {
+        "sessions": 0,
+        "sessions_without_tool_calls": 0,
+        "tool_calls": 0,
+        "skipped_files": 0,
+        "partial_records": False,
+        "incomplete": True,
+        "findings": 0,
+        "by_severity": {level: 0 for level in SEVERITIES},
+    }
+
+
+def _count(value: object) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int) and value >= 0:
+        return value
+    return 0
+
+
+def parse_counts(stdout: str) -> dict:
+    """Keep only the known aggregate keys from ``scan --summary`` output."""
+    try:
+        data = json.loads(stdout or "")
+    except ValueError:
+        return empty_counts()
+    if not isinstance(data, dict):
+        return empty_counts()
+    raw_severity = data.get("by_severity")
+    by_severity = raw_severity if isinstance(raw_severity, dict) else {}
+    counts = empty_counts()
+    counts.update(
+        sessions=_count(data.get("sessions")),
+        sessions_without_tool_calls=_count(data.get("sessions_without_tool_calls")),
+        tool_calls=_count(data.get("tool_calls")),
+        skipped_files=_count(data.get("skipped_files")),
+        partial_records=data.get("partial_records") is True,
+        incomplete=data.get("incomplete") is not False,
+        findings=_count(data.get("findings")),
+        by_severity={level: _count(by_severity.get(level)) for level in SEVERITIES},
+    )
+    return counts
+
+
+def coverage_label(counts: Mapping[str, object]) -> str:
+    return "incomplete" if counts.get("incomplete") else "complete"
+
+
+def _coverage_details(counts: Mapping[str, object]) -> str:
+    details: list[str] = []
+    if counts.get("skipped_files"):
+        details.append(f"{counts['skipped_files']} skipped file(s)")
+    if counts.get("partial_records"):
+        details.append("partial records")
+    if counts.get("sessions_without_tool_calls"):
+        details.append(f"{counts['sessions_without_tool_calls']} session(s) without tool calls")
+    label = coverage_label(counts)
+    return f"{label} ({', '.join(details)})" if details else label
+
+
+def render_summary(
+    counts: Mapping[str, object], fail_on: str, exit_code: int
+) -> str:
+    """Markdown job summary built from aggregate counts only."""
+    if exit_code == EXIT_OK:
+        result = "Passed"
+    elif exit_code == EXIT_FINDINGS:
+        result = f"Failed: a finding reached `{fail_on}`"
+    else:
+        result = "Failed: audit error (see the job log)"
+    by_severity = counts.get("by_severity") or {}
+    rows = [
+        ("Sessions", counts.get("sessions", 0)),
+        ("Tool calls", counts.get("tool_calls", 0)),
+        ("Findings", counts.get("findings", 0)),
+        ("Critical", by_severity.get("critical", 0)),
+        ("High", by_severity.get("high", 0)),
+        ("Medium", by_severity.get("medium", 0)),
+        ("Low", by_severity.get("low", 0)),
+        ("Info", by_severity.get("info", 0)),
+        ("Fail on", f"`{fail_on}`"),
+        ("Coverage", _coverage_details(counts)),
+    ]
+    lines = [
+        "### agent-soc session audit",
+        "",
+        "| Metric | Value |",
+        "| --- | --- |",
+        *(f"| {name} | {value} |" for name, value in rows),
+        "",
+        f"**{result}** (exit {exit_code}).",
+        "",
+        "Aggregate counts only. This action does not publish transcript "
+        "content, evidence excerpts or audited file paths.",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def output_values(counts: Mapping[str, object], exit_code: int) -> dict[str, str]:
+    by_severity = counts.get("by_severity") or {}
+    return {
+        "findings": str(counts.get("findings", 0)),
+        "by-severity": json.dumps(by_severity, sort_keys=True, separators=(",", ":")),
+        "sessions": str(counts.get("sessions", 0)),
+        "tool-calls": str(counts.get("tool_calls", 0)),
+        "coverage": coverage_label(counts),
+        "exit-code": str(exit_code),
+    }
+
+
+def write_outputs(stream: TextIO, counts: Mapping[str, object], exit_code: int) -> None:
+    for key, value in output_values(counts, exit_code).items():
+        stream.write(f"{key}={value}\n")
+
+
+def publish(
+    env: Mapping[str, str], counts: Mapping[str, object], fail_on: str, exit_code: int
+) -> None:
+    output_path = env.get("GITHUB_OUTPUT")
+    if output_path:
+        with open(output_path, "a", encoding="utf-8") as stream:
+            write_outputs(stream, counts, exit_code)
+    summary_path = env.get("GITHUB_STEP_SUMMARY")
+    if summary_path:
+        with open(summary_path, "a", encoding="utf-8") as stream:
+            stream.write(render_summary(counts, fail_on, exit_code))
+
+
+def main(
+    env: Mapping[str, str] | None = None,
+    run: Run = subprocess.run,
+    out: TextIO = sys.stdout,
+    err: TextIO = sys.stderr,
+) -> int:
+    env = dict(os.environ if env is None else env)
+    try:
+        inputs = parse_inputs(env)
+    except InputError as exc:
+        print(f"agent-soc action: {exc}", file=err)
+        return EXIT_ERROR
+
+    cwd = env.get("GITHUB_WORKSPACE") or None
+    targets = list(inputs.paths)
+    if not targets:
+        if not inputs.changed:
+            print("agent-soc action: path is empty and changed is false", file=err)
+            return EXIT_ERROR
+        try:
+            base = resolve_base(inputs, env, cwd=cwd, run=run)
+            names = changed_files(base, head_revision(env), cwd=cwd, run=run)
+        except InputError as exc:
+            print(f"agent-soc action: {exc}", file=err)
+            return EXIT_ERROR
+        targets = session_files(names)
+        if not targets:
+            counts = empty_counts()
+            publish(env, counts, inputs.fail_on, EXIT_OK)
+            print("agent-soc action: no changed session files; nothing to audit", file=out)
+            return EXIT_OK
+
+    result = run(
+        scan_command(targets, inputs),
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    exit_code = (
+        result.returncode
+        if result.returncode in (EXIT_OK, EXIT_ERROR, EXIT_FINDINGS)
+        else EXIT_ERROR
+    )
+    counts = parse_counts(result.stdout)
+    publish(env, counts, inputs.fail_on, exit_code)
+    # The scan's stderr is intentionally not echoed: parser diagnostics can
+    # contain private paths and database error text.
+    print(
+        f"agent-soc action: sessions={counts['sessions']} "
+        f"findings={counts['findings']} coverage={coverage_label(counts)} "
+        f"exit={exit_code}",
+        file=out,
+    )
+    return exit_code
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

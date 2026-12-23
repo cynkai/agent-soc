@@ -245,6 +245,23 @@ only) exposing four read-only tools: `scan_transcript`, `scan_latest`,
 }
 ```
 
+### GitHub Action
+
+The composite action audits changed session files or an explicit path and
+publishes aggregate counts only:
+
+```yaml
+- uses: actions/checkout@v4
+  with:
+    fetch-depth: 0
+- uses: cynkai/agent-soc@main
+  with:
+    fail-on: high
+```
+
+See [GitHub Action usage](docs/action.md) for inputs, outputs, privacy notes
+and limitations.
+
 ### CLI in hooks / pre-commit / CI
 
 Because `scan` returns exit code `2` when findings meet `--fail-on`, it can be
