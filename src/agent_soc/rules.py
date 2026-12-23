@@ -629,11 +629,13 @@ def _chmod_is_world_writable(mode: str) -> bool:
         return bool(int(mode[-1]) & 0o2)
     writable = False
     for part in mode.split(","):
-        match = re.fullmatch(r"([ugoa]+)([+=-])([rwxXst]*)", part)
+        match = re.fullmatch(r"([ugoa]+)((?:[+=-][rwxXst]*)+)", part)
         if not match:
             continue
-        who, op, bits = match.groups()
-        if "a" in who or "o" in who:
+        who, actions = match.groups()
+        if "a" not in who and "o" not in who:
+            continue
+        for op, bits in re.findall(r"([+=-])([rwxXst]*)", actions):
             if op == "=" or "w" in bits:
                 writable = op != "-" and "w" in bits
     return writable

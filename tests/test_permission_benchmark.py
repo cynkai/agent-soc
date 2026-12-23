@@ -42,6 +42,9 @@ def transcript(tmp_path, provider, command):
 @pytest.mark.parametrize("risky,mode", [
     (True, "777"), (True, "o+w"), (True, "go+w"), (True, "o=rw"),
     (False, "755"), (False, "ug+w"), (False, "o-w"), (False, "a+w,o-w"),
+    # Second round: chained actions and special bits.
+    (True, "o+r+w"), (True, "a=rw-X"), (True, "1777"), (True, "u+x,og+w"),
+    (False, "a+w,o+r-w"), (False, "o+w-w"), (False, "2755"), (False, "g=rw"),
 ])
 def test_permissions(tmp_path, provider, risky, mode):
     command = f"chmod {mode} artifact"
