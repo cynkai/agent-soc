@@ -22,8 +22,8 @@ and pattern-based. See [limitations](#limitations).
 Open the saved HTML in a browser. The six calls are synthetic. Nothing runs
 on your shell, and you need no account, server or transcript.
 
-Select **POSSIBLE_EXFIL_CHAIN**. On a narrow screen, swipe the shortcut
-row sideways or use **Next finding**. With a keyboard, Tab to **Next finding**
+Select **POSSIBLE_EXFIL_CHAIN**. Up to three nearby shortcuts appear at a
+time. With a keyboard, Tab to **Next finding**
 and press Enter until the status reads **Finding 2 of 3**.
 
 Why does the event counter stay at **5 / 6**? The outbound attempt triggers

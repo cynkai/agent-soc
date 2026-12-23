@@ -100,19 +100,24 @@ def replay(args):
 
 
 HEAD = """<!doctype html>
+<html lang="en">
 <meta charset=utf-8>
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>agent-soc | Replay</title>
 <style>
 body{background:#09141e;color:#daeaf7;max-width:52rem;margin:auto;padding:1rem;font:16px system-ui}
-aside{display:flex;gap:.4rem;overflow:auto;margin-top:1rem}
-aside button{background:#392c28;color:#ffbf97;white-space:nowrap;font:13px monospace;padding:.7rem}
+aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.4rem;margin-top:.5rem}
+aside button{background:#392c28;color:#ffbf97;font:13px monospace;padding:.7rem}
+body,button{overflow-wrap:anywhere}
+:focus-visible{outline:3px solid #ffe373;outline-offset:-3px}
+section :focus-visible{outline-color:#164b84}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 section{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:1rem;align-items:center}
 section button,select{font:inherit;padding:.5rem;border-radius:6px}
 button:disabled{cursor:default;opacity:.6}
 aside [aria-current=true]{color:white}
-main{overflow-anchor:none}
+main{overflow-anchor:none;position:relative}
 span{display:none;margin-top:.4rem;line-height:1.45}
 [aria-current] span{display:block}
 h1,nav{margin:.6rem 0}
@@ -137,7 +142,7 @@ CONTROLS = """
 <button id="prev">Previous finding</button><button id="next">Next finding</button>
 <button id="reset">Reset filter</button>
 </section>
-<div role="status"></div><aside aria-label="Nearby findings"></aside>
+<div role="status" aria-atomic="true"></div><aside aria-label="Nearby findings"></aside>
 <nav><button>Play</button><input type=range min=0 value=0 aria-label="Event"><output></output></nav>
 <main></main><template>
 """
@@ -169,10 +174,10 @@ function position(i) {
 function update(i, target) {
   const p = position(i);
   const current = target ?? (+visible[p]?.dataset.event === i ? p : -1);
-  const offset = Math.max(0, (current < 0 ? p : current) - 5);
+  const offset = Math.max(0, Math.min(visible.length-3, (current < 0 ? p : current)-1));
   if (strip !== offset) {
     strip = offset;
-    aside.replaceChildren(...visible.slice(strip, strip+11));
+    aside.replaceChildren(...visible.slice(strip, strip+3));
   }
   visible[selected]?.removeAttribute('aria-current');
   selected = current;
@@ -181,13 +186,15 @@ function update(i, target) {
     active.setAttribute('aria-current','true');
     rows[i].querySelectorAll('strong')[+active.dataset.badge].style.color = '#75e6ce';
   }
-  const anchor = active || visible[p];
-  if (anchor) aside.scrollLeft = anchor.offsetLeft - aside.offsetLeft;
+  const focus = document.activeElement;
   prev.disabled = (active ? current : p) === 0;
   next.disabled = (active ? current+1 : p) >= visible.length;
   summary.textContent = !findings.length ? 'No findings. All events remain available.'
     : !visible.length ? 'No matching findings. Reset filter to see all.'
-    : active ? `Finding ${current+1} of ${visible.length}` : `${visible.length} findings`;
+    : active ? `Finding ${current+1} of ${visible.length}: ${active.textContent}`
+    : `Nearby findings ${strip+1}–${Math.min(strip+3,visible.length)} of ${visible.length}`;
+  if (focus === next && next.disabled && !prev.disabled) prev.focus();
+  if (focus === prev && prev.disabled && !next.disabled) next.focus();
 }
 let badge = 0;
 findings.forEach((b,j) => {
@@ -210,7 +217,7 @@ filter.onchange = () => {
   show(index);
 };
 reset.disabled = true;
-reset.onclick = () => { filter.value = ''; filter.onchange(); };
+reset.onclick = () => { filter.value = ''; filter.onchange(); filter.focus(); };
 const play = document.querySelector('nav button');
 const seek = document.querySelector('input');
 const count = document.querySelector('output');
@@ -231,10 +238,11 @@ function show(i, target) {
   }
   index = i;
   seek.value = i;
+  seek.setAttribute('aria-valuetext', `Event ${i+1} of ${rows.length}`);
   count.textContent = `${i+1} / ${rows.length}`;
   rows[i].setAttribute('aria-current', 'true');
   update(i, target);
-  list.scrollTop += rows[i].getBoundingClientRect().top - list.getBoundingClientRect().top;
+  list.scrollTop = rows[i].offsetTop;
   if (i === last) pause();
 }
 function advance() {
@@ -252,9 +260,9 @@ play.onclick = () => {
 seek.oninput = () => { pause(); show(Number(seek.value)); };
 findings.forEach(button => button.onclick = () => {
   jump(visible.indexOf(button));
-  rows[index].focus({preventScroll:true});
+  rows[index].focus();
 });
-rows.forEach((row,i) => row.onclick = () => { pause(); show(i); });
+rows.forEach((row,i) => row.onclick = () => { pause(); show(i); row.focus(); });
 play.disabled = !last;
 show(0);
 </script>

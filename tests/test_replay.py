@@ -56,13 +56,14 @@ const setTimeout = (fn,ms) => { delay=ms; return tick=fn; };
 const clearTimeout = () => tick = null;
 const events = Array.from({length:6}, (_,i) => ({
     querySelectorAll(){return [{style:{}},{style:{}}]},
-    removeAttribute(){}, setAttribute(){}, querySelector(){return i===4},
+    focus(){}, removeAttribute(){}, setAttribute(){}, querySelector(){return i===4},
     getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
   }));
 const buttons = [4,4,5].map(event => ({dataset:{event,level:event===4?'critical':'medium'},
   setAttribute(){},removeAttribute(){}}));
 const document = {
-  querySelector: () => ({options:[],replaceChildren(){},getBoundingClientRect(){return {top:0}}}),
+  querySelector: () => ({options:[],focus(){document.activeElement=this},
+    setAttribute(k,v){this[k]=v},replaceChildren(...nodes){this.nodes=nodes},getBoundingClientRect(){return {top:0}}}),
   querySelectorAll: () => [buttons,events].map(children=>({content:{children}}))
 };
 """ + script + """
@@ -74,8 +75,14 @@ play.onclick(); assert.equal(index,0);
 rows[2].onclick(); assert.equal(index,2); assert.equal(tick,null);
 next.onclick(); assert.equal(index,4); assert.equal(selected,0);
 next.onclick(); assert.equal(index,4); assert.equal(selected,1);
-next.onclick(); assert.equal(index,5); assert(next.disabled);
+next.focus(); next.onclick(); assert.equal(index,5); assert(next.disabled);
+assert.equal(document.activeElement,prev);
+assert.equal(seek['aria-valuetext'],'Event 6 of 6');
+assert(summary.textContent.includes('Finding 3 of 3'));
 filter.value='critical'; filter.onchange(); prev.onclick(); assert.equal(selected,1);
 filter.value='low'; filter.onchange(); assert(prev.disabled && next.disabled);
 reset.onclick(); assert.equal(index,4); assert.equal(visible.length,3);
+assert.equal(document.activeElement,filter);
+visible = Array(10).fill(buttons[0]);
+update(4,9); assert.equal(strip,7); assert.equal(aside.nodes.length,3);
 """], check=True)
