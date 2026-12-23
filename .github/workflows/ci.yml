@@ -6,6 +6,31 @@ on:
   pull_request:
 
 jobs:
+  verify-snapshot:
+    permissions: {}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --no-cache-dir uv==0.11.12
+      - shell: python
+        run: |
+          import os, subprocess, tempfile, sys
+          with tempfile.TemporaryDirectory(prefix="demo café ") as work:
+              os.chdir(work)
+              url = "https://github.com/cynkai/agent-soc/archive/d9f5dd9f0cf67322fd9053d87cc16bf803595459.zip"
+              def check(cmd):
+                  data = subprocess.check_output(cmd)
+                  assert b"**6**" in data and b"Findings: **3**" in data
+                  print(cmd[0], "six calls, three findings")
+              check(["uvx", "--isolated", "--no-cache", "--from", url, "agent-soc", "demo"])
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "--no-cache-dir", url])
+              check(["agent-soc", "demo"])
+
   wheel:
     permissions:
       contents: read
