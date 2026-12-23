@@ -624,21 +624,19 @@ def _rm_severity(targets: list[str], workspace: str | None) -> tuple[Severity, s
     return Severity.MEDIUM, "unknown"
 
 
-_WORLD_WRITABLE_RE = re.compile(r"^(?:0?[0-7]{2}[2367]|a\+rwx|a\+w|o\+w)$")
-
-
 def _chmod_is_world_writable(mode: str) -> bool:
-    if _WORLD_WRITABLE_RE.match(mode):
-        return True
-    if re.match(r"^[0-7]{3,4}$", mode):
-        try:
-            return bool(int(mode[-1]) & 0o2)
-        except ValueError:
-            return False
-    parts = mode.split(",")
-    return any(
-        re.match(r"^(?:a|o|ugo)\+[rwxXst]*w[rwxXst]*$", part) for part in parts
-    )
+    if re.fullmatch(r"[0-7]{3,4}", mode):
+        return bool(int(mode[-1]) & 0o2)
+    writable = False
+    for part in mode.split(","):
+        match = re.fullmatch(r"([ugoa]+)([+=-])([rwxXst]*)", part)
+        if not match:
+            continue
+        who, op, bits = match.groups()
+        if "a" in who or "o" in who:
+            if op == "=" or "w" in bits:
+                writable = op != "-" and "w" in bits
+    return writable
 
 
 _REMOTE_EXEC_PATTERNS = (
