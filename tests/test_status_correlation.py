@@ -1,12 +1,14 @@
 """Inert provider records; no commands are executed."""
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 
 import pytest
 
 from agent_soc.engine import analyze
+from agent_soc.cli import main
 
 
 def records(provider, events):
@@ -62,6 +64,11 @@ def test_jsonl_join(tmp_path, provider, events, expected):
     _, findings, warnings = analyze([path])
     assert not warnings
     assert [f.to_dict()["evidence"]["tool_status"] for f in findings] == expected
+    output = tmp_path / "replay.html"
+    assert main(["replay", str(path), "-o", str(output)]) == 0
+    page = output.read_text()
+    assert re.findall('data-status="(\\w+)"', page) == expected
+    assert "777 artifact" not in page
 
 
 @pytest.mark.parametrize("order", [("completed", "exit"), ("exit", "completed")])
