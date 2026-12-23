@@ -88,6 +88,9 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     report = build_report(sessions, run_rules(sessions, Policy()), warnings=[])
     print("Synthetic demo: no local sessions read or sample commands executed.")
     print(report_to_markdown(report))
+    print("Ready for a local audit? List file metadata only: agent-soc sessions --source all")
+    print('Choose a trusted file: agent-soc scan "PATH" (replace PATH with its full path).')
+    print("An OpenCode database can include multiple sessions. Keep paths and reports private.")
     if args.output is not None:
         return replay(args)
     print("Save an offline replay with: agent-soc demo -o replay.html")
@@ -134,7 +137,8 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     print(f"{_SOURCE_LABEL[args.source]} transcripts (metadata only):")
     for rec in records:
         print(f"{rec['modified_at']}  {rec['bytes']:>9} B  {rec['source']}  {rec['transcript']}")
-    print("\nScan one with: agent-soc scan <transcript>")
+    print('\nScan a trusted file: agent-soc scan "PATH" (replace PATH with its full path).')
+    print("Scanning a database includes all its sessions. Keep reports private.")
     return EXIT_OK
 
 
@@ -187,6 +191,20 @@ def _cmd_scan(args: argparse.Namespace) -> int:
               "with session and part tables.", file=sys.stderr)
         return EXIT_ERROR
 
+    # Parser diagnostics can contain private paths and database error text.
+    skipped = sum(w.startswith("skipped ") for w in warnings)
+    partial = len(warnings) > skipped
+    warnings = []
+    if skipped:
+        warnings.append(f"Incomplete audit: {skipped} input file(s) skipped. "
+                        "Check format and permissions, then retry individually.")
+    if partial:
+        warnings.append("Incomplete audit: some records could not be parsed. "
+                        "Check for truncated or malformed data.")
+    empty = sum(not session.tool_calls for session in sessions)
+    if empty:
+        warnings.append(f"{empty} session(s) had no recognized tool calls. "
+                        "Check the selected files and recording format before relying on results.")
     report = build_report(sessions, findings, warnings=warnings)
     md = report_to_markdown(report)
     js = report_to_json(report)
@@ -205,6 +223,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         threshold = Severity.parse(args.fail_on)
         if any(f.severity.rank >= threshold.rank for f in findings):
             return EXIT_FINDINGS
+    if skipped:
+        return EXIT_ERROR
     return EXIT_OK
 
 
@@ -282,7 +302,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="scan transcript(s) and print a Markdown or JSON audit report",
         description=(
             "Scan one or more agent transcript files/directories. "
-            "Exits 0 normally, 1 on errors, and 2 when --fail-on is triggered."
+            "Exits 0 normally, 1 on errors including skipped files, and 2 when --fail-on is triggered."
         ),
     )
     scan.add_argument("paths", nargs="*", help="JSONL, .jsonl.zst, SQLite files or directories")
@@ -294,7 +314,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         metavar="N",
         help=(
-            "also scan the N most recent transcripts for --source "
+            "also scan the N newest files by modification time across the selected sources "
+            "(each database may include many sessions; older files are not substituted) "
             "(default source: claude-code; default N: 1)"
         ),
     )

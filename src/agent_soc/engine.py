@@ -79,6 +79,8 @@ def load_sessions(paths: list[str | Path]) -> tuple[list[Session], list[str]]:
         try:
             if p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
                 parsed = opencode(p)
+                if not parsed:
+                    raise ParseError("no sessions in database")
             elif detect_claude_code(p):
                 parsed = [parser.parse(p)]
             elif p.name.endswith((".jsonl", ".jsonl.zst")):
