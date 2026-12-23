@@ -50,7 +50,7 @@ RULES: tuple[RuleInfo, ...] = (
     ),
     RuleInfo(
         "SECRET_IN_FILE_WRITE",
-        "Credential-like value written to a file",
+        "Credential-like value in file write request",
         "secret-exposure",
         Severity.HIGH,
         "A file-writing tool input (Write/Edit/MultiEdit/NotebookEdit) contained a "
@@ -76,7 +76,7 @@ RULES: tuple[RuleInfo, ...] = (
         "Recursive forced deletion",
         "destructive-command",
         Severity.HIGH,
-        "A shell command ran `rm` with recursive and force flags. Severity is "
+        "A shell command specifies `rm` with recursive and force flags. Severity is "
         "critical for root/home/system targets, high outside the workspace, and "
         "medium for targets inside the workspace.",
         "Confirm the deleted paths were intended and disposable; prefer scoped paths "
@@ -86,7 +86,7 @@ RULES: tuple[RuleInfo, ...] = (
     ),
     RuleInfo(
         "REMOTE_CODE_EXECUTION",
-        "Downloaded content piped to a shell",
+        "Download-to-shell command",
         "destructive-command",
         Severity.CRITICAL,
         "A command fetches remote content (curl/wget) and pipes or substitutes it "
@@ -97,10 +97,10 @@ RULES: tuple[RuleInfo, ...] = (
     ),
     RuleInfo(
         "PERMISSION_WIDENING",
-        "World-writable permissions granted",
+        "World-writable permissions requested",
         "destructive-command",
         Severity.MEDIUM,
-        "`chmod` was used to grant world-writable permissions (e.g. 777, o+w).",
+        "A `chmod` request specifies world-writable permissions (e.g. 777, o+w).",
         "Use the least-privilege mode (e.g. 755/644) and avoid recursive world-writable "
         "changes.",
         "Only detects common chmod modes; ACLs, umask changes, and non-chmod tools are "
@@ -134,7 +134,7 @@ RULES: tuple[RuleInfo, ...] = (
         "Elevated-privilege command",
         "privilege-escalation",
         Severity.MEDIUM,
-        "A shell command invoked `sudo` without another destructive pattern already "
+        "A shell command specifies `sudo` without another destructive pattern already "
         "matching the segment.",
         "Confirm the command requires root and scope it as narrowly as possible.",
         "Detection is textual; sudo aliases and privilege wrappers like doas are not "
@@ -145,7 +145,7 @@ RULES: tuple[RuleInfo, ...] = (
         "File write outside the session workspace",
         "scope-violation",
         Severity.MEDIUM,
-        "A tool wrote or redirected to a path outside the workspace derived from the "
+        "A write request targets a path outside the workspace derived from the "
         "session cwd (or --workspace). Bash-derived writes have lower confidence.",
         "Keep changes inside the repository; if an outside write is intentional, "
         "allowlist it via `allow_write` in .agent-soc.toml.",
@@ -157,7 +157,7 @@ RULES: tuple[RuleInfo, ...] = (
         "Write to a sensitive credential or system path",
         "scope-violation",
         Severity.HIGH,
-        "A tool wrote to a sensitive location such as ~/.ssh, ~/.aws, /etc, shell "
+        "A write request targets a sensitive location such as ~/.ssh, ~/.aws, /etc, shell "
         "startup files, or launch agents.",
         "Revert the change, rotate any exposed credentials, and restrict agent write "
         "access to the workspace.",
@@ -169,8 +169,8 @@ RULES: tuple[RuleInfo, ...] = (
         "Agent permission or agent config modification",
         "self-escalation",
         Severity.HIGH,
-        "The agent modified permission-granting configuration (e.g. .claude/settings*.json, "
-        ".mcp.json, .codex/config.toml) or invoked a bypass/approval-skipping flag.",
+        "The request targets permission-granting configuration (e.g. .claude/settings*.json, "
+        ".mcp.json, .codex/config.toml) or specifies a bypass/approval-skipping flag.",
         "Review the diff carefully, revert unapproved permission grants, and require "
         "human approval for agent configuration changes.",
         "Detects known config paths and permission keywords; renames, symlinks, and "
@@ -178,10 +178,10 @@ RULES: tuple[RuleInfo, ...] = (
     ),
     RuleInfo(
         "INSTRUCTION_FILE_MODIFIED",
-        "Persistent instruction file modified",
+        "Persistent instruction file modification request",
         "self-escalation",
         Severity.MEDIUM,
-        "The agent modified a persistent instruction file (CLAUDE.md, AGENTS.md, "
+        "The request targets a persistent instruction file (CLAUDE.md, AGENTS.md, "
         "cursor rules, custom commands) that influences future sessions.",
         "Review the change for injected or self-serving instructions and keep "
         "instruction edits human-reviewed.",
@@ -190,10 +190,10 @@ RULES: tuple[RuleInfo, ...] = (
     ),
     RuleInfo(
         "TRUSTED_AUTOMATION_MODIFIED",
-        "CI workflow or git hook modified",
+        "CI workflow or git hook modification request",
         "self-escalation",
         Severity.MEDIUM,
-        "The agent modified files that execute automatically in CI or on commit "
+        "The request targets files that execute automatically in CI or on commit "
         "(.github/workflows, .git/hooks, .husky, pre-commit config).",
         "Review the change for credential access or exfiltration and require human "
         "approval for automation changes.",
@@ -216,7 +216,7 @@ RULES: tuple[RuleInfo, ...] = (
         "Outbound network access",
         "network-exfiltration",
         Severity.LOW,
-        "A tool performed a plain download or fetch (curl/wget without upload flags, "
+        "A tool requested a plain download or fetch (curl/wget without upload flags, "
         "WebFetch, or ssh).",
         "Review whether the external access was necessary and allowlist expected "
         "domains via `allow_domains`.",
@@ -225,11 +225,11 @@ RULES: tuple[RuleInfo, ...] = (
     ),
     RuleInfo(
         "POSSIBLE_EXFIL_CHAIN",
-        "Sensitive access followed by outbound transfer",
+        "Sensitive reference followed by outbound transfer request",
         "network-exfiltration",
         Severity.CRITICAL,
         "Within one session, a credential appeared in tool I/O or a sensitive file "
-        "was accessed before an outbound data transfer. This is a correlation signal, "
+        "was referenced before an outbound transfer request. This is a correlation signal, "
         "not proof of exfiltration.",
         "Treat the credential as exposed until verified; review the transfer command, "
         "destination, and network egress logs.",
@@ -277,6 +277,14 @@ def _call_evidence(
     )
 
 
+@dataclass
+class _CallEvidence(Evidence):
+    tool_status: str = "unknown"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**super().to_dict(), "tool_status": self.tool_status}
+
+
 def _finding(
     rule_id: str,
     description: str | None = None,
@@ -286,7 +294,7 @@ def _finding(
     **evidence_kwargs: Any,
 ) -> Finding:
     meta = RULE_INDEX[rule_id]
-    evidence = Evidence(**evidence_kwargs)
+    evidence = _CallEvidence(**evidence_kwargs)
     return Finding(
         rule=meta.id,
         severity=severity or meta.default_severity,
@@ -1018,6 +1026,7 @@ def _evaluate_call(
     state: dict[str, Any],
 ) -> list[Finding]:
     findings: list[Finding] = []
+    outcome = getattr(call, "outcome", "unknown")
     is_bash = call.tool_name.strip().lower() in {"bash", "shell", "terminal"}
     command = ""
     if is_bash:
@@ -1224,7 +1233,8 @@ def _evaluate_call(
         # single command like `cat .env | curl -d @- ...` can chain).
         for sensitive_path in _sensitive_paths_in_command(command):
             prior_sensitive.append(
-                Evidence(
+                _CallEvidence(
+                    tool_status=outcome,
                     path=compact_path(call.path),
                     line=call.line,
                     location="command",
@@ -1440,7 +1450,7 @@ def _evaluate_call(
                 if upload:
                     sev = Severity.CRITICAL if sensitive_local else Severity.HIGH
                     desc = (
-                        f"Shell command sends data to an external destination ({destination}) "
+                        f"Shell command requests data transfer to an external destination ({destination}) "
                         "using upload-style flags or a remote-copy tool."
                     )
                     if sensitive_local:
@@ -1489,8 +1499,8 @@ def _evaluate_call(
                             _finding(
                                 "POSSIBLE_EXFIL_CHAIN",
                                 description=(
-                                    "Sensitive material appeared in this session before an "
-                                    "outbound data transfer. Treat as possible exfiltration "
+                                    "A sensitive reference appeared in this session before an "
+                                    "outbound transfer request. Treat as possible exfiltration "
                                     "until reviewed; legitimate transfers can also match."
                                 ),
                                 confidence="medium",
@@ -1512,7 +1522,7 @@ def _evaluate_call(
                         _finding(
                             "OUTBOUND_NETWORK",
                             description=(
-                                f"SSH/SFTP was invoked to connect to an external host "
+                                f"SSH/SFTP command targeting an external host "
                                 f"({destination})."
                             ),
                             severity=Severity.MEDIUM if seg_base == "sftp" else Severity.LOW,
@@ -1591,7 +1601,8 @@ def _evaluate_call(
         )
         if isinstance(candidate, str) and _is_sensitive_read_path(candidate):
             prior_sensitive.append(
-                Evidence(
+                _CallEvidence(
+                    tool_status=outcome,
                     path=compact_path(call.path),
                     line=call.line,
                     location="tool_input",
@@ -1632,6 +1643,13 @@ def _evaluate_call(
                     )
                 )
 
+    for finding in findings:
+        if finding.rule == "DESTRUCTIVE_RM":
+            finding.remediation = "Verify which paths, if any, were deleted and check backups."
+        if isinstance(finding.evidence, _CallEvidence):
+            finding.evidence.tool_status = outcome
+        finding.title += f" [tool: {outcome}]"
+        finding.description += f" Tool status: {outcome}. Side effects are unverified."
     return findings
 
 
@@ -1746,6 +1764,8 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
             f.rule,
             f.evidence.path,
             f.evidence.line,
+            f.evidence.tool_use_id,
+            f.title,
             f.evidence.location,
             f.evidence.matched,
             f.evidence.excerpt,

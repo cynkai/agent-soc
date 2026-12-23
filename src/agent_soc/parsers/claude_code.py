@@ -18,7 +18,8 @@ import os
 from pathlib import Path
 from typing import Any
 
-from ..models import Session, ToolCall
+from ..models import Session
+from .base import ParsedCall
 from .base import ParseError
 
 
@@ -111,7 +112,7 @@ class ClaudeCodeParser:
             )
 
         session = Session(source=self.source, path=str(p))
-        pending: dict[str, ToolCall] = {}
+        pending: dict[str, ParsedCall] = {}
         order = 0
         first_ts: str | None = None
         last_ts: str | None = None
@@ -168,7 +169,7 @@ class ClaudeCodeParser:
                         tool_input = block.get("input")
                         if not isinstance(tool_input, dict):
                             tool_input = {"_raw": tool_input}
-                        call = ToolCall(
+                        call = ParsedCall(
                             source=self.source,
                             path=str(p),
                             line=line_no,
@@ -211,7 +212,12 @@ class ClaudeCodeParser:
                         call.result_line = line_no
                         call.result_timestamp = ts
                         call.result_uuid = obj.get("uuid") if isinstance(obj.get("uuid"), str) else None
-                        call.result_is_error = bool(block.get("is_error"))
+                        status = block.get("status")
+                        if block.get("is_error") is True and status not in ("denied", "declined", "rejected"):
+                            status = "failed"
+                        elif status is None and block.get("is_error") is False:
+                            status = "completed"
+                        call.record_status(status)
 
         session.started_at = first_ts
         session.ended_at = last_ts
