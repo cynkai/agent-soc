@@ -1,34 +1,31 @@
 # agent-soc
 
-**A lightweight, local-first security audit for AI coding agent sessions.**
+**Replay what your coding agent did before a risky command.**
 
-`agent-soc` reads the transcript of an AI coding agent (Claude Code, Codex or OpenCode), reconstructs which tools were called, and reports evidence of risky
-behavior: exposed secrets, destructive shell commands, writes outside the
-workspace, external data-transfer attempts, and self-permission changes.
+A transcript shows a `curl` call. A repository diff shows what changed on disk.
+Neither view alone tells you which earlier read to investigate. `agent-soc`
+links a sensitive read to a later outbound attempt in the same session and
+points you back to both transcript lines. The link is a lead: it cannot prove
+that a command ran or that any bytes left the machine.
 
-It is an **audit tool, not a security guarantee**: it does not block or change
-agent behavior, makes no network calls, masks sensitive excerpts in its
-reports, and documents its detection limits below.
-
-> Status: **v0.1.0 experimental MVP.** Rules are pattern-based; see
-> [Limitations](#limitations). Only synthetic fixtures are used in tests.
-
----
+Audit **Claude Code, Codex or OpenCode** transcripts locally. The scanner
+masks sensitive excerpts and makes no network calls. It reviews recorded
+activity after the fact; it cannot block actions. Rules are experimental
+and pattern-based. See [limitations](#limitations).
 
 ## Replay an incident offline
 
 [**Download the interactive demo**](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo.html)
-and open the saved HTML in a browser. No install or transcript needed.
-Select **POSSIBLE_EXFIL_CHAIN** to see why a sensitive read at line 4
-changes how you should investigate the upload attempt at line 5.
-Choose a severity to narrow the finding shortcuts. Counts include separate
-findings on the same event. **Next finding** and **Previous finding** step
-through matches in event order; the selected rule turns teal. **Reset filter**
-keeps your event. Playback and the slider always cover the full session.
-For long sessions, scroll through nearby events (up to 51) or use the slider
-to move farther. Swipe the nearby findings strip on small screens.
+· [Mobile screenshot](docs/demo-mobile.png) · [Install](#install)
 
-![Synthetic replay showing the flagged curl event, related read and investigation steps](docs/demo.png)
+Open the saved HTML in a browser. The six calls are synthetic. Nothing runs
+on your shell, and you need no account, server or transcript.
+
+Select **POSSIBLE_EXFIL_CHAIN**. At line 5, the outbound attempt triggers
+two findings. The second points to the sensitive read at line 4. Check the
+payload, destination and network logs before drawing conclusions.
+
+![Event 5 of 6: the curl attempt triggers two critical findings, including a link to the read at line 4](docs/demo.png)
 
 To regenerate from a checkout:
 
