@@ -16,7 +16,9 @@ def _object(value):
     if isinstance(value, str):
         try:
             value = json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # Invalid JSON and pathologically nested JSON are both just
+            # unreadable records; neither may abort the scan.
             return {}
     return value if isinstance(value, dict) else {}
 
@@ -52,7 +54,7 @@ def codex(path: Path) -> Session:
     recognized = False
     with path.open("rb") as raw:
         stream = zstandard.ZstdDecompressor().stream_reader(raw) if path.suffix == ".zst" else raw
-        with io.TextIOWrapper(stream, encoding="utf-8") as lines:
+        with io.TextIOWrapper(stream, encoding="utf-8", errors="replace") as lines:
             for line, value in enumerate(lines, 1):
                 row = _object(value)
                 if not row:

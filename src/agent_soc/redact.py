@@ -6,6 +6,7 @@ local so that report excerpts never contain raw credential material.
 
 from __future__ import annotations
 
+import bisect
 import os
 import re
 from dataclasses import dataclass
@@ -75,10 +76,39 @@ _GENERIC_CREDENTIAL_RE = re.compile(
     r"auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*[\"']?([^\s\"';,]{8,})"
 )
 
-_PEM_BLOCK_RE = re.compile(
-    r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?"
-    r"(?:-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----|$)"
+_PEM_MARKER_RE = re.compile(
+    r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
+    r"|-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
 )
+_PEM_REDACTED = "[REDACTED:private_key_block]"
+
+
+def _mask_pem_blocks(text: str) -> str:
+    """Replace every private-key block (or unclosed BEGIN..end) with a marker."""
+    spans: list[tuple[int, int]] = []
+    start: int | None = None
+    for match in _PEM_MARKER_RE.finditer(text):
+        if match.group(0).startswith("-----BEGIN"):
+            if start is None:
+                start = match.start()
+        elif start is not None:
+            spans.append((start, match.end()))
+            start = None
+    if start is not None:
+        # Mirror the regex ``$``: it matches before a final newline, so an
+        # unclosed block keeps that newline.
+        end = len(text) - 1 if text.endswith("\n") else len(text)
+        spans.append((start, end))
+    if not spans:
+        return text
+    parts: list[str] = []
+    last = 0
+    for begin, end in spans:
+        parts.append(text[last:begin])
+        parts.append(_PEM_REDACTED)
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
 
 _PLACEHOLDER_HINTS = (
     "example",
@@ -127,12 +157,30 @@ def find_secrets(text: str) -> list[SecretMatch]:
     if not text:
         return []
     matches: list[SecretMatch] = []
+    # Kept spans stay sorted and disjoint, so an overlap check is two bisects.
+    # A list of raw spans with a linear scan per candidate is quadratic when a
+    # hostile transcript repeats thousands of token-shaped values.
     spans: list[tuple[int, int]] = []
+
+    def overlaps(start: int, end: int) -> bool:
+        index = bisect.bisect_left(spans, (start, end))
+        if index > 0 and spans[index - 1][1] > start:
+            return True
+        return index < len(spans) and spans[index][0] < end
+
+    def keep(start: int, end: int) -> None:
+        # Matches normally arrive in order, so appending stays O(1); out-of-order
+        # spans are rare and fall back to an insertion.
+        if spans and start < spans[-1][0]:
+            bisect.insort(spans, (start, end))
+        else:
+            spans.append((start, end))
+
     for pattern in SECRET_PATTERNS:
         for m in pattern.regex.finditer(text):
-            if any(m.start() < e and m.end() > s for s, e in spans):
+            if overlaps(m.start(), m.end()):
                 continue
-            spans.append((m.start(), m.end()))
+            keep(m.start(), m.end())
             value = m.group(0)
             matches.append(
                 SecretMatch(
@@ -148,9 +196,9 @@ def find_secrets(text: str) -> list[SecretMatch]:
         if _is_placeholder(value):
             continue
         vs, ve = m.start(1), m.end(1)
-        if any(vs < e and ve > s for s, e in spans):
+        if overlaps(vs, ve):
             continue
-        spans.append((vs, ve))
+        keep(vs, ve)
         matches.append(
             SecretMatch(
                 name=GENERIC_CREDENTIAL_NAME,
@@ -180,18 +228,21 @@ def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None
     """
     if not text:
         return ""
-    text = text.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    # Only a bounded window is ever visible, so never run the masking regexes
+    # over a whole multi-megabyte payload: that is linear per call but called
+    # once per match. Extra context lets patterns that span the cut still match.
     if around is None:
         start = 0
-        end = len(text)
+        end = min(len(text), max_len + 4096)
     else:
         start = max(0, around - max_len // 3)
         end = min(len(text), start + max_len)
         if end == len(text):
             start = max(0, end - max_len)
 
-    snippet = text[start:end]
-    snippet = _PEM_BLOCK_RE.sub("[REDACTED:private_key_block]", snippet)
+    # Replacing CR/LF/TAB is length-preserving, so slice first then normalize.
+    snippet = text[start:end].replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    snippet = _mask_pem_blocks(snippet)
     for pattern in SECRET_PATTERNS:
         snippet = pattern.regex.sub(
             lambda m, name=pattern.name: f"[REDACTED:{name}]", snippet
@@ -201,10 +252,11 @@ def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None
         snippet,
     )
     snippet = re.sub(r"\s+", " ", snippet).strip()
-    if len(snippet) > max_len:
+    truncated = len(snippet) > max_len
+    if truncated:
         snippet = snippet[: max_len - 1] + "…"
     prefix = "…" if start > 0 else ""
-    suffix = "…" if end < len(text) else ""
+    suffix = "…" if end < len(text) and not truncated else ""
     return f"{prefix}{snippet}{suffix}"
 
 

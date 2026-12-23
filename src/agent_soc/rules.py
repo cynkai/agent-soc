@@ -6,6 +6,7 @@ transcript file, line, and tool call, and excerpts are always redacted.
 
 from __future__ import annotations
 
+import bisect
 import fnmatch
 import os
 import re
@@ -343,19 +344,44 @@ def _workspace_for(session: Session, policy: Policy) -> str | None:
     raw = policy.workspace or session.cwd
     if not raw:
         return None
-    return os.path.realpath(os.path.expanduser(os.path.expandvars(raw)))
+    return _realpath(_expand_path(raw))
+
+
+def _expand_path(text: str) -> str:
+    """expandvars+expanduser that tolerates hostile text.
+
+    ~user expansion goes through pwd/os.fsencode, which raises on lone
+    surrogates or embedded NUL bytes; transcript paths are untrusted.
+    """
+    try:
+        return os.path.expanduser(os.path.expandvars(text))
+    except (OSError, ValueError):
+        return text
+
+
+def _realpath(path: str) -> str:
+    """realpath that never crashes on hostile transcript text.
+
+    A path containing an embedded NUL byte (or an unreadable component) makes
+    os.path.realpath raise ValueError/OSError. Transcript paths are untrusted,
+    so fall back to a purely lexical normalization instead.
+    """
+    try:
+        return os.path.realpath(path)
+    except (OSError, ValueError):
+        return os.path.normpath(path)
 
 
 def _lexical_path(raw: str, cwd: str | None) -> str:
-    p = os.path.expanduser(os.path.expandvars(raw.strip()))
+    p = _expand_path(raw.strip())
     if not os.path.isabs(p):
-        base = os.path.expanduser(cwd) if cwd else os.getcwd()
+        base = _expand_path(cwd) if cwd else os.getcwd()
         p = os.path.join(base, p)
     return os.path.normpath(p)
 
 
 def _resolve_path(raw: str, cwd: str | None) -> str:
-    return os.path.realpath(_lexical_path(raw, cwd))
+    return _realpath(_lexical_path(raw, cwd))
 
 
 def _is_within(path: str, root: str) -> bool:
@@ -554,6 +580,27 @@ def _split_shell(command: str) -> tuple[str, ...]:
 
 _SIMPLE_WORD = re.compile(r"[^ \t\r\n]+")
 
+# Python's shlex is quadratic in token length (it grows the token string one
+# character at a time), so a single multi-megabyte word can take minutes.
+# Hostile transcripts are untrusted: feed shlex at most this much text and
+# split the remainder with the cheap word regex instead.
+_SHLEX_TEXT_LIMIT = 4096
+
+
+def _shlex_words(text: str) -> list[str]:
+    """POSIX-ish word split with bounded work for oversized input."""
+    if len(text) <= _SHLEX_TEXT_LIMIT:
+        try:
+            return shlex.split(text, posix=True)
+        except ValueError:
+            return text.split()
+    head, tail = text[:_SHLEX_TEXT_LIMIT], text[_SHLEX_TEXT_LIMIT:]
+    try:
+        words = shlex.split(head, posix=True)
+    except ValueError:
+        words = head.split()
+    return words + _SIMPLE_WORD.findall(tail)
+
 
 @_bounded_cache(512)
 def _tokens(segment: str) -> tuple[str, ...]:
@@ -561,10 +608,7 @@ def _tokens(segment: str) -> tuple[str, ...]:
     # escapes has exactly the same split as POSIX shlex, so use the C regex.
     if '"' not in segment and "'" not in segment and "\\" not in segment:
         return tuple(_SIMPLE_WORD.findall(segment))
-    try:
-        return tuple(shlex.split(segment, posix=True))
-    except ValueError:
-        return tuple(segment.split())
+    return tuple(_shlex_words(segment))
 
 
 def _strip_prefix(segment: str) -> tuple[tuple[str, ...], bool]:
@@ -849,6 +893,9 @@ def _shell_tokenize(text: str) -> list[str]:
     prepared: list[str] = []
     quote: str | None = None
     i = 0
+    # Bound the character-at-a-time shlex work; the tail is split cheaply.
+    tail = text[_SHLEX_TEXT_LIMIT:]
+    text = text[:_SHLEX_TEXT_LIMIT]
     n = len(text)
     while i < n:
         ch = text[i]
@@ -894,9 +941,13 @@ def _shell_tokenize(text: str) -> list[str]:
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
-        return list(lexer)
+        tokens = list(lexer)
     except ValueError:
-        return []
+        # An unterminated quote at the cut: keep the head's words at least.
+        tokens = _SIMPLE_WORD.findall(text)
+    if tail:
+        tokens.extend(_SIMPLE_WORD.findall(tail))
+    return tokens
 
 
 def _shell_commands(tokens: list[str]) -> list[tuple[str | None, list[str]]]:
@@ -1001,21 +1052,38 @@ def _stage_reads_heredoc_to_shell(line: str, start: int, end: int) -> bool:
     return False
 
 
-def _heredoc_feeds_shell(line: str, offset: int) -> bool:
-    stages = _shell_line_stages(line)
-    owner = next(
-        (index for index, (start, end, _) in enumerate(stages) if start <= offset < end),
-        None,
-    )
-    if owner is None:
-        return False
-    for index in range(owner, len(stages)):
-        start, end, after = stages[index]
-        if _stage_reads_heredoc_to_shell(line, start, end):
-            return True
-        if after not in {"|", "|&"}:
-            break
-    return False
+class _LineStages:
+    """Per-line command stages with their pipe-chain stdin analysis.
+
+    Building this once per line keeps heredoc handling linear: recomputing the
+    stages (and tokenizing them) for every ``<<`` specifier is quadratic on a
+    hostile line that repeats many heredoc operators.
+    """
+
+    def __init__(self, line: str) -> None:
+        self.stages = _shell_line_stages(line)
+        self._starts = [start for start, _, _ in self.stages]
+        reads = [
+            _stage_reads_heredoc_to_shell(line, start, end)
+            for start, end, _ in self.stages
+        ]
+        self._chain = [False] * len(reads)
+        for index in range(len(reads) - 1, -1, -1):
+            after = self.stages[index][2]
+            self._chain[index] = reads[index] or (
+                after in {"|", "|&"}
+                and index + 1 < len(reads)
+                and self._chain[index + 1]
+            )
+
+    def feeds_shell(self, offset: int) -> bool:
+        owner = bisect.bisect_right(self._starts, offset) - 1
+        if owner < 0:
+            return False
+        start, end, _ = self.stages[owner]
+        if not (start <= offset < end):
+            return False
+        return self._chain[owner]
 
 
 def _strip_heredocs(command: str) -> tuple[str, list[str]]:
@@ -1030,8 +1098,9 @@ def _strip_heredocs(command: str) -> tuple[str, list[str]]:
         i += 1
         if not specs:
             continue
+        stages = _LineStages(line)
         for delimiter, strip_tabs, offset, quoted in specs:
-            executed = _heredoc_feeds_shell(line, offset)
+            executed = stages.feeds_shell(offset)
             body: list[str] = []
             while i < len(lines):
                 candidate = lines[i]
@@ -1282,25 +1351,13 @@ def _env_command_words(words: list[str]) -> list[str]:
         if token in {"-S", "--split-string"}:
             if i + 1 >= len(words):
                 return []
-            value = words[i + 1]
-            try:
-                split = shlex.split(value, posix=True)
-            except ValueError:
-                split = value.split()
+            split = _shlex_words(words[i + 1])
             return split + words[i + 2 :]
         if token.startswith("--split-string="):
-            value = token.split("=", 1)[1]
-            try:
-                split = shlex.split(value, posix=True)
-            except ValueError:
-                split = value.split()
+            split = _shlex_words(token.split("=", 1)[1])
             return split + words[i + 1 :]
         if token.startswith("-S") and len(token) > 2:
-            value = token[2:]
-            try:
-                split = shlex.split(value, posix=True)
-            except ValueError:
-                split = value.split()
+            split = _shlex_words(token[2:])
             return split + words[i + 1 :]
         if token in {"-i", "--ignore-environment", "-0", "--null", "-v", "--debug"}:
             i += 1
@@ -1791,7 +1848,7 @@ def _action_context(command: str) -> str:
         if not token.lastgroup and pos < len(command):
             continue
         clause = command[start:token.start() if token.lastgroup else pos]
-        words = shlex.split(clause)
+        words = _shlex_words(clause)
         if words and words[0] not in {"echo", "printf"} and not _simple_dd_read(words):
             retained.append(clause)
         start = pos
@@ -1845,21 +1902,38 @@ _BLOCK_DEVICE_RE = re.compile(r"/dev/(?:sd|nvme|disk|hd|mmcblk|rdisk|x?vd[a-z])[
 # ---------------------------------------------------------------------------
 
 
-def _redact_command_around(command: str, around: int, max_len: int = 180) -> str:
-    """Redact URLs + secrets and center the excerpt near `around` (raw offset)."""
-    urls = list(re.finditer(r"https?://[^\s'\"<>)\]]+", command))
-    pieces: list[str] = []
-    last = 0
-    adjusted = around
-    for m in urls:
-        pieces.append(command[last : m.start()])
-        replacement = redact_url(m.group(0))
-        if m.end() <= around:
-            adjusted += len(replacement) - (m.end() - m.start())
-        pieces.append(replacement)
-        last = m.end()
-    pieces.append(command[last:])
-    return redact_text("".join(pieces), max_len=max_len, around=max(0, adjusted))
+class _CommandRedactor:
+    """Precompute URL masking for one command so per-match excerpts stay linear.
+
+    Rescanning every URL for every secret match is quadratic on a hostile
+    command full of token-shaped values. Redacting the command once and mapping
+    raw offsets through the accumulated length delta keeps each excerpt cheap.
+    """
+
+    _URL_RE = re.compile(r"https?://[^\s'\"<>)\]]+")
+
+    def __init__(self, command: str, max_len: int = 180) -> None:
+        self._max_len = max_len
+        pieces: list[str] = []
+        self._deltas: list[tuple[int, int]] = []
+        last = 0
+        shift = 0
+        for m in self._URL_RE.finditer(command):
+            pieces.append(command[last : m.start()])
+            replacement = redact_url(m.group(0))
+            shift += len(replacement) - (m.end() - m.start())
+            pieces.append(replacement)
+            self._deltas.append((m.end(), shift))
+            last = m.end()
+        pieces.append(command[last:])
+        self._redacted = "".join(pieces)
+
+    def __call__(self, _text: str, around: int) -> str:
+        index = bisect.bisect_right(self._deltas, (around, float("inf")))
+        shift = self._deltas[index - 1][1] if index else 0
+        return redact_text(
+            self._redacted, max_len=self._max_len, around=max(0, around + shift)
+        )
 
 
 def _extract_hosts(text: str) -> list[str]:
@@ -2215,7 +2289,7 @@ def _evaluate_call(
             "command",
             "a shell command",
             use_result=False,
-            redact_fn=_redact_command_around,
+            redact_fn=_CommandRedactor(command),
         )
         findings.extend(cmd_findings)
         for f in cmd_findings:

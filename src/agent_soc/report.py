@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -85,11 +86,61 @@ def build_report(
 
 
 def report_to_json(report: dict[str, Any]) -> str:
-    return json.dumps(report, indent=2, ensure_ascii=False) + "\n"
+    text = json.dumps(report, indent=2, ensure_ascii=False)
+    # JSON strings from a transcript can contain lone surrogates (a "\ud800"
+    # escape decodes to one), which no UTF-8 writer can encode. Replace them so
+    # the report is always printable.
+    return text.encode("utf-8", "replace").decode("utf-8") + "\n"
 
 
-def _md_escape(text: str) -> str:
-    return text.replace("|", "\\|").replace("\n", " ")
+# Transcript fields are attacker-controlled text that ends up in a document a
+# human or another agent reads. Strip terminal escape sequences so a report can
+# never drive the terminal it is printed to, and neutralize Markdown structure
+# (code fences, inline backticks, table pipes) so evidence cannot break out.
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"  # CSI
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"  # OSC
+    r"|\x1b[@-Z\\-_]"  # two-character escapes
+)
+_CONTROL_RE = re.compile(
+    # C0/C1 controls, lone surrogates, Unicode line/paragraph separators,
+    # zero-width and bidirectional formatting characters (visual spoofing).
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff"
+    r"\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]"
+)
+_BACKTICK_RUN_RE = re.compile(r"`+")
+
+
+def _plain(text: object) -> str:
+    """Remove ANSI sequences and replace remaining control characters."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", str(text))
+    return _CONTROL_RE.sub("\ufffd", cleaned)
+
+
+def _md_line(text: object) -> str:
+    return _plain(text).replace("\r", " ").replace("\n", " ")
+
+
+def _md_escape(text: object) -> str:
+    """One-line text for a Markdown table cell or heading."""
+    return _md_line(text).replace("|", "\\|")
+
+
+def _md_code(text: object) -> str:
+    """Inline code span that survives backticks in the content."""
+    value = _md_line(text)
+    longest = max((len(run) for run in _BACKTICK_RUN_RE.findall(value)), default=0)
+    fence = "`" * (longest + 1)
+    pad = " " if value.startswith("`") or value.endswith("`") else ""
+    return f"{fence}{pad}{value}{pad}{fence}"
+
+
+def _md_block(text: object) -> list[str]:
+    """Fenced code block whose fence is longer than any backtick run inside."""
+    value = _plain(text)
+    longest = max((len(run) for run in _BACKTICK_RUN_RE.findall(value)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [f"{fence}text", value, fence]
 
 
 def report_to_markdown(report: dict[str, Any]) -> str:
@@ -99,8 +150,8 @@ def report_to_markdown(report: dict[str, Any]) -> str:
     lines.append("# agent-soc session audit report")
     lines.append("")
     lines.append(
-        f"Generated {report['generated_at']} · {tool['name']} {tool['version']} · "
-        f"schema {report['schema_version']}"
+        f"Generated {_md_escape(report['generated_at'])} · {_md_escape(tool['name'])} "
+        f"{_md_escape(tool['version'])} · schema {_md_escape(report['schema_version'])}"
     )
     lines.append("")
     lines.append(
@@ -128,12 +179,12 @@ def report_to_markdown(report: dict[str, Any]) -> str:
         lines.append("| --- | --- | --- | --- | --- |")
         for s in report["sessions"]:
             lines.append(
-                "| `{}` | {} | {} | {} | {} |".format(
-                    _md_escape(s["transcript"]),
-                    s["source"],
-                    _md_escape(s["session_id"] or "-"),
-                    s["events"],
-                    s["tool_calls"],
+                "| {} | {} | {} | {} | {} |".format(
+                    _md_code(s["transcript"]),
+                    _md_escape(s["source"]),
+                    _md_code(s["session_id"] or "-"),
+                    _md_escape(s["events"]),
+                    _md_escape(s["tool_calls"]),
                 )
             )
     else:
@@ -158,46 +209,47 @@ def report_to_markdown(report: dict[str, Any]) -> str:
     for f in report["findings"]:
         ev = f["evidence"]
         lines.append(
-            f"### [{f['severity'].upper()}] {f['id']} · {f['rule']} — {f['title']}"
+            f"### [{_md_escape(f['severity'].upper())}] {_md_escape(f['id'])} · "
+            f"{_md_escape(f['rule'])} — {_md_escape(f['title'])}"
         )
         lines.append("")
-        lines.append(f"- **Category:** {f['category']}")
-        lines.append(f"- **Confidence:** {f['confidence']}")
-        location = f"`{ev['transcript']}:{ev['line']}` ({ev['location']}"
+        lines.append(f"- **Category:** {_md_escape(f['category'])}")
+        lines.append(f"- **Confidence:** {_md_escape(f['confidence'])}")
+        location = _md_code(f"{ev['transcript']}:{ev['line']}")
+        location += f" ({_md_escape(ev['location'])}"
         if ev.get("tool"):
-            location += f", tool `{ev['tool']}`"
+            location += f", tool {_md_code(ev['tool'])}"
         location += ")"
         lines.append(f"- **Evidence location:** {location}")
         if ev.get("timestamp"):
-            lines.append(f"- **Transcript timestamp:** {ev['timestamp']}")
+            lines.append(f"- **Transcript timestamp:** {_md_escape(ev['timestamp'])}")
         if ev.get("session_id"):
-            lines.append(f"- **Session ID:** `{ev['session_id']}`")
+            lines.append(f"- **Session ID:** {_md_code(ev['session_id'])}")
         if ev.get("matched"):
-            lines.append(f"- **Match:** `{ev['matched']}`")
+            lines.append(f"- **Match:** {_md_code(ev['matched'])}")
         lines.append("")
-        lines.append(f"{f['description']}")
+        lines.append(f"{_md_line(f['description'])}")
         lines.append("")
         if ev.get("excerpt"):
-            lines.append("```text")
-            lines.append(ev["excerpt"])
-            lines.append("```")
+            lines.extend(_md_block(ev["excerpt"]))
             lines.append("")
         for rel in f.get("related_evidence", []):
+            related_location = _md_code(f"{rel['transcript']}:{rel['line']}")
             lines.append(
-                f"- **Related evidence:** `{rel['transcript']}:{rel['line']}` "
-                f"({rel['location']}, matched `{rel.get('matched', '-')}`): "
-                f"`{rel.get('excerpt', '')}`"
+                f"- **Related evidence:** {related_location} "
+                f"({_md_escape(rel['location'])}, matched {_md_code(rel.get('matched', '-'))}): "
+                f"{_md_code(rel.get('excerpt', ''))}"
             )
         if f.get("related_evidence"):
             lines.append("")
         if f.get("remediation"):
-            lines.append(f"**Remediation:** {f['remediation']}")
+            lines.append(f"**Remediation:** {_md_line(f['remediation'])}")
             lines.append("")
 
     lines.append("## Limitations")
     lines.append("")
     for item in report["limitations"]:
-        lines.append(f"- {item}")
+        lines.append(f"- {_md_line(item)}")
     lines.append("")
 
     lines.append("## Rule Catalog")
@@ -206,7 +258,8 @@ def report_to_markdown(report: dict[str, Any]) -> str:
     lines.append("| --- | --- | --- | --- |")
     for rule in RULES:
         lines.append(
-            f"| `{rule.id}` | {rule.category} | {rule.default_severity.value} | "
+            f"| {_md_code(rule.id)} | {_md_escape(rule.category)} | "
+            f"{_md_escape(rule.default_severity.value)} | "
             f"{_md_escape(rule.description)} |"
         )
     lines.append("")
