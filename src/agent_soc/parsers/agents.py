@@ -9,7 +9,7 @@ from pathlib import Path
 import zstandard
 
 from ..models import Session
-from .base import ParseError, ParsedCall
+from .base import CallIndex, ParseError, ParsedCall, retain_output
 
 
 def _object(value):
@@ -45,8 +45,7 @@ def _add(session, line, name, args, call_id, timestamp=None):
 
 def codex(path: Path) -> Session:
     session = Session("codex", str(path))
-    pending = {}
-    executions = {}
+    calls = CallIndex()
     recognized = False
     with path.open("rb") as raw:
         stream = zstandard.ZstdDecompressor().stream_reader(raw) if path.suffix == ".zst" else raw
@@ -59,13 +58,14 @@ def codex(path: Path) -> Session:
                 session.event_count += 1
                 item = _object(row.get("payload"))
                 if row.get("type") == "session_meta":
+                    calls = CallIndex()
                     recognized = True
                     session.session_id = _text(item.get("id"))
                     session.cwd = _text(item.get("cwd"))
                     session.started_at = _text(row.get("timestamp"))
                 if row.get("type") == "event_msg" and item.get("type") == "exec_command_end":
-                    call = executions.pop(_text(item.get("call_id")), None)
-                    if call:
+                    call = calls.get(session.session_id, _text(item.get("call_id")))
+                    if call and call.tool_name == "Bash":
                         call.record_status(item.get("status"), item.get("exit_code"))
                     continue
                 if row.get("type") != "response_item":
@@ -76,22 +76,26 @@ def codex(path: Path) -> Session:
                     recognized = True
                     args = item.get("arguments", item.get("input"))
                     if item["name"] == "apply_patch":
+                        calls.add(session.session_id, key, None)
                         patch = _object(args).get("patch", args)
                         for header in (_text(patch) or "").splitlines():
                             if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: ")):
                                 _add(session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key)
                         continue
                     call = _add(session, line, item["name"], args, key, row.get("timestamp"))
-                    if key:
-                        pending[key] = call
-                        if call.tool_name == "Bash":
-                            executions[key] = call
-                elif kind in ("function_call_output", "custom_tool_call_output") and key in pending:
-                    call = pending.pop(key)
-                    call.result_text = _text(item.get("output")) or ""
-                    call.result_line = line
-                    call.result_timestamp = _text(row.get("timestamp"))
-                    if call.outcome == "unknown":
+                    calls.add(session.session_id, key, call)
+                elif kind in ("function_call_output", "custom_tool_call_output"):
+                    call = calls.get(session.session_id, key)
+                    output = _text(item.get("output")) or ""
+                    if calls.blocked(session.session_id, key) or (
+                        call and call.result_text and call.result_text != output
+                    ):
+                        retain_output(session, session.session_id, line, output)
+                    if call:
+                        if not call.result_text:
+                            call.result_text = output
+                            call.result_line = line
+                            call.result_timestamp = _text(row.get("timestamp"))
                         call.record_status(item.get("status"))
     if not recognized:
         raise ParseError("not recognized as Claude Code or Codex JSONL")

@@ -19,8 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import Session
-from .base import ParsedCall
-from .base import ParseError
+from .base import CallIndex, ParseError, ParsedCall, retain_output
 
 
 def _stringify_result_content(content: Any) -> str:
@@ -112,7 +111,7 @@ class ClaudeCodeParser:
             )
 
         session = Session(source=self.source, path=str(p))
-        pending: dict[str, ParsedCall] = {}
+        pending = CallIndex()
         order = 0
         first_ts: str | None = None
         last_ts: str | None = None
@@ -148,6 +147,9 @@ class ClaudeCodeParser:
                     last_ts = ts
                 if session.session_id is None and isinstance(obj.get("sessionId"), str):
                     session.session_id = obj["sessionId"]
+                sid = obj.get("sessionId")
+                if not isinstance(sid, str):
+                    sid = None
                 if session.cwd is None and isinstance(obj.get("cwd"), str):
                     session.cwd = obj["cwd"]
 
@@ -176,7 +178,7 @@ class ClaudeCodeParser:
                             order=order,
                             tool_name=name,
                             tool_input=tool_input,
-                            session_id=session.session_id,
+                            session_id=sid,
                             timestamp=ts,
                             uuid=obj.get("uuid")
                             if isinstance(obj.get("uuid"), str)
@@ -190,8 +192,7 @@ class ClaudeCodeParser:
                         )
                         order += 1
                         session.tool_calls.append(call)
-                        if call.tool_use_id:
-                            pending[call.tool_use_id] = call
+                        pending.add(sid, call.tool_use_id, call)
 
                 elif obj_type == "user" and isinstance(content, list):
                     for block in content:
@@ -200,24 +201,33 @@ class ClaudeCodeParser:
                         if block.get("type") != "tool_result":
                             continue
                         tool_use_id = block.get("tool_use_id")
-                        call = pending.get(tool_use_id) if isinstance(tool_use_id, str) else None
+                        if not isinstance(tool_use_id, str):
+                            continue
+                        call = pending.get(sid, tool_use_id)
                         text = _stringify_result_content(block.get("content"))
                         if not text:
                             text = _stringify_tool_use_result(obj.get("toolUseResult"))
                         if call is None:
-                            # Result whose tool_use was not captured (e.g. truncated transcript).
+                            if pending.blocked(sid, tool_use_id):
+                                retain_output(session, sid, line_no, text)
                             continue
-                        if text:
+                        if call.result_text and text != call.result_text:
+                            retain_output(session, sid, line_no, text)
+                        if not call.result_text:
                             call.result_text = text
-                        call.result_line = line_no
-                        call.result_timestamp = ts
-                        call.result_uuid = obj.get("uuid") if isinstance(obj.get("uuid"), str) else None
+                            call.result_line = line_no
+                            call.result_timestamp = ts
+                            call.result_uuid = obj.get("uuid") if isinstance(obj.get("uuid"), str) else None
                         status = block.get("status")
-                        if block.get("is_error") is True and status not in ("denied", "declined", "rejected"):
-                            status = "failed"
-                        elif status is None and block.get("is_error") is False:
-                            status = "completed"
                         call.record_status(status)
+                        if block.get("is_error") is True and status not in (
+                            "denied", "declined", "rejected"
+                        ):
+                            call.record_status("failed")
+                        elif block.get("is_error") is False and status not in (
+                            "pending", "running", "in_progress"
+                        ):
+                            call.record_status("completed")
 
         session.started_at = first_ts
         session.ended_at = last_ts
