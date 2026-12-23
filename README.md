@@ -27,11 +27,11 @@ With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python
 No Git checkout or permanent `agent-soc` installation is needed.
 
 ```sh
-uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/d9f5dd9f0cf67322fd9053d87cc16bf803595459.zip agent-soc demo
+uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/4249505dffe534ae83a7aa206da5925c2c10a57c.zip agent-soc demo
 ```
 
 **Before running:** this downloads and executes code with your user permissions.
-Review the [pinned revision](https://github.com/cynkai/agent-soc/tree/d9f5dd9f0cf67322fd9053d87cc16bf803595459)
+Review the [pinned revision](https://github.com/cynkai/agent-soc/tree/4249505dffe534ae83a7aa206da5925c2c10a57c)
 and trust the package sources you use. The pin covers the project, not its
 build or runtime dependencies. Each run needs network access to GitHub and
 your package index. The demo itself runs offline without reading local
@@ -41,7 +41,7 @@ sessions or executing the recorded commands.
 install the same snapshot. It stays installed in that environment.
 
 ```sh
-python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/d9f5dd9f0cf67322fd9053d87cc16bf803595459.zip
+python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/4249505dffe534ae83a7aa206da5925c2c10a57c.zip
 agent-soc demo
 ```
 
@@ -58,11 +58,24 @@ or start at event 1, Tab to **Next finding** and press Enter twice.
 
 ![Event 5 of 6: the curl attempt triggers two critical findings, including a reference to the read at line 4](docs/demo.png)
 
-Severity filters narrow the shortcuts. The slider still covers every event.
+Combine severity and **Tool status** to narrow the finding shortcuts.
+The slider still covers every event.
 **Reset filter** keeps the current event.
 
-To generate the player locally, run `agent-soc demo -o replay.html` and
-open `replay.html` in a browser.
+To generate the player locally, append `-o replay.html` to the `uvx` command
+above or run `agent-soc demo -o replay.html` after installation. Open the
+new file in a browser.
+
+<details>
+<summary>Maintainers: verify a quickstart update</summary>
+
+Review the public commit, then update both archive URLs and the review link.
+From a trusted checkout run `python tests/test_quickstart.py FULL_COMMIT_SHA`
+with the reviewed 40-character SHA. This downloads and runs the pinned demo
+via `uvx` and compares the generated player with `docs/demo.html`. Ordinary
+pytest runs only check the links offline.
+
+</details>
 
 After installation: `agent-soc replay session.jsonl -o incident.html`.
 Use a new output path. The player groups sessions in parser order, advances
