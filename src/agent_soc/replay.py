@@ -8,7 +8,7 @@ from pathlib import Path
 from .engine import load_sessions
 from .models import Session, ToolCall
 from .policy import Policy
-from .rules import run_rules
+from .rules import RULES, run_rules
 
 
 def demo():
@@ -42,20 +42,33 @@ def label(call, files):
 
 def render(sessions, synthetic=False, incomplete=False):
     rows = []
+    jumps = []
+    advice = {r.id: r.remediation for r in RULES}
     total = 0
     for number, session in enumerate(sessions, 1):
         alerts = defaultdict(list)
         for finding in run_rules([session], Policy()):
             e = finding.evidence
             alerts[e.line, e.tool_use_id, e.location == "tool_output"].append(
-                f"{finding.severity.value.upper()} · {finding.rule}"
+                finding
             )
             total += 1
         files = {}
         for call in session.tool_calls:
             flags = alerts.pop((call.line, call.tool_use_id, False), [])
             flags += alerts.pop((call.result_line or call.line, call.tool_use_id, True), [])
-            badges = "".join(f"<strong>{escape(flag)}</strong>" for flag in flags)
+            badges = ""
+            for flag in flags:
+                line = int(flag.evidence.line)
+                jumps.append(f'<button data-event="{len(rows)}">S{number} L{line} · {escape(flag.rule)}</button>')
+                reason = {
+                    "EXTERNAL_DATA_TRANSFER": "An outbound command includes a data payload.",
+                    "POSSIBLE_EXFIL_CHAIN": "Sensitive material and an outbound attempt coincide. Success is unknown.",
+                    "DESTRUCTIVE_RM": "Recursive forced removal can erase a directory without confirmation.",
+                }.get(flag.rule, "")
+                related = "".join(f" Related: S{number} L{int(ev.line)}." for ev in flag.related)
+                badges += (f"<strong>{flag.severity.value.upper()} · {escape(flag.rule)} · L{line}</strong>"
+                           f"<span>{reason}{related} {escape(advice[flag.rule])}</span>")
             rows.append(
                 f"<button><small>S{number} / L{int(call.line)}</small>"
                 f"{escape(label(call, files))}{badges}</button>"
@@ -66,7 +79,7 @@ def render(sessions, synthetic=False, incomplete=False):
     warning = " · Partial input (parser warnings)" if incomplete else ""
     return HEAD + (
         f"<h1>{title}</h1>{len(rows)} events · {total} findings{warning}"
-    ) + CONTROLS + "".join(rows) + FOOT
+    ) + '<aside>' + "".join(jumps) + '</aside>' + CONTROLS + "".join(rows) + FOOT
 
 
 def replay(args):
@@ -91,9 +104,14 @@ HEAD = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>agent-soc | Replay</title>
 <style>
-body{background:#09141e;color:#daeaf7;max-width:52rem;margin:5vh auto;padding:1rem;font:16px system-ui}
+body{background:#09141e;color:#daeaf7;max-width:52rem;margin:auto;padding:1rem;font:16px system-ui}
+aside{display:flex;gap:.4rem;overflow:auto;margin-top:1rem}
+aside button{background:#392c28;color:#ffbf97;white-space:nowrap;font:13px monospace;padding:.7rem}
+span{display:none;margin-top:.4rem;line-height:1.45}
+[aria-current] span{display:block}
+h1,nav{margin:.6rem 0}
 header,small{color:#75e6ce;font:14px monospace}
-nav{display:flex;gap:1rem;align-items:center;margin:2rem 0 1rem}
+nav{display:flex;gap:1rem;align-items:center}
 input{flex:1;min-width:0;accent-color:#75e6ce}
 button{cursor:pointer;border:2px solid transparent;border-radius:8px;padding:1rem;font:inherit}
 nav button{background:#75e6ce;width:6rem}
@@ -120,7 +138,7 @@ const last = rows.length - 1;
 seek.max = last;
 let index = 0, timer;
 function pause() {
-  clearInterval(timer);
+  clearTimeout(timer);
   timer = null;
   play.textContent = 'Play';
 }
@@ -130,16 +148,28 @@ function show(i) {
   seek.value = i;
   count.textContent = `${i+1} / ${rows.length}`;
   rows[i].setAttribute('aria-current', 'true');
-  rows[i].scrollIntoView({block:'nearest'});
+  const list = rows[i].parentElement;
+  list.scrollTop += rows[i].getBoundingClientRect().top - list.getBoundingClientRect().top;
   if (i === last) pause();
+}
+function advance() {
+  timer = setTimeout(() => {
+    show(index+1);
+    if (index < last) advance();
+  }, rows[index].querySelector('strong') ? 6500 : 1000);
 }
 play.onclick = () => {
   if (timer) return pause();
   if (index === last) show(0);
   play.textContent = 'Pause';
-  timer = setInterval(() => show(index+1), 1500);
+  advance();
 };
-seek.oninput = () => show(Number(seek.value));
+seek.oninput = () => { pause(); show(Number(seek.value)); };
+document.querySelectorAll('aside button').forEach(button => button.onclick = () => {
+  pause();
+  show(Number(button.dataset.event));
+  rows[index].focus({preventScroll:true});
+});
 rows.forEach((row,i) => row.onclick = () => { pause(); show(i); });
 play.disabled = !last;
 show(0);
