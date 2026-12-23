@@ -60,7 +60,7 @@ const clearTimeout = () => tick = null;
 const events = Array.from({length:6}, (_,i) => ({
     dataset:{status:i===4?'unknown':'denied'},
     querySelectorAll(){return [{style:{}},{style:{}}]},
-    focus(){}, removeAttribute(){}, setAttribute(){}, querySelector(){return i===4},
+    focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){}, querySelector(){return i===4},
     getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
   }));
 const buttons = [4,4,5].map(event => ({dataset:{event,level:event===4?'critical':'medium'},
@@ -96,6 +96,8 @@ filter.value='low'; filter.onchange(); assert(prev.disabled && next.disabled);
 reset.onclick(); assert.equal(index,4); assert.equal(visible.length,3);
 assert.equal(document.activeElement,filter);
 outcome.value='denied'; outcome.onchange(); assert.equal(visible.length,1);
+filter.value='medium'; filter.onchange(); next.focus(); next.onclick();
+assert.equal(document.activeElement,rows[5]); assert(prev.disabled && next.disabled);
 filter.value='critical'; filter.onchange(); assert.equal(visible.length,0);
 reset.onclick(); assert.equal(outcome.value,'');
 visible = Array(10).fill(buttons[0]);
