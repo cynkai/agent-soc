@@ -24,6 +24,7 @@ def test_private_replay(tmp_path, capsys):
     out = tmp_path / "out.html"
     assert main(["replay", str(source), "-o", str(out)]) == 0
     page = out.read_text()
+    assert "<details>" not in page
     assert "Read · file 1" in page and "Command · git" in page
     assert "default-src 'none'" in page and page.count("</script>") == 1
     assert not (tmp_path / "marker").exists()
@@ -39,6 +40,8 @@ def test_demo(tmp_path):
     page = out.read_text()
     assert "POSSIBLE_EXFIL_CHAIN" in page and "DESTRUCTIVE_RM" in page
     assert "collector.invalid" not in page
+    assert '<summary>Walkthrough:' in page
+    assert [step.split('"')[0] for step in page.split('data-step="')[1:]] == ["2", "3", "4"]
     assert page == (Path(__file__).parents[1] / "docs/demo.html").read_text()
     assert "Related: S1 L4" in page and page.count('data-event="4"') == 2
 
@@ -62,11 +65,19 @@ const events = Array.from({length:6}, (_,i) => ({
 const buttons = [4,4,5].map(event => ({dataset:{event,level:event===4?'critical':'medium'},
   setAttribute(){},removeAttribute(){}}));
 const document = {
-  querySelector: () => ({options:[],focus(){document.activeElement=this},
+  createElement: () => ({}),
+  querySelector: () => ({options:[],after(b){document.back=b},focus(){document.activeElement=this},
     setAttribute(k,v){this[k]=v},replaceChildren(...nodes){this.nodes=nodes},getBoundingClientRect(){return {top:0}}}),
-  querySelectorAll: () => [buttons,events].map(children=>({content:{children}}))
+  querySelectorAll: selector => selector === 'details button' ? steps :
+    [buttons,events].map(children=>({content:{children}}))
 };
+const steps = [2,3,4].map(step=>({dataset:{step},focus(){document.activeElement=this}}));
+events.forEach(row=>row.click=()=>row.onclick());
 """ + script + """
+play.onclick();
+steps.forEach((button,i)=>{button.onclick(); assert.equal(index,i+2); assert.equal(tick,null)});
+document.back.onclick(); assert.equal(document.activeElement,steps[2]);
+seek.value=0; seek.oninput();
 play.onclick(); assert.equal(delay,1000); tick(); assert.equal(index,1);
 play.onclick(); assert.equal(tick,null);
 seek.value=4; seek.oninput(); assert.equal(index,4);

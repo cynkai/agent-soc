@@ -80,7 +80,7 @@ def render(sessions, synthetic=False, incomplete=False):
     warning = " · Partial input (parser warnings)" if incomplete else ""
     return HEAD + (
         f"<h1>{title}</h1>{len(rows)} events · {total} findings{warning}"
-    ) + '<template>' + "".join(jumps) + '</template>' + CONTROLS + "".join(rows) + FOOT
+    ) + (GUIDE if synthetic else "") + '<template>' + "".join(jumps) + '</template>' + CONTROLS + "".join(rows) + FOOT
 
 
 def replay(args):
@@ -99,6 +99,24 @@ def replay(args):
     return 0
 
 
+GUIDE = """
+<details>
+<summary>Walkthrough: what a diff misses</summary>
+<p>Follow the synthetic calls. Each button pauses playback and selects an event.</p>
+<ol>
+<li><button data-step="2">L3 · Inspect the edit</button>
+A diff could show a change to the build script (file 1). It would omit reads and network attempts.</li>
+<li><button data-step="3">L4 · Trace the read</button>
+The agent requests a sensitive configuration file (file 2). The request alone cannot tell us what it received.</li>
+<li><button data-step="4">L5 · Review the upload</button>
+The curl request names that same file. Two findings describe one attempt: the payload and its connection to L4.</li>
+</ol>
+<p>Did anything leave? These calls are simulated. In a real investigation, check tool results,
+confirm the destination was approved and compare outbound logs before concluding a transfer succeeded.</p>
+</details>
+"""
+
+
 HEAD = """<!doctype html>
 <html lang="en">
 <meta charset=utf-8>
@@ -109,6 +127,12 @@ HEAD = """<!doctype html>
 body{background:#09141e;color:#daeaf7;max-width:52rem;margin:auto;padding:1rem;font:16px system-ui}
 aside{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.4rem;margin-top:.5rem}
 aside button{background:#392c28;color:#ffbf97;font:13px monospace;padding:.7rem}
+details{background:#142534;margin-top:.7rem;padding:.75rem;line-height:1.45;border-radius:8px}
+summary{cursor:pointer;color:#75e6ce;padding:.4rem}
+ol{padding-left:1.5rem}
+li button{display:block;padding:.6rem;margin:.6rem 0;background:#75e6ce}
+li button:focus-visible{outline-color:#164b84}
+details:not([open]) ~ #back{display:none}
 body,button{overflow-wrap:anywhere}
 :focus-visible{outline:3px solid #ffe373;outline-offset:-3px}
 section :focus-visible{outline-color:#164b84}
@@ -263,6 +287,19 @@ findings.forEach(button => button.onclick = () => {
   rows[index].focus();
 });
 rows.forEach((row,i) => row.onclick = () => { pause(); show(i); row.focus(); });
+const stepsInGuide = document.querySelectorAll('details button');
+if (stepsInGuide.length) {
+  const back = document.createElement('button');
+  back.id = 'back';
+  back.textContent = 'Back to walkthrough';
+  list.after(back);
+  let destination = stepsInGuide[0];
+  back.onclick = () => destination.focus();
+  stepsInGuide.forEach((button,i) => button.onclick = () => {
+    destination = stepsInGuide[i+1] || button;
+    rows[Number(button.dataset.step)].click();
+  });
+}
 play.disabled = !last;
 show(0);
 </script>
