@@ -1,14 +1,15 @@
 [build-system]
-requires = ["hatchling>=1.24"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "agent-soc"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Local-first security audit CLI for AI coding agent sessions (evidence-based findings, masked evidence, no telemetry)."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "cynkai" }]
 keywords = [
   "security",
@@ -23,8 +24,8 @@ classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
@@ -38,9 +39,18 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pyyaml>=6.0"]
+release = ["build>=1.2", "twine>=6.0"]
 
 [project.scripts]
 agent-soc = "agent_soc.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/cynkai/agent-soc"
+Repository = "https://github.com/cynkai/agent-soc"
+Issues = "https://github.com/cynkai/agent-soc/issues"
+
+[tool.hatch.version]
+path = "src/agent_soc/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_soc"]

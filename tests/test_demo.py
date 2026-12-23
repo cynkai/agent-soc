@@ -47,7 +47,7 @@ def test_demo_evidence(tmp_path, capsys):
 def test_walkthrough_links():
     guide = (ROOT / "docs/investigate.md").read_text(encoding="utf-8")
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert "](docs/investigate.md)" in readme
+    assert re.search(r"\]\([^)]*docs/investigate\.md\)", readme)
     assert "agent-soc demo -o replay.html" in readme
     assert guide.count("<details>") == guide.count("</details>") == 4
     for source, target, prefix in [(guide, guide, ""), (guide, readme, "../README.md")]:
