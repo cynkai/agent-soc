@@ -7,10 +7,9 @@ from dataclasses import dataclass
 from ..models import Session, ToolCall
 
 
-@dataclass
+@dataclass(slots=True)
 class ParsedCall(ToolCall):
     # Provider-reported lifecycle only. Never classify arbitrary output text.
-    outcome: str = "unknown"
     ambiguous: bool = False
 
     def invalidate(self) -> None:
@@ -70,6 +69,30 @@ class CallIndex:
 
     def blocked(self, sid: str | None, key: str | None) -> bool:
         return bool(key and (sid, key) in self.calls and self.calls[sid, key] is None)
+
+
+class StringPool:
+    """Reuse one object per repeated metadata string within a single parse.
+
+    JSON decoding creates a fresh string for every occurrence, so a transcript
+    with 500k calls retains 500k copies of the same session id, cwd, source and
+    tool name. Pooling them keeps large sessions proportionally smaller. Only
+    call this for values known to repeat; a pool entry costs memory of its own.
+    """
+
+    __slots__ = ("_values",)
+
+    def __init__(self) -> None:
+        self._values: dict[str, str] = {}
+
+    def __call__(self, value: str | None) -> str | None:
+        if value is None:
+            return None
+        existing = self._values.get(value)
+        if existing is not None:
+            return existing
+        self._values[value] = value
+        return value
 
 
 def retain_output(session: Session, sid: str | None, line: int, text: str) -> None:

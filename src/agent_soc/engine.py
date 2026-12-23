@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Iterator
 
 import zstandard
 from pathlib import Path
@@ -35,6 +36,7 @@ __all__ = [
     "discover_latest",
     "discover_opencode_dbs",
     "expand_inputs",
+    "iter_sessions",
     "load_sessions",
 ]
 
@@ -69,11 +71,15 @@ def expand_inputs(paths: list[str]) -> list[Path]:
     return result
 
 
-def load_sessions(paths: list[str | Path]) -> tuple[list[Session], list[str]]:
-    """Parse transcript paths into Sessions. Returns (sessions, warnings)."""
+def iter_sessions(
+    paths: list[str | Path], warnings: list[str] | None = None
+) -> Iterator[Session]:
+    """Yield parsed sessions one at a time; warnings accumulate in `warnings`.
+
+    Callers that only need one session at a time (such as replay rendering) can
+    keep peak memory to the largest single session instead of the whole input.
+    """
     parser = ClaudeCodeParser()
-    sessions: list[Session] = []
-    warnings: list[str] = []
     for raw in paths:
         p = Path(raw)
         try:
@@ -89,14 +95,21 @@ def load_sessions(paths: list[str | Path]) -> tuple[list[Session], list[str]]:
                 raise ParseError("unsupported transcript extension")
         except (ParseError, OSError, UnicodeError, sqlite3.Error, zstandard.ZstdError) as exc:
             detail = str(exc) if isinstance(exc, ParseError) else "invalid or unreadable transcript"
-            warnings.append(f"skipped {p}: {detail}")
+            if warnings is not None:
+                warnings.append(f"skipped {p}: {detail}")
             continue
         for session in parsed:
-            warnings.extend(f"{p}: {w}" for w in session.parse_warnings[:5])
-            if len(session.parse_warnings) > 5:
-                warnings.append(f"{p}: {len(session.parse_warnings) - 5} more parse warnings")
-            sessions.append(session)
-    return sessions, warnings
+            if warnings is not None:
+                warnings.extend(f"{p}: {w}" for w in session.parse_warnings[:5])
+                if len(session.parse_warnings) > 5:
+                    warnings.append(f"{p}: {len(session.parse_warnings) - 5} more parse warnings")
+            yield session
+
+
+def load_sessions(paths: list[str | Path]) -> tuple[list[Session], list[str]]:
+    """Parse transcript paths into Sessions. Returns (sessions, warnings)."""
+    warnings: list[str] = []
+    return list(iter_sessions(paths, warnings)), warnings
 
 
 def analyze(

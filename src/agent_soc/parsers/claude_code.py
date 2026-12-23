@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import Session
-from .base import CallIndex, ParseError, ParsedCall, retain_output
+from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 
 
 def _stringify_result_content(content: Any) -> str:
@@ -111,6 +111,8 @@ class ClaudeCodeParser:
             )
 
         session = Session(source=self.source, path=str(p))
+        path_str = session.path
+        pool = StringPool()
         pending = CallIndex()
         order = 0
         first_ts: str | None = None
@@ -145,13 +147,14 @@ class ClaudeCodeParser:
                     if first_ts is None:
                         first_ts = ts
                     last_ts = ts
-                if session.session_id is None and isinstance(obj.get("sessionId"), str):
-                    session.session_id = obj["sessionId"]
-                sid = obj.get("sessionId")
-                if not isinstance(sid, str):
-                    sid = None
-                if session.cwd is None and isinstance(obj.get("cwd"), str):
-                    session.cwd = obj["cwd"]
+                raw_sid = obj.get("sessionId")
+                sid = pool(raw_sid if isinstance(raw_sid, str) else None)
+                if session.session_id is None and sid is not None:
+                    session.session_id = sid
+                raw_cwd = obj.get("cwd")
+                cwd = pool(raw_cwd if isinstance(raw_cwd, str) else None)
+                if session.cwd is None and cwd is not None:
+                    session.cwd = cwd
 
                 obj_type = obj.get("type")
                 message = obj.get("message")
@@ -168,12 +171,13 @@ class ClaudeCodeParser:
                         name = block.get("name")
                         if not isinstance(name, str) or not name:
                             continue
+                        name = pool(name)
                         tool_input = block.get("input")
                         if not isinstance(tool_input, dict):
                             tool_input = {"_raw": tool_input}
                         call = ParsedCall(
                             source=self.source,
-                            path=str(p),
+                            path=path_str,
                             line=line_no,
                             order=order,
                             tool_name=name,
@@ -183,9 +187,7 @@ class ClaudeCodeParser:
                             uuid=obj.get("uuid")
                             if isinstance(obj.get("uuid"), str)
                             else None,
-                            cwd=obj.get("cwd")
-                            if isinstance(obj.get("cwd"), str)
-                            else session.cwd,
+                            cwd=cwd if cwd is not None else session.cwd,
                             tool_use_id=block.get("id")
                             if isinstance(block.get("id"), str)
                             else None,

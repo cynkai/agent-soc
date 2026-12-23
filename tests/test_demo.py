@@ -116,7 +116,7 @@ def test_demo_is_offline(tmp_path, monkeypatch, capsys):
 
     for name in ("discover_latest", "list_sessions", "analyze", "load_policy"):
         monkeypatch.setattr(cli, name, forbidden)
-    monkeypatch.setattr(replay, "load_sessions", forbidden)
+    monkeypatch.setattr(replay, "iter_sessions", forbidden)
     monkeypatch.setattr(socket, "socket", forbidden)
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     assert cli.main(["demo", "-o", str(tmp_path / "demo.html")]) == 0

@@ -9,7 +9,7 @@ from pathlib import Path
 import zstandard
 
 from ..models import Session
-from .base import CallIndex, ParseError, ParsedCall, retain_output
+from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 
 
 def _object(value):
@@ -25,7 +25,7 @@ def _text(value):
     return value if isinstance(value, str) else None
 
 
-def _add(session, line, name, args, call_id, timestamp=None):
+def _add(session, line, name, args, call_id, timestamp=None, pool=None):
     args = _object(args)
     if name in ("exec_command", "shell_command", "shell", "bash"):
         cmd = args.get("cmd", args.get("command"))
@@ -33,6 +33,8 @@ def _add(session, line, name, args, call_id, timestamp=None):
             cmd = cmd[-1] if len(cmd) >= 3 and cmd[-2] in ("-c", "-lc") else " ".join(map(str, cmd))
         args = dict(args, command=_text(cmd) or "")
         name = "Bash"
+    if pool is not None:
+        name = pool(name)
     call = ParsedCall(
         session.source, session.path, line, len(session.tool_calls) + 1, name, args,
         session_id=session.session_id, timestamp=_text(timestamp),
@@ -45,6 +47,7 @@ def _add(session, line, name, args, call_id, timestamp=None):
 
 def codex(path: Path) -> Session:
     session = Session("codex", str(path))
+    pool = StringPool()
     calls = CallIndex()
     recognized = False
     with path.open("rb") as raw:
@@ -60,8 +63,8 @@ def codex(path: Path) -> Session:
                 if row.get("type") == "session_meta":
                     calls = CallIndex()
                     recognized = True
-                    session.session_id = _text(item.get("id"))
-                    session.cwd = _text(item.get("cwd"))
+                    session.session_id = pool(_text(item.get("id")))
+                    session.cwd = pool(_text(item.get("cwd")))
                     session.started_at = _text(row.get("timestamp"))
                 if row.get("type") == "event_msg" and item.get("type") == "exec_command_end":
                     call = calls.get(session.session_id, _text(item.get("call_id")))
@@ -82,7 +85,7 @@ def codex(path: Path) -> Session:
                             if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: ")):
                                 _add(session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key)
                         continue
-                    call = _add(session, line, item["name"], args, key, row.get("timestamp"))
+                    call = _add(session, line, item["name"], args, key, row.get("timestamp"), pool)
                     calls.add(session.session_id, key, call)
                 elif kind in ("function_call_output", "custom_tool_call_output"):
                     call = calls.get(session.session_id, key)
@@ -114,6 +117,7 @@ def opencode(path: Path) -> list[Session]:
     live = any(Path(str(resolved) + ext).exists() for ext in ("-wal", "-journal"))
     uri = resolved.as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1")
     sessions = {}
+    pool = StringPool()
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         try:
@@ -144,7 +148,7 @@ def opencode(path: Path) -> list[Session]:
             if part.get("type") != "tool" or not _text(part.get("tool")):
                 continue
             state = _object(part.get("state"))
-            call = _add(session, line, part["tool"], state.get("input"), part.get("callID"))
+            call = _add(session, line, part["tool"], state.get("input"), part.get("callID"), pool=pool)
             call.result_text = _text(state.get("output")) or ""
             call.record_status(state.get("status"), _object(state.get("metadata")).get("exit"))
             if call.result_text or call.outcome in ("completed", "failed", "denied"):
