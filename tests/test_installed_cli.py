@@ -66,6 +66,53 @@ def test_private_diagnostics(tmp_path, scan):
         assert "PRIVATE" not in result.stderr and "SECRET" not in result.stderr
 
 
+def test_summary_allowlist(tmp_path, cli):
+    sentinel = "SENTINEL_PRIVATE"
+    path = tmp_path / f"{sentinel}.jsonl"
+    broken = tmp_path / "empty.jsonl"
+    broken.touch()
+    path.write_text(json.dumps({
+        "timestamp": "2024-09-30T12:34:56Z", "type": "session_meta",
+        "payload": {"id": sentinel, "cwd": "/" + sentinel},
+    }) + "\n" + json.dumps({
+        "type": "response_item", "payload": {
+            "type": "function_call", "name": "exec_command", "call_id": sentinel,
+            "arguments": json.dumps({"cmd": "echo hi > /outside/" + sentinel}),
+        },
+    }) + "\n" + sentinel, encoding="utf-8")
+
+    def check(code, *args):
+        result = cli("scan", "--summary", *args)
+        assert result.returncode == code
+        assert result.stderr == "" and sentinel not in result.stdout
+        data = json.loads(result.stdout)
+        assert set(data) == {"sessions", "sessions_without_tool_calls", "tool_calls",
+                             "findings", "by_severity", "skipped_files", "partial_records",
+                             "incomplete"}
+        assert set(data["by_severity"]) == {"critical", "high", "medium", "low", "info"}
+        assert all(type(n) is int for n in data["by_severity"].values())
+        assert all(type(v) in (int, bool) for k, v in data.items() if k != "by_severity")
+        return data
+
+    assert check(1, str(broken))["incomplete"]
+    assert check(1, "--latest", "--source", "all")["incomplete"]
+    metadata = tmp_path / "metadata.jsonl"
+    metadata.write_text('{"type":"session_meta","payload":{"id":"SENTINEL_PRIVATE"}}')
+    empty = check(0, str(metadata))
+    assert empty["incomplete"] and empty["sessions_without_tool_calls"] == 1
+    assert check(1, "--config", sentinel, str(path))["incomplete"]
+    assert check(1, "--source", sentinel)["incomplete"]
+    assert check(1, "--json", sentinel, str(path))["incomplete"]
+    assert not (tmp_path / sentinel).exists()
+    assert check(0, str(path))["partial_records"]
+    mixed = check(1, str(path), str(broken))
+    assert mixed["incomplete"] and mixed["skipped_files"] == 1
+    assert mixed["tool_calls"] == 1 and mixed["findings"] > 0
+    assert check(2, str(path), str(broken), "--fail-on", "info") == mixed
+    clean = check(0, str(Path(__file__).parent / "fixtures/claude_code_clean.jsonl"))
+    assert not clean["incomplete"] and clean["sessions"] == 1
+
+
 @pytest.mark.parametrize("source,flag", [
     ("claude-code", "--claude-dir"), ("codex", "--codex-dir"), ("opencode", "--opencode-db")
 ])
