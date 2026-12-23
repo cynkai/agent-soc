@@ -80,6 +80,14 @@ def _cmd_rules(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _source_hint(source: str) -> str:
+    flags = {"claude-code": "--claude-dir", "codex": "--codex-dir", "opencode": "--opencode-db"}
+    options = ", ".join(flags.values()) if source == "all" else flags[source]
+    return f"Check {options} and read permissions, or try --source all." if source != "all" else (
+        f"Check {options} and read permissions."
+    )
+
+
 def _cmd_sessions(args: argparse.Namespace) -> int:
     claude_dir = Path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
     records = list_sessions(
@@ -106,6 +114,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         return EXIT_OK
     if not records:
         print(f"No {_SOURCE_LABEL[args.source]} transcripts found.")
+        print("Clear --search and retry." if args.search else _source_hint(args.source))
         return EXIT_OK
     print(f"{_SOURCE_LABEL[args.source]} transcripts (metadata only):")
     for rec in records:
@@ -134,26 +143,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             opencode_db=args.opencode_db,
         )[:count]
         if not latest:
-            roots = []
-            if args.source in ("claude-code", "all"):
-                roots.append(
-                    compact_path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
-                )
-            if args.source in ("codex", "all"):
-                roots.append(compact_path(os.path.expanduser(str(args.codex_dir))))
-            if args.source in ("opencode", "all"):
-                roots.append(
-                    compact_path(
-                        os.path.expanduser(
-                            str(args.opencode_db)
-                            if args.opencode_db is not None
-                            else str(default_opencode_db())
-                        )
-                    )
-                )
             print(
-                f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts found under "
-                + ", ".join(roots),
+                f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts found. "
+                + _source_hint(args.source),
                 file=sys.stderr,
             )
             return EXIT_ERROR
@@ -167,15 +159,17 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
     try:
         files = expand_inputs(input_paths)
-    except FileNotFoundError as exc:
-        print(f"agent-soc: {exc}", file=sys.stderr)
+    except OSError:
+        print("agent-soc: missing or unreadable input, or empty directory. "
+              "Check the path or run agent-soc sessions --source all.", file=sys.stderr)
         return EXIT_ERROR
 
     sessions, findings, warnings = analyze(files, policy)
     if not sessions:
         print("agent-soc: no supported transcripts could be parsed", file=sys.stderr)
-        for warning in warnings:
-            print(f"  warning: {warning}", file=sys.stderr)
+        print("Check for empty or malformed input. Use readable Claude Code or Codex "
+              "JSONL (.jsonl or .jsonl.zst) or an OpenCode SQLite database "
+              "with session and part tables.", file=sys.stderr)
         return EXIT_ERROR
 
     report = build_report(sessions, findings, warnings=warnings)
