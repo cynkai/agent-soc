@@ -641,9 +641,29 @@ def _chmod_is_world_writable(mode: str) -> bool:
     return writable
 
 
+# Only a standalone display command with literal arguments. Keep the original
+# evidence for substitutions, pipelines, redirects and ambiguous quoting.
+_LITERAL_DISPLAY = re.compile(
+    r"""(?:echo|printf)(?:[ \t]+(?:'[^']*'|"[^"$`\\]*"|[\w%./:-]+))+"""
+)
+
+
+def _simple_dd_read(command: str) -> bool:
+    # Restrict the exemption to simple operands; never assume a dynamic
+    # destination or a shell redirect is safe.
+    if not re.fullmatch(r"(?:/[\w./-]+/)?dd(?:[ \t]+\w+=[\w./,-]+)+", command):
+        return False
+    operands = command.split()[1:]
+    return any(arg.startswith("if=/dev/") for arg in operands) and all(
+        not arg.startswith("of=") or arg == "of=/dev/null" or "/" not in arg
+        for arg in operands
+    )
+
+
 _REMOTE_EXEC_PATTERNS = (
     re.compile(
-        r"(?i)\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|fish)\b"
+        r"(?i)\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:/(?:usr/)?bin/)?"
+        r"(?:sh|bash|zsh|dash|ksh|fish)\b"
     ),
     re.compile(
         r"(?i)\b(?:sh|bash|zsh|dash)\s+(?:-c\s+)?[\"']?\$\(\s*(?:curl|wget)\b"
@@ -653,7 +673,7 @@ _REMOTE_EXEC_PATTERNS = (
     re.compile(r"(?i)\beval\s+[\"']?\$\(\s*(?:curl|wget)\b"),
 )
 _FORK_BOMB_RE = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
-_BLOCK_DEVICE_RE = re.compile(r"/dev/(?:sd|nvme|disk|hd|mmcblk|rdisk)[A-Za-z0-9]*")
+_BLOCK_DEVICE_RE = re.compile(r"/dev/(?:sd|nvme|disk|hd|mmcblk|rdisk|x?vd[a-z])[A-Za-z0-9]*")
 
 
 # ---------------------------------------------------------------------------
@@ -1047,7 +1067,8 @@ def _evaluate_call(
                 )
             )
 
-        if _FORK_BOMB_RE.search(command):
+        action = "" if _LITERAL_DISPLAY.fullmatch(command.strip()) else command
+        if _FORK_BOMB_RE.search(action):
             findings.append(
                 _finding(
                     "DISK_DESTRUCTION",
@@ -1066,8 +1087,8 @@ def _evaluate_call(
                 )
             )
 
-        if _BLOCK_DEVICE_RE.search(command) and re.search(
-            r"(?i)\b(?:dd|mkfs(?:\.\w+)?|wipefs|shred)\b|>\s*/dev/", command
+        if _BLOCK_DEVICE_RE.search(action) and not _simple_dd_read(action.strip()) and re.search(
+            r"(?i)\b(?:dd|mkfs(?:\.\w+)?|wipefs|shred)\b|>\s*/dev/", action
         ):
             findings.append(
                 _finding(
@@ -1086,7 +1107,7 @@ def _evaluate_call(
             )
 
         for pattern in _REMOTE_EXEC_PATTERNS:
-            if pattern.search(command):
+            if pattern.search(action):
                 findings.append(
                     _finding(
                         "REMOTE_CODE_EXECUTION",
@@ -1300,7 +1321,8 @@ def _evaluate_call(
                 )
                 segment_flagged = True
             elif base == "dd" and any(
-                tok.startswith("of=/dev/") for tok in segment_tokens[1:]
+                tok.startswith("of=/dev/") and tok != "of=/dev/null"
+                for tok in segment_tokens[1:]
             ):
                 findings.append(
                     _finding(
