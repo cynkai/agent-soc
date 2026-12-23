@@ -99,18 +99,28 @@ def test_summary_allowlist(tmp_path, cli):
     metadata = tmp_path / "metadata.jsonl"
     metadata.write_text('{"type":"session_meta","payload":{"id":"SENTINEL_PRIVATE"}}')
     empty = check(0, str(metadata))
+    assert check(1, "--strict-coverage", str(metadata)) == empty
     assert empty["incomplete"] and empty["sessions_without_tool_calls"] == 1
     assert check(1, "--config", sentinel, str(path))["incomplete"]
     assert check(1, "--source", sentinel)["incomplete"]
     assert check(1, "--json", sentinel, str(path))["incomplete"]
     assert not (tmp_path / sentinel).exists()
-    assert check(0, str(path))["partial_records"]
+    partial = check(0, str(path))
+    assert partial["partial_records"]
+    assert check(1, "--strict-coverage", str(path)) == partial
+    assert check(2, "--strict-coverage", "--fail-on", "info", str(path)) == partial
+    assert cli("scan", "--strict-coverage", "--quiet", str(path)).returncode == 1
     mixed = check(1, str(path), str(broken))
     assert mixed["incomplete"] and mixed["skipped_files"] == 1
     assert mixed["tool_calls"] == 1 and mixed["findings"] > 0
     assert check(2, str(path), str(broken), "--fail-on", "info") == mixed
     clean = check(0, str(Path(__file__).parent / "fixtures/claude_code_clean.jsonl"))
     assert not clean["incomplete"] and clean["sessions"] == 1
+    fixture = Path(__file__).parent / "fixtures/claude_code_clean.jsonl"
+    assert check(0, "--strict-coverage", "--no-config", "--fail-on", "high", str(fixture)) == clean
+    assert check(1, "--strict-coverage", str(fixture), str(metadata))["sessions"] == 2
+    report = cli("scan", "--format", "json", "--strict-coverage", str(metadata))
+    assert report.returncode == 1 and json.loads(report.stdout)["warnings"]
 
 
 @pytest.mark.parametrize("source,flag", [

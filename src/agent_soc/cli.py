@@ -143,25 +143,31 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _counts(sessions=(), findings=(), skipped=0, partial=False) -> dict:
+def _coverage(sessions=(), skipped=0, partial=False) -> dict:
     empty = sum(not s.tool_calls for s in sessions)
     return {
         "sessions": len(sessions),
         "sessions_without_tool_calls": empty,
         "tool_calls": sum(len(s.tool_calls) for s in sessions),
-        "findings": len(findings),
-        "by_severity": {
-            level.value: sum(f.severity == level for f in findings) for level in Severity
-        },
         "skipped_files": skipped,
         "partial_records": partial,
         "incomplete": not sessions or bool(skipped or partial or empty),
     }
 
 
+def _counts(coverage, findings=()) -> dict:
+    return {
+        **coverage,
+        "findings": len(findings),
+        "by_severity": {
+            level.value: sum(f.severity == level for f in findings) for level in Severity
+        },
+    }
+
+
 def _summary(parser, argv):
     # Keep argparse errors, config diagnostics and unexpected exceptions private.
-    counts = _counts()
+    counts = _counts(_coverage())
     code = EXIT_ERROR
     with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
         try:
@@ -219,9 +225,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     sessions, findings, warnings = analyze(files, policy)
     skipped = sum(w.startswith("skipped ") for w in warnings)
     partial = len(warnings) > skipped
+    coverage = _coverage(sessions, skipped, partial)
     if args.summary:
-        args.counts = _counts(sessions, findings, skipped, partial)
-        return _scan_exit(args, findings, skipped) if sessions else EXIT_ERROR
+        args.counts = _counts(coverage, findings)
+        return _scan_exit(args, findings, coverage)
     if not sessions:
         print("agent-soc: no supported transcripts could be parsed", file=sys.stderr)
         print("Check for empty or malformed input. Use readable Claude Code or Codex "
@@ -237,7 +244,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     if partial:
         warnings.append("Incomplete audit: some records could not be parsed. "
                         "Check for truncated or malformed data.")
-    empty = sum(not session.tool_calls for session in sessions)
+    empty = coverage["sessions_without_tool_calls"]
     if empty:
         warnings.append(f"{empty} session(s) had no recognized tool calls. "
                         "Check the selected files and recording format before relying on results.")
@@ -255,15 +262,17 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     for warning in warnings:
         print(f"agent-soc: warning: {warning}", file=sys.stderr)
 
-    return _scan_exit(args, findings, skipped)
+    return _scan_exit(args, findings, coverage)
 
 
-def _scan_exit(args, findings, skipped):
+def _scan_exit(args, findings, coverage):
     if args.fail_on and args.fail_on != "none":
         threshold = Severity.parse(args.fail_on)
         if any(f.severity.rank >= threshold.rank for f in findings):
             return EXIT_FINDINGS
-    if skipped:
+    if not coverage["sessions"] or coverage["skipped_files"]:
+        return EXIT_ERROR
+    if args.strict_coverage and coverage["incomplete"]:
         return EXIT_ERROR
     return EXIT_OK
 
@@ -385,6 +394,9 @@ def build_parser() -> argparse.ArgumentParser:
         default="md",
         help="stdout report format (default: md)",
     )
+    scan.add_argument("--strict-coverage", action="store_true",
+                      help="Exit 1 for partial records or any session without recognized tool "
+                           "calls. A triggered --fail-on still exits 2.")
     scan.add_argument("--summary", action="store_true",
                       help="Only JSON counts and coverage status; incompatible with --json, "
                            "--md and --quiet. Counts do not guarantee anonymity.")
