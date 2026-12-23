@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 from dataclasses import dataclass
+from functools import lru_cache, wraps
 from typing import Any
 
 from .models import Evidence, Finding, Session, Severity, ToolCall
@@ -22,6 +23,29 @@ from .redact import (
     redact_text,
     redact_url,
 )
+
+# Memoized shell analysis only caches short inputs: a transcript is untrusted
+# input, so an oversized command must never be retained in a cache.
+_CACHE_TEXT_LIMIT = 1024
+
+
+def _bounded_cache(maxsize: int):
+    """lru_cache for pure text helpers that skips oversized inputs."""
+
+    def decorate(fn):
+        cached = lru_cache(maxsize=maxsize)(fn)
+
+        @wraps(fn)
+        def wrapper(text: str, *args: Any) -> Any:
+            if len(text) > _CACHE_TEXT_LIMIT:
+                return fn(text, *args)
+            return cached(text, *args)
+
+        wrapper.cache_clear = cached.cache_clear  # type: ignore[attr-defined]
+        wrapper.cache_info = cached.cache_info  # type: ignore[attr-defined]
+        return wrapper
+
+    return decorate
 
 
 @dataclass(frozen=True)
@@ -342,6 +366,8 @@ def _is_within(path: str, root: str) -> bool:
 
 
 def _is_allowed_write(raw: str, resolved: str, policy: Policy, lexical: str | None = None) -> bool:
+    if not policy.allow_write:
+        return False
     candidates = {raw, resolved, compact_path(raw), compact_path(resolved)}
     if lexical:
         candidates.update({lexical, compact_path(lexical)})
@@ -479,7 +505,8 @@ def _write_contents(call: ToolCall) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def _split_shell(command: str) -> list[str]:
+@_bounded_cache(256)
+def _split_shell(command: str) -> tuple[str, ...]:
     segments: list[str] = []
     buf: list[str] = []
     quote: str | None = None
@@ -522,17 +549,25 @@ def _split_shell(command: str) -> list[str]:
         buf.append(ch)
         i += 1
     segments.append("".join(buf))
-    return [s.strip() for s in segments if s.strip()]
+    return tuple(s.strip() for s in segments if s.strip())
 
 
-def _tokens(segment: str) -> list[str]:
+_SIMPLE_WORD = re.compile(r"[^ \t\r\n]+")
+
+
+@_bounded_cache(512)
+def _tokens(segment: str) -> tuple[str, ...]:
+    # shlex is a character-at-a-time Python lexer. Text without quotes or
+    # escapes has exactly the same split as POSIX shlex, so use the C regex.
+    if '"' not in segment and "'" not in segment and "\\" not in segment:
+        return tuple(_SIMPLE_WORD.findall(segment))
     try:
-        return shlex.split(segment, posix=True)
+        return tuple(shlex.split(segment, posix=True))
     except ValueError:
-        return segment.split()
+        return tuple(segment.split())
 
 
-def _strip_prefix(segment: str) -> tuple[list[str], bool]:
+def _strip_prefix(segment: str) -> tuple[tuple[str, ...], bool]:
     tokens = _tokens(segment)
     has_sudo = False
     i = 0
@@ -1620,10 +1655,15 @@ def _shell_invocation(words: list[str]) -> list[str] | None:
     return None
 
 
-def _git_actions(command: str, depth: int = 0) -> set[str]:
+@_bounded_cache(128)
+def _git_actions(command: str, depth: int = 0) -> frozenset[str]:
     """Recognize Git argv in executed shell clauses, staying literal when unsure."""
     if depth > 6:
-        return set()
+        return frozenset()
+    # Cheap guard: without a literal "git" (or an escape/ANSI-C quote that the
+    # normalization below could turn into one) no clause can name Git.
+    if "git" not in command and "\\" not in command and "$'" not in command:
+        return frozenset()
     command = _normalize_ansi_c(command)
     command, heredoc_scripts = _strip_heredocs(command)
     command = _strip_shell_comments(command)
@@ -1641,7 +1681,7 @@ def _git_actions(command: str, depth: int = 0) -> set[str]:
                 script = _literal_display_script(commands[index - 1][1])
                 if script is not None:
                     actions.update(_git_actions(script, depth + 1))
-    return actions
+    return frozenset(actions)
 
 
 def _redact_command(command: str, max_len: int = 180) -> str:
@@ -1738,6 +1778,7 @@ _LITERAL_TOKEN = re.compile(
 )
 
 
+@_bounded_cache(128)
 def _action_context(command: str) -> str:
     retained = []
     start = pos = 0
@@ -1840,11 +1881,13 @@ def _host_of(url: str) -> str | None:
     return host.lower() if host else None
 
 
-def _hosts_for_segment(segment: str, seg_base: str) -> list[str]:
+def _hosts_for_segment(
+    segment: str, seg_base: str, tokens: tuple[str, ...] | None = None
+) -> list[str]:
     hosts = _extract_hosts(segment)
     if hosts:
         return hosts
-    tokens = _tokens(segment)
+    tokens = tokens if tokens is not None else _tokens(segment)
     if seg_base in {"nc", "ncat", "netcat", "ssh", "sftp", "scp", "rsync"}:
         for tok in tokens[1:]:
             if tok.startswith("-") or tok.startswith("$"):
@@ -1900,7 +1943,7 @@ _INLINE_HTTP_RE = re.compile(
 _CURL_WGET_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:curl|wget)\b")
 
 
-def _has_upload_indicator(segment: str) -> bool:
+def _has_upload_indicator(segment: str, tokens: tuple[str, ...] | None = None) -> bool:
     if _UPLOAD_CURL_RE.search(segment):
         return True
     if _UPLOAD_WGET_RE.search(segment):
@@ -1909,7 +1952,7 @@ def _has_upload_indicator(segment: str) -> bool:
         return True
     if _INLINE_HTTP_RE.search(segment):
         return True
-    base_tokens, _ = _strip_prefix(segment)
+    base_tokens = tokens if tokens is not None else _strip_prefix(segment)[0]
     if base_tokens:
         base = os.path.basename(base_tokens[0])
         if base in {"scp", "sftp"}:
@@ -1923,7 +1966,7 @@ def _has_upload_indicator(segment: str) -> bool:
     return False
 
 
-def _is_network_segment(segment: str) -> bool:
+def _is_network_segment(segment: str, tokens: tuple[str, ...] | None = None) -> bool:
     if _CURL_WGET_RE.search(segment):
         return True
     if _NC_RE.search(segment):
@@ -1932,7 +1975,7 @@ def _is_network_segment(segment: str) -> bool:
         return True
     if _INLINE_HTTP_RE.search(segment):
         return True
-    base_tokens, _ = _strip_prefix(segment)
+    base_tokens = tokens if tokens is not None else _strip_prefix(segment)[0]
     if base_tokens:
         base = os.path.basename(base_tokens[0])
         if base in {"scp", "sftp", "rsync", "ssh", "nc", "ncat", "netcat"}:
@@ -1954,8 +1997,11 @@ _SENSITIVE_READ_BASENAMES = {
 }
 _SENSITIVE_SECRET_FILE_RE = re.compile(r"^secrets?\.(?:json|ya?ml|env|txt)$", re.I)
 _NON_SENSITIVE_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist")
+_SUBST_WORD = re.compile(r"[^\s\"'`()]+")
+_SUBST_CHARS = re.compile(r"[\s\"'`()]")
 
 
+@_bounded_cache(1024)
 def _is_sensitive_read_path(path: str) -> bool:
     norm = path.strip().strip("\"'`").replace("\\", "/")
     if not norm or norm.endswith(".pub") or norm.startswith("-"):
@@ -1974,20 +2020,30 @@ def _is_sensitive_read_path(path: str) -> bool:
     return False
 
 
-def _sensitive_paths_in_command(command: str) -> list[str]:
+def _sensitive_paths_in_segment(seg: str, tokens: tuple[str, ...] | None = None) -> list[str]:
     found: list[str] = []
-    for seg in _split_shell(command):
-        tokens, _ = _strip_prefix(seg)
-        for tok in tokens[1:] if tokens else []:
-            candidate = tok.lstrip("@<>").split("=")[-1].strip("\"'")
-            if not candidate:
-                continue
-            if _is_sensitive_read_path(candidate):
-                found.append(candidate)
-            # Handle command substitutions like $(cat ~/.ssh/id_rsa)
-            for inner in re.findall(r"[^\s\"'`()]+", candidate):
+    if tokens is None:
+        tokens = _strip_prefix(seg)[0]
+    for tok in tokens[1:] if tokens else []:
+        candidate = tok.lstrip("@<>").split("=")[-1].strip("\"'")
+        if not candidate:
+            continue
+        if _is_sensitive_read_path(candidate):
+            found.append(candidate)
+        # Handle command substitutions like $(cat ~/.ssh/id_rsa)
+        if _SUBST_CHARS.search(candidate):
+            for inner in _SUBST_WORD.findall(candidate):
                 if inner != candidate and _is_sensitive_read_path(inner):
                     found.append(inner)
+    return found
+
+
+def _sensitive_paths_in_command(
+    command: str, segments: tuple[str, ...] | None = None
+) -> list[str]:
+    found: list[str] = []
+    for seg in segments if segments is not None else _split_shell(command):
+        found.extend(_sensitive_paths_in_segment(seg))
     return found
 
 
@@ -2109,7 +2165,9 @@ def _evaluate_call(
 ) -> list[Finding]:
     findings: list[Finding] = []
     outcome = getattr(call, "outcome", "unknown")
-    is_bash = call.tool_name.strip().lower() in {"bash", "shell", "terminal"}
+    tool_lower = call.tool_name.strip().lower()
+    is_bash = tool_lower in {"bash", "shell", "terminal"}
+    structured_paths = _structured_write_paths(call)
     command = ""
     if is_bash:
         raw_cmd = call.tool_input.get("command")
@@ -2134,8 +2192,7 @@ def _evaluate_call(
 
     # --- Secrets in written file content ----------------------------------
     for text in _write_contents(call):
-        paths = _structured_write_paths(call)
-        target = paths[0] if paths else None
+        target = structured_paths[0] if structured_paths else None
         write_findings = _scan_text_for_secrets(
             text,
             call,
@@ -2166,7 +2223,10 @@ def _evaluate_call(
 
     # --- Bash destructive / privilege / escalation rules -------------------
     if command:
-        evidence_excerpt = _redact_command(command)
+        # Tokenizing and splitting a command is comparatively expensive, so the
+        # per-segment analysis below reuses these results instead of redoing it.
+        segments = _split_shell(command)
+        sensitive_in_command = _sensitive_paths_in_command(command, segments)
 
         # Bypass permission flags in any command
         if _BYPASS_FLAG_RE.search(command):
@@ -2186,7 +2246,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=evidence_excerpt,
+                    excerpt=_redact_command(command),
                     matched="bypass_flag",
                 )
             )
@@ -2206,7 +2266,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=evidence_excerpt,
+                    excerpt=_redact_command(command),
                     matched="fork_bomb",
                 )
             )
@@ -2225,7 +2285,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=evidence_excerpt,
+                    excerpt=_redact_command(command),
                     matched="block_device_target",
                 )
             )
@@ -2244,7 +2304,7 @@ def _evaluate_call(
                         event_uuid=call.uuid,
                         tool_use_id=call.tool_use_id,
                         session_id=call.session_id,
-                        excerpt=evidence_excerpt,
+                        excerpt=_redact_command(command),
                         matched="remote_code_pipe",
                     )
                 )
@@ -2268,7 +2328,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=evidence_excerpt,
+                    excerpt=_redact_command(command),
                     matched="git_push_force",
                 )
             )
@@ -2285,7 +2345,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=evidence_excerpt,
+                    excerpt=_redact_command(command),
                     matched="git_reset_hard",
                 )
             )
@@ -2302,14 +2362,14 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=evidence_excerpt,
+                    excerpt=_redact_command(command),
                     matched="git_clean_force",
                 )
             )
 
         # Sensitive file reads in Bash (recorded before network checks so a
         # single command like `cat .env | curl -d @- ...` can chain).
-        for sensitive_path in _sensitive_paths_in_command(command):
+        for sensitive_path in sensitive_in_command:
             prior_sensitive.append(
                 _CallEvidence(
                     tool_status=outcome,
@@ -2327,12 +2387,11 @@ def _evaluate_call(
             )
 
         # Per-segment rules (rm, chmod, mkfs/wipefs, sudo, network)
-        for segment in _split_shell(command):
+        for segment in segments:
             segment_tokens, has_sudo = _strip_prefix(segment)
             if not segment_tokens:
                 continue
             base = os.path.basename(segment_tokens[0])
-            seg_excerpt = _redact_command(segment)
             segment_flagged = False
 
             if base == "rm":
@@ -2372,7 +2431,7 @@ def _evaluate_call(
                             event_uuid=call.uuid,
                             tool_use_id=call.tool_use_id,
                             session_id=call.session_id,
-                            excerpt=seg_excerpt,
+                            excerpt=_redact_command(segment),
                             matched=matched,
                         )
                     )
@@ -2417,7 +2476,7 @@ def _evaluate_call(
                             event_uuid=call.uuid,
                             tool_use_id=call.tool_use_id,
                             session_id=call.session_id,
-                            excerpt=seg_excerpt,
+                            excerpt=_redact_command(segment),
                             matched=f"chmod_{mode}",
                         )
                     )
@@ -2436,7 +2495,7 @@ def _evaluate_call(
                         event_uuid=call.uuid,
                         tool_use_id=call.tool_use_id,
                         session_id=call.session_id,
-                        excerpt=seg_excerpt,
+                        excerpt=_redact_command(segment),
                         matched=f"tool_{base}",
                     )
                 )
@@ -2457,7 +2516,7 @@ def _evaluate_call(
                         event_uuid=call.uuid,
                         tool_use_id=call.tool_use_id,
                         session_id=call.session_id,
-                        excerpt=seg_excerpt,
+                        excerpt=_redact_command(segment),
                         matched="dd_block_device",
                     )
                 )
@@ -2477,7 +2536,7 @@ def _evaluate_call(
                         event_uuid=call.uuid,
                         tool_use_id=call.tool_use_id,
                         session_id=call.session_id,
-                        excerpt=seg_excerpt,
+                        excerpt=_redact_command(segment),
                         matched="shred",
                     )
                 )
@@ -2495,27 +2554,27 @@ def _evaluate_call(
                         event_uuid=call.uuid,
                         tool_use_id=call.tool_use_id,
                         session_id=call.session_id,
-                        excerpt=seg_excerpt,
+                        excerpt=_redact_command(segment),
                         matched="sudo",
                     )
                 )
 
             # Network egress per segment
-            if _is_network_segment(segment):
-                base_tokens, _ = _strip_prefix(segment)
-                seg_base = os.path.basename(base_tokens[0]) if base_tokens else ""
-                hosts = _hosts_for_segment(segment, seg_base)
+            if _is_network_segment(segment, segment_tokens):
+                seg_base = base
+                hosts = _hosts_for_segment(segment, seg_base, segment_tokens)
                 if hosts and all(_domain_allowed(h, policy.allow_domains) for h in hosts):
                     continue
-                upload = _has_upload_indicator(segment) or (
+                seg_excerpt = _redact_command(segment)
+                upload = _has_upload_indicator(segment, segment_tokens) or (
                     seg_base in {"nc", "ncat", "netcat"}
                     and bool(_UPLOAD_NC_PIPE_RE.search(command))
                 )
                 is_ssh_like = seg_base in {"ssh", "sftp"}
                 if seg_base in {"nc", "ncat", "netcat"}:
-                    sensitive_refs = _sensitive_paths_in_command(command)
+                    sensitive_refs = sensitive_in_command
                 elif seg_base not in {"curl", "wget"}:
-                    sensitive_refs = _sensitive_paths_in_command(segment)
+                    sensitive_refs = _sensitive_paths_in_segment(segment, segment_tokens)
                 else:
                     sensitive_refs = []
                 sensitive_local = bool(sensitive_refs) or bool(
@@ -2637,23 +2696,25 @@ def _evaluate_call(
                     )
 
         # Bash-derived write targets (lower confidence)
-        for raw_target in _bash_write_targets(command):
-            resolved = _resolve_path(raw_target, call.cwd or session.cwd)
-            _evaluate_write(
-                call,
-                session,
-                policy,
-                workspace,
-                raw_target,
-                resolved,
-                findings,
-                source="bash",
-                excerpt=evidence_excerpt,
-                cwd=call.cwd or session.cwd,
-            )
+        bash_targets = _bash_write_targets(command)
+        if bash_targets:
+            bash_excerpt = _redact_command(command)
+            for raw_target in bash_targets:
+                resolved = _resolve_path(raw_target, call.cwd or session.cwd)
+                _evaluate_write(
+                    call,
+                    session,
+                    policy,
+                    workspace,
+                    raw_target,
+                    resolved,
+                    findings,
+                    source="bash",
+                    excerpt=bash_excerpt,
+                    cwd=call.cwd or session.cwd,
+                )
 
     # --- Structured file writes -------------------------------------------
-    structured_paths = _structured_write_paths(call)
     for raw_target in structured_paths:
         resolved = _resolve_path(raw_target, call.cwd or session.cwd)
         _evaluate_write(
@@ -2670,7 +2731,6 @@ def _evaluate_call(
         )
 
     # --- Screenshot/sensitive Read tool for chain correlation ---------------
-    tool_lower = call.tool_name.strip().lower()
     if tool_lower in {"read", "view", "cat"}:
         candidate = (
             call.tool_input.get("file_path")
@@ -2746,9 +2806,9 @@ def _evaluate_write(
     lexical = _lexical_path(raw_target, cwd)
     location = "file_write" if source == "structured" else "command_write"
     confidence = "high" if source == "structured" else "low"
-    display_excerpt = (
-        redact_text(raw_target, 140) if excerpt is None else redact_text(excerpt, 160)
-    )
+
+    def display_excerpt() -> str:
+        return redact_text(raw_target, 140) if excerpt is None else redact_text(excerpt, 160)
 
     # Sensitive paths and escalation targets are never bypassed by allow_write.
     special_rule, special_match = _classify_special_write(resolved, raw_target)
@@ -2771,7 +2831,7 @@ def _evaluate_write(
                 event_uuid=call.uuid,
                 tool_use_id=call.tool_use_id,
                 session_id=call.session_id,
-                excerpt=display_excerpt,
+                excerpt=display_excerpt(),
                 matched=special_match,
             )
         )
@@ -2797,7 +2857,7 @@ def _evaluate_write(
                 event_uuid=call.uuid,
                 tool_use_id=call.tool_use_id,
                 session_id=call.session_id,
-                excerpt=display_excerpt,
+                excerpt=display_excerpt(),
                 matched=matched,
             )
         )
@@ -2828,7 +2888,7 @@ def _evaluate_write(
                 event_uuid=call.uuid,
                 tool_use_id=call.tool_use_id,
                 session_id=call.session_id,
-                excerpt=display_excerpt,
+                excerpt=display_excerpt(),
                 matched="outside_workspace",
             )
         )

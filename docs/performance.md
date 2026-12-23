@@ -17,6 +17,9 @@ changed, and what still scales with input.
 - Machine: macOS arm64, 10 cores, 24 GB RAM, CPython 3.13.12.
 - "Before" is the parent commit of the change; "after" is this branch, both
   measured on the same generated transcripts.
+- Rule-evaluation times are one fresh process per run with
+  `--no-tracemalloc`, median of three runs; the host also runs other
+  development agents, so a single run varies by a few percent.
 
 ## Results
 
@@ -46,10 +49,21 @@ objects plus the bounded spool. A session with fewer findings keeps less.
 
 ### Rule evaluation (`rules.run_rules`)
 
-Unchanged by this work, and it dominates wall time at scale: 84.7 s for the
-1M-event synthetic session without tracing, against 3.0 s of parsing. The
-full scan (parse + rules) therefore takes about 88 s and peaks at about
-700 MB for 1M events.
+| Events | Calls | Before | After | Findings |
+| --- | --- | --- | --- | --- |
+| 10k | 5k | 0.90 s | 0.21 s | 1,250 |
+| 100k | 50k | 8.35 s | 2.16 s | 12,500 |
+| 1M | 500k | 84.4 s | 22.1 s | 125,000 |
+
+Rule evaluation is 74-77 % faster and still the largest stage at 1M events
+(22.1 s against about 3 s of parsing). The full scan (parse + rules) drops
+from about 88 s to about 26 s for 1M events. Peak RSS is unchanged (about 830 MB
+for the rules stage at 1M events); the memoization is bounded (fixed-size
+caches that skip inputs over 1 KB), so it adds no measurable memory at these
+sizes. Finding counts are identical before and after, and a differential
+comparison of the emitted findings (rule, severity, excerpt, evidence)
+against the parent commit is identical for the 100k synthetic session and
+for 3,000 randomized shell commands.
 
 ## What changed
 
@@ -63,14 +77,28 @@ full scan (parse + rules) therefore takes about 88 s and peaks at about
 3. **Session streaming in replay.** `engine.iter_sessions` yields one parsed
    session at a time so replay holds only the largest single session, not the
    whole input.
+4. **Rule evaluation reuse.** A shell command is split and tokenized once per
+   evaluation and the result is shared by the per-segment, network and write
+   checks instead of each helper redoing it; Git analysis exits early for
+   commands that cannot name Git; evidence excerpts are only redacted when a
+   finding is emitted; and the pure text helpers (`_split_shell`, `_tokens`,
+   `_git_actions`, `_action_context`, `_is_sensitive_read_path`) are memoized
+   with fixed-size LRU caches that skip inputs over 1 KB. Quotes and escapes
+   still go through `shlex`; unquoted text uses an equivalent C-level split.
 
 Privacy is unchanged: replay still emits only fixed labels and numeric
 metadata, and the spool is an anonymous temporary file.
 
 ## Remaining limits
 
-- **Rule evaluation dominates wall time.** Every parsed call is scanned by
-  every rule; time grows with calls and with the text in each call.
+- **Rule evaluation is still the largest stage.** Every parsed call is
+  scanned by every rule; time grows with calls and with the text in each
+  call. The memoization pays off most when commands repeat (common in real
+  sessions: `git status`, `ls`, test invocations); a transcript of entirely
+  unique commands only gets the within-call reuse.
+- **Secret scanning is linear in tool output.** Every credential pattern is
+  run over each result text, so very large Read outputs remain the main
+  per-event cost.
 - **A single session's calls are retained until rules finish.** Streaming
   calls into rule evaluation would change late-update semantics (duplicate
   tool ids, repeated results) that the parser deliberately preserves, so it
