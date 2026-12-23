@@ -6,6 +6,42 @@ on:
   pull_request:
 
 jobs:
+  wheel:
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and test installed wheel outside checkout
+        working-directory: ${{ runner.temp }}
+        shell: python
+        run: |
+          import os, pathlib, shutil, subprocess, sys, venv
+          import xml.etree.ElementTree as ET
+          repo = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          subprocess.check_call([sys.executable, "-m", "pip", "wheel", "--no-deps", str(repo)])
+          wheel, = pathlib.Path.cwd().glob("agent_soc-*.whl")
+          venv.create("audit-env", with_pip=True)
+          python = pathlib.Path("audit-env", "Scripts/python.exe" if os.name == "nt" else "bin/python")
+          subprocess.check_call([python, "-m", "pip", "install", wheel, "pytest"])
+          shutil.copy(repo / "tests/test_installed_cli.py", ".")
+          pathlib.Path("fixtures").mkdir()
+          shutil.copy(repo / "tests/fixtures/claude_code_clean.jsonl", "fixtures")
+          subprocess.check_call([python, "-I", "-m", "pytest", "-v", "test_installed_cli.py",
+                                 "--junitxml=results.xml"])
+          results = ET.parse("results.xml")
+          if results.findall(".//skipped") or len(results.findall(".//testcase")) < 4:
+              sys.exit("Expected all three provider audits and private diagnostic checks")
+
   test:
     runs-on: ubuntu-latest
     strategy:

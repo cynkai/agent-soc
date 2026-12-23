@@ -7,21 +7,47 @@ import sqlite3
 import subprocess
 import sysconfig
 from contextlib import closing
+from pathlib import Path
 
 import pytest
+
+
+@pytest.fixture
+def scan(tmp_path):
+    script = shutil.which("agent-soc", path=sysconfig.get_path("scripts"))
+    if not script:
+        pytest.skip("Console script unavailable in this interpreter's scripts directory")
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    def run(*args):
+        return subprocess.run(
+            [script, "scan", *args, "--format", "json"],
+            cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=30,
+        )
+    return run
+
+
+def test_private_diagnostics(tmp_path, scan):
+    path = tmp_path / "PRIVATE café.jsonl"
+    for data in (None, b"", b"SECRET"):
+        if data is not None:
+            path.write_bytes(data)
+        result = scan(str(path))
+        assert result.returncode == 1
+        assert not result.stdout and "Check" in result.stderr
+        assert "PRIVATE" not in result.stderr and "SECRET" not in result.stderr
 
 
 @pytest.mark.parametrize("source,flag", [
     ("claude-code", "--claude-dir"), ("codex", "--codex-dir"), ("opencode", "--opencode-db")
 ])
-def test_installed_first_scan(tmp_path, clean_fixture, source, flag):
-    script = shutil.which("agent-soc", path=sysconfig.get_path("scripts"))
-    if not script:
-        pytest.skip("Console script unavailable in this interpreter's scripts directory")
+def test_installed_first_scan(tmp_path, scan, source, flag):
     root = tmp_path / "audit # café"
     root.mkdir()
     if source == "claude-code":
-        shutil.copy(clean_fixture, root / "record.jsonl")
+        shutil.copy(Path(__file__).parent / "fixtures/claude_code_clean.jsonl", root / "record.jsonl")
     elif source == "codex":
         (root / "rollout.jsonl").write_text(
             '{"type":"session_meta","payload":{"id":"sample","cwd":"/repo"}}\n',
@@ -35,12 +61,6 @@ def test_installed_first_scan(tmp_path, clean_fixture, source, flag):
                 CREATE TABLE part(session_id, time_created, data);
             """)
 
-    env = os.environ.copy()
-    env.pop("PYTHONPATH", None)
-    env["PYTHONIOENCODING"] = "utf-8"
-    result = subprocess.run(
-        [script, "scan", "--latest", "--source", source, flag, str(root), "--format", "json"],
-        cwd=tmp_path, env=env, capture_output=True, encoding="utf-8", timeout=30,
-    )
+    result = scan("--latest", "--source", source, flag, str(root))
     assert result.returncode == 0, result.stderr
     assert [s["source"] for s in json.loads(result.stdout)["sessions"]] == [source]
