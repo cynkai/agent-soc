@@ -641,20 +641,30 @@ def _chmod_is_world_writable(mode: str) -> bool:
     return writable
 
 
-# Only complete leading display commands with literal arguments. Never skip
-# pipelines, redirects or substitutions; scan the remaining suffix verbatim.
-_LITERAL_DISPLAY = re.compile(
-    r"""(?:echo|printf)(?:[ \t]+(?:'[^']*'|"[^"$`\\]*"|[\w%./:-]+))+"""
-    r"[ \t]*(?:;|\n|&&|\|\||\Z)\s*"
+# Recognize only literal words and list separators. A pipe, redirect,
+# expansion, comment or incomplete quote stops parsing before that clause.
+_LITERAL_TOKEN = re.compile(
+    r"""'[^']*'|"[^"$`\\]*"|[\w%./:=,-]+|[ \t]+|(?P<end>;|\n|&&|\|\|)"""
 )
 
 
-def _after_displays(command: str) -> str:
-    command = command.strip()
-    start = 0
-    while match := _LITERAL_DISPLAY.match(command, start):
-        start = match.end()
-    return command[start:]
+def _action_context(command: str) -> str:
+    retained = []
+    start = pos = 0
+    while pos < len(command):
+        token = _LITERAL_TOKEN.match(command, pos)
+        if not token:
+            retained.append(command[start:])
+            break
+        pos = token.end()
+        if not token.lastgroup and pos < len(command):
+            continue
+        clause = command[start:token.start() if token.lastgroup else pos]
+        words = shlex.split(clause)
+        if words and words[0] not in {"echo", "printf"} and not _simple_dd_read(words):
+            retained.append(clause)
+        start = pos
+    return ";".join(retained)
 
 
 def _backup_destination(path: str) -> bool:
@@ -669,12 +679,14 @@ def _backup_destination(path: str) -> bool:
     )
 
 
-def _simple_dd_read(command: str) -> bool:
+def _simple_dd_read(words: list[str]) -> bool:
     # Restrict the exemption to simple operands; never assume a dynamic
     # destination or a shell redirect is safe.
-    if not re.fullmatch(r"(?:/[\w./-]+/)?dd(?:[ \t]+\w+=[\w./,-]+)+", command):
+    if not re.fullmatch(r"(?:/[\w./-]+/)?dd", words[0]):
         return False
-    operands = command.split()[1:]
+    operands = words[1:]
+    if not all(re.fullmatch(r"\w+=[^\x00-\x1f]+", arg) for arg in operands):
+        return False
     return any(arg.startswith("if=/dev/") for arg in operands) and all(
         not arg.startswith("of=") or _backup_destination(arg[3:])
         for arg in operands
@@ -1088,7 +1100,7 @@ def _evaluate_call(
                 )
             )
 
-        action = _after_displays(command)
+        action = _action_context(command)
         if _FORK_BOMB_RE.search(action):
             findings.append(
                 _finding(
@@ -1108,7 +1120,7 @@ def _evaluate_call(
                 )
             )
 
-        if _BLOCK_DEVICE_RE.search(action) and not _simple_dd_read(action.strip()) and re.search(
+        if _BLOCK_DEVICE_RE.search(action) and re.search(
             r"(?i)\b(?:dd|mkfs(?:\.\w+)?|wipefs|shred)\b|>\s*/dev/", action
         ):
             findings.append(
