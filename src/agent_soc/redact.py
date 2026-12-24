@@ -276,17 +276,18 @@ def redact_url(url: str) -> str:
     except ValueError:
         return "[unparseable-url]"
     if not parts.scheme or not parts.hostname:
-        return redact_text(url, max_len=120)
+        return "[unparseable-url]"
     try:
         port = parts.port
     except ValueError:
         port = None
     netloc = parts.hostname
-    if port:
+    if ":" in netloc:
+        netloc = f"[{netloc}]"
+    if port is not None:
         netloc = f"{netloc}:{port}"
-    path = parts.path or ""
-    if len(path) > 60:
-        path = path[:59] + "…"
+    # A shortened token may no longer match its credential pattern.
+    path = redact_text(parts.path, max_len=60)
     query_marker = "?[redacted]" if parts.query else ""
     out = urlunsplit((parts.scheme, netloc, path, "", "")) + query_marker
     for pattern in SECRET_PATTERNS:
