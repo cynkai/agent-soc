@@ -43,7 +43,7 @@ strict xfails in `tests/test_shell_history.py` record known parser limits, so
 an unexpected pass or error there is a signal, not noise.
 
 CI (`.github/workflows/ci.yml`) runs the suite on Ubuntu with Python 3.10-3.13
-plus an installed-wheel test on Ubuntu and Windows. It also runs these CLI
+plus an installed-wheel test on Ubuntu and Windows and an sdist install on Ubuntu. It also runs these CLI
 smoke tests, which you can copy locally after installing:
 
 ```sh

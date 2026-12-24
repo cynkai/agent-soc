@@ -14,6 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        artifact: [wheel]
+        include:
+          - os: ubuntu-latest
+            artifact: sdist
     steps:
       - uses: actions/checkout@v7
         with:
@@ -21,26 +25,32 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Build and test installed wheel outside checkout
+      - name: Build and test installed ${{ matrix.artifact }} outside checkout
         working-directory: ${{ runner.temp }}
         shell: python
         run: |
           import os, pathlib, shutil, subprocess, sys, venv
           import xml.etree.ElementTree as ET
           repo = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
-          subprocess.check_call([sys.executable, "-m", "pip", "wheel", "--no-deps", str(repo)])
-          wheel, = pathlib.Path.cwd().glob("agent_soc-*.whl")
+          if "${{ matrix.artifact }}" == "sdist":
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "build"])
+              subprocess.check_call([sys.executable, "-m", "build", "--sdist", "--outdir", ".", str(repo)])
+              artifact, = pathlib.Path.cwd().glob("agent_soc-*.tar.gz")
+          else:
+              subprocess.check_call([sys.executable, "-m", "pip", "wheel", "--no-deps", str(repo)])
+              artifact, = pathlib.Path.cwd().glob("agent_soc-*.whl")
           venv.create("audit-env", with_pip=True)
           python = pathlib.Path("audit-env", "Scripts/python.exe" if os.name == "nt" else "bin/python")
-          subprocess.check_call([python, "-m", "pip", "install", wheel, "pytest"])
+          subprocess.check_call([python, "-m", "pip", "install", artifact, "pytest"])
           shutil.copy(repo / "tests/test_installed_cli.py", ".")
           pathlib.Path("fixtures").mkdir()
           shutil.copy(repo / "tests/fixtures/claude_code_clean.jsonl", "fixtures")
+          shutil.copy(repo / "tests/fixtures/claude_code_suspicious.jsonl", "fixtures")
           subprocess.check_call([python, "-I", "-m", "pytest", "-v", "test_installed_cli.py",
                                  "--junitxml=results.xml"])
           results = ET.parse("results.xml")
-          if results.findall(".//skipped") or len(results.findall(".//testcase")) < 8:
-              sys.exit("Expected demo, home discovery, provider audits, summary, diagnostics and config audit")
+          if results.findall(".//skipped") or len(results.findall(".//testcase")) < 9:
+              sys.exit("Expected demo, replay, home discovery, provider audits, summary, diagnostics and config audit")
 
   test:
     runs-on: ubuntu-latest

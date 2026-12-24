@@ -61,6 +61,19 @@ def test_first_run_demo(tmp_path, cli):
     assert path.read_bytes() == b"sentinel"
 
 
+def test_installed_replay(tmp_path, cli):
+    fixture = Path(__file__).parent / "fixtures/claude_code_suspicious.jsonl"
+    shutil.copy(fixture, tmp_path / "session.jsonl")
+    gate = cli("scan", "session.jsonl", "--quiet", "--fail-on", "high")
+    assert gate.returncode == 2, gate.stderr
+    result = cli("replay", "session.jsonl", "-o", "incident.html")
+    assert result.returncode == 0, result.stderr
+    page = (tmp_path / "incident.html").read_text(encoding="utf-8")
+    assert "Command · cat" in page and "default-src 'none'" in page
+    for text in (page, result.stdout, result.stderr):
+        assert "sess-suspicious-0001" not in text and "sk-proj-AbCdEf" not in text
+
+
 def test_private_diagnostics(tmp_path, scan):
     path = tmp_path / "PRIVATE café.jsonl"
     for data in (None, b"", b"SECRET"):
