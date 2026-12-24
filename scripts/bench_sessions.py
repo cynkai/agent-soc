@@ -16,7 +16,7 @@ and no command is executed.
 Usage::
 
     python scripts/bench_sessions.py --events 10000
-    python scripts/bench_sessions.py --events 1000000 --stages parse,replay --json
+    python scripts/bench_sessions.py --events 100000 --stages parse,replay --json
 
 Peak memory is reported twice: ``tracemalloc`` Python peak (comparable across
 runs, slower) and process RSS high-water (includes native/allocator memory).
@@ -158,9 +158,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.events < 1:
         parser.error("--events must be positive")
     stages = [s.strip() for s in args.stages.split(",") if s.strip()]
+    if not stages:
+        parser.error("select at least one stage")
     unknown = [s for s in stages if s not in STAGES]
     if unknown:
         parser.error(f"unknown stage(s): {', '.join(unknown)}")
+
+    if args.events == 1 and "replay" in stages:
+        parser.error("replay requires at least two events for a tool call")
 
     directory = Path(args.dir) if args.dir else Path(tempfile.mkdtemp(prefix="agent-soc-bench-"))
     directory.mkdir(parents=True, exist_ok=True)
@@ -175,16 +180,24 @@ def main(argv: list[str] | None = None) -> int:
 
     tracked = not args.no_tracemalloc
     results: list[dict] = []
-    sessions = None
     if "parse" in stages:
-        sessions, stats = measure("parse", lambda: load_sessions([path])[0], tracked, log)
+        (sessions, warnings), stats = measure("parse", lambda: load_sessions([path]), tracked, log)
         results.append(stats)
-    elif "rules" in stages or "replay" in stages:
-        sessions = load_sessions([path])[0]
-    if "rules" in stages:
+    else:
+        sessions, warnings = load_sessions([path])
+
+    events = sum(session.event_count for session in sessions)
+    calls = sum(len(session.tool_calls) for session in sessions)
+    complete = not warnings and events == args.events and calls == args.events // 2
+    log(f"parsed {events}/{args.events} events, {calls}/{args.events // 2} tool calls")
+    for warning in warnings:
+        log(warning)
+    if not complete:
+        log("Incomplete benchmark: skipping rules and replay.")
+    if complete and "rules" in stages:
         _, stats = measure("rules", lambda: run_rules(sessions, Policy()), tracked, log)
         results.append(stats)
-    if "replay" in stages:
+    if complete and "replay" in stages:
         from agent_soc.replay import SPOOL_LIMIT, render_into
 
         def render_to_spool():
@@ -200,15 +213,17 @@ def main(argv: list[str] | None = None) -> int:
         results.append(stats)
 
     if args.json:
-        print(json.dumps({"events": args.events, "transcript_bytes": path.stat().st_size,
+        print(json.dumps({"requested_events": args.events, "events": events, "tool_calls": calls,
+                          "complete": complete, "warnings": warnings,
+                          "transcript_bytes": path.stat().st_size,
                           "stages": results}, indent=2))
     if not args.keep and args.dir is None:
         for child in directory.iterdir():
             child.unlink()
         directory.rmdir()
     elif args.keep:
-        print(f"transcript kept at {path}")
-    return 0
+        log(f"transcript kept at {path}")
+    return 0 if complete else 1
 
 
 if __name__ == "__main__":

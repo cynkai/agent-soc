@@ -1,10 +1,28 @@
 # Large-session performance
 
-agent-soc reads whole agent transcripts, so a multi-million-event session is
-the interesting stress case. This page records what was measured, what
-changed, and what still scales with input.
+The current JSONL reader stops at 256 MiB per file or 8 MiB per line
+([#45](https://github.com/cynkai/agent-soc/pull/45)). The historical 378 MB
+fixture exceeds the file limit. A current single-file run at 1M events will
+read only a prefix and cannot reproduce the full workload below.
 
-## Method
+## Run the current benchmark
+
+```sh
+python scripts/bench_sessions.py --events 100000 --stages parse,rules,replay --json
+python -m pytest tests/test_performance.py tests/test_bench_sessions.py
+```
+
+Check the exit status and `complete` before comparing timings. JSON reports
+the target as `requested_events`, the parsed count as `events` (formerly the
+target), and the observed call count as `tool_calls`. The generator starts
+with one prompt, so the expected call count is floor(events / 2). Any parse
+warning or count mismatch, including a short reused fixture in `--dir`,
+sets `complete` to false and exits 1. Only a requested parse timing is
+retained. Rules and replay are skipped even if parsing was untimed.
+The `warnings` array contains loader messages. Counts do not validate fixture
+contents, so use a fresh directory for comparisons.
+
+## Historical method (before #45)
 
 - Synthetic Claude Code JSONL from `scripts/bench_sessions.py`: a
   tool-call-heavy worst case (alternating `tool_use` / `tool_result` records
@@ -15,13 +33,13 @@ changed, and what still scales with input.
   high-water mark (`ru_maxrss`) after a parse-only run. Times are wall clock
   and include `tracemalloc` overhead unless noted.
 - Machine: macOS arm64, 10 cores, 24 GB RAM, CPython 3.13.12.
-- "Before" is the parent commit of the change; "after" is this branch, both
-  measured on the same generated transcripts.
+- Each comparison used the same generated transcripts before and after
+  the parser/replay changes (#38) or the rule changes (#41).
 - Rule-evaluation times are one fresh process per run with
   `--no-tracemalloc`, median of three runs; the host also runs other
   development agents, so a single run varies by a few percent.
 
-## Results
+## Historical results (before #45)
 
 ### Parsing (`engine.load_sessions`)
 
@@ -110,11 +128,3 @@ metadata, and the spool is an anonymous temporary file.
   mentioned in a session.
 - **RSS includes allocator arenas**, so it is noisier than the tracemalloc
   peak; compare tracemalloc numbers across runs.
-
-## Reproduce
-
-```sh
-python scripts/bench_sessions.py --events 100000 --stages parse,rules,replay
-python scripts/bench_sessions.py --events 1000000 --stages parse --no-tracemalloc
-python -m pytest tests/test_performance.py
-```
