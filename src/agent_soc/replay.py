@@ -144,10 +144,15 @@ def replay(args):
                 shutil.copyfileobj(spool, out, COPY_CHUNK)
                 out.close()
                 # Exclusive publication even if another writer won during the copy.
-                os.link(temporary, destination)
-    except FileExistsError:
-        print("Output exists; choose another path with -o.", file=sys.stderr)
-        return 2
+                try:
+                    os.link(temporary, destination)
+                except FileExistsError:
+                    print("Output exists; choose another path with -o.", file=sys.stderr)
+                    return 2
+                except (OSError, AttributeError, NotImplementedError):
+                    print("Cannot publish replay. Use -o to choose a new file in a "
+                          "writable directory that supports hard links.", file=sys.stderr)
+                    return 2
     except (ValueError, OSError, TypeError, AttributeError):
         print("Cannot replay input or write output. Check for readable tool calls.", file=sys.stderr)
         return 2

@@ -351,20 +351,21 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
     from .replay import replay
 
+    replay_help = "Save an offline HTML replay (new file only, requires hard links)"
     sample = sub.add_parser(
         "demo", help="Try a synthetic audit without local sessions",
         description="Audit bundled synthetic events offline. No local sessions are read "
                     "and no sample commands are executed. Prints a Markdown report.",
     )
     sample.add_argument("-o", "--output", metavar="FILE",
-                        help="Also save an offline HTML replay (new file only)")
+                        help=replay_help)
     sample.set_defaults(func=_cmd_demo, demo=True)
 
     player = sub.add_parser("replay", help="Create a private offline HTML timeline")
     source = player.add_mutually_exclusive_group(required=True)
     source.add_argument("transcript", nargs="?")
     source.add_argument("--demo", action="store_true", help="Use synthetic events")
-    player.add_argument("-o", "--output", default="replay.html", help="New HTML file")
+    player.add_argument("-o", "--output", default="replay.html", help=replay_help)
     player.set_defaults(func=replay)
 
     scan = sub.add_parser(
