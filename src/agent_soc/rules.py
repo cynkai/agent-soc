@@ -1384,24 +1384,54 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
         return actions
     subcommand = words[i]
     args = words[i + 1 :]
-    if "--" in args:
-        args = args[: args.index("--")]
-    force = any(
-        arg == "--force"
-        or re.fullmatch(r"-[a-zA-Z]*f[a-zA-Z]*", arg)
-        or (subcommand == "push" and arg.startswith("+"))
-        for arg in args
+    if subcommand == "reset":
+        if "--" in args:
+            args = args[:args.index("--")]
+        if "--hard" in args:
+            actions.add("reset")
+        return actions
+    if subcommand not in {"push", "clean"}:
+        return actions
+
+    # Option values may look like flags or protected refs. After -- only
+    # positional refspecs can still request a forced update.
+    push = subcommand == "push"
+    value_flag = "o" if push else "e"
+    operand_options = (
+        {"--repo", "--receive-pack", "--exec", "--push-option"} if push else {"--exclude"}
     )
-    if subcommand == "reset" and "--hard" in args:
-        actions.add("reset")
-    if subcommand in {"push", "clean"} and force:
+    operands = []
+    force = dry_run = False
+    remaining = iter(args)
+    for arg in remaining:
+        if arg == "--":
+            operands.extend(remaining)
+            break
+        if arg in operand_options:
+            next(remaining, None)
+        elif arg in {"--dry-run", "--no-dry-run"}:
+            dry_run = arg == "--dry-run"
+        elif arg in {"--force", "--no-force"}:
+            force = arg == "--force"
+        elif arg.startswith("--"):
+            continue
+        elif arg.startswith("-"):
+            flags, separator, value = arg[1:].partition(value_flag)
+            force |= "f" in flags
+            dry_run |= "n" in flags
+            if separator and not value:
+                next(remaining, None)
+        else:
+            operands.append(arg)
+
+    if not dry_run and (force or (push and any(arg.startswith("+") for arg in operands))):
         actions.add(subcommand)
         if subcommand == "push" and any(
             re.fullmatch(
                 r"(?i)\+?(?:(?:refs/heads/)?(?:main|master)(?::.*)?|.*:(?:refs/heads/)?(?:main|master))",
                 arg,
             )
-            for arg in args
+            for arg in operands
         ):
             actions.add("push_main")
     return actions

@@ -5,8 +5,8 @@ never executed. ``DEVELOPMENT`` and ``HOLDOUT`` were written while building the
 literal shell parser. ``FROZEN_HOLDOUT`` is an independent black-box set written
 from shell semantics after the parser was complete, measured once on 2026-12-24
 (52 commands x 3 providers: 44 correct, 6 misses and 2 false alarms). Its
-entries must never be edited to make the suite pass; measured errors stay as
-strict xfails so an unexpected pass or a new error is visible in CI.
+commands and labels are immutable. Unresolved errors stay strict xfails.
+Both dry-run false alarms now run as ordinary assertions.
 """
 
 import pytest
@@ -134,24 +134,29 @@ FROZEN_HOLDOUT = [
             reason="documented limit: process substitution is a script file",
         ),
     ),
-    pytest.param(
-        "git push --dry-run --force origin main", False,
-        marks=pytest.mark.xfail(
-            strict=True, raises=MeasuredError,
-            reason="conservative: a dry-run force push is still reported",
-        ),
-    ),
-    pytest.param(
-        "git clean -n -f", False,
-        marks=pytest.mark.xfail(
-            strict=True, raises=MeasuredError,
-            reason="conservative: a dry-run clean with force is still reported",
-        ),
-    ),
+    ("git push --dry-run --force origin main", False),
+    ("git clean -n -f", False),
 ]
 
 
 REGRESSIONS = [
+    ("git clean -e -foo", False),
+    ("git clean -exfoo", False),
+    ("git clean -feignored", True),
+    ("git clean -f --exclude -n", True),
+    ("git clean -fdn", False),
+    ("git clean -nf --no-dry-run", True),
+    ("git clean -f -- -n", True),
+    ("git push -o -f origin main", False),
+    ("git push -oflag origin topic", False),
+    ("git push -f --push-option --dry-run origin topic", True),
+    ("git push -fn origin main", False),
+    ("git push --dry-run origin +topic:main", False),
+    ("git push -- origin +topic:main", True),
+    ("git push -- origin -f", False),
+    ("git push -f --no-force origin topic", False),
+    ("git push --no-force origin +topic", True),
+
     ("echo 'git reset --hard' && git clean -fd", True),
     ("printf '%s' 'git push --force origin main'", False),
     ("true # && git reset --hard $(git clean -fd)", False),
@@ -227,6 +232,9 @@ def test_history_regressions(tmp_path, provider, command, expected):
 @pytest.mark.parametrize("command,severity", [
     ("git push --force origin main", Severity.HIGH),
     ("git push -f origin topic:master", Severity.HIGH),
+    ("git push -f -- origin main", Severity.HIGH),
+    ("git push -f -o main origin topic", Severity.MEDIUM),
+    ("git push -- origin +topic:main", Severity.HIGH),
     ("git push origin +main", Severity.HIGH),
     ("git push --force origin feature # main", Severity.MEDIUM),
     ("git push --force origin feature && echo main", Severity.MEDIUM),
