@@ -402,6 +402,25 @@ def test_main_rejects_bad_input_without_publishing(tmp_path: Path) -> None:
     assert not summary.exists()
 
 
+@pytest.mark.parametrize("inputs", [{}, {"INPUT_BASE": "HEAD^"}, {"INPUT_PATH": "sample.jsonl"}])
+def test_launch_error_hides_workspace_and_reports_failure(tmp_path: Path, inputs: dict) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        **inputs,
+        "GITHUB_WORKSPACE": str(tmp_path / "private-canary"),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    out, err = io.StringIO(), io.StringIO()
+    assert action.main(env=env, out=out, err=err) == action.EXIT_ERROR
+    assert outputs(output)["exit-code"] == "1"
+    assert outputs(output)["coverage"] == "incomplete"
+    assert "Failed" in summary.read_text()
+    assert "could not start" in err.getvalue()
+    assert "private-canary" not in out.getvalue() + err.getvalue() + output.read_text() + summary.read_text()
+
+
 def test_main_does_not_echo_private_output(tmp_path: Path) -> None:
     output = tmp_path / "output"
     summary = tmp_path / "summary"
