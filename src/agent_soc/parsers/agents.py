@@ -1,6 +1,5 @@
 """Read Codex rollouts and static OpenCode snapshots without executing tools."""
 
-import io
 import json
 import sqlite3
 from contextlib import closing
@@ -9,6 +8,7 @@ from pathlib import Path
 import zstandard
 
 from ..models import Session
+from .bounded import LIMIT_WARNING, lines
 from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 
 
@@ -54,8 +54,8 @@ def codex(path: Path) -> Session:
     recognized = False
     with path.open("rb") as raw:
         stream = zstandard.ZstdDecompressor().stream_reader(raw) if path.suffix == ".zst" else raw
-        with io.TextIOWrapper(stream, encoding="utf-8", errors="replace") as lines:
-            for line, value in enumerate(lines, 1):
+        with stream:
+            for line, value in enumerate(lines(stream, session.parse_warnings), 1):
                 row = _object(value)
                 if not row:
                     session.parse_warnings.append(f"invalid record at line {line}")
@@ -103,6 +103,8 @@ def codex(path: Path) -> Session:
                             call.result_timestamp = _text(row.get("timestamp"))
                         call.record_status(item.get("status"))
     if not recognized:
+        if session.parse_warnings and session.parse_warnings[0].startswith(LIMIT_WARNING):
+            raise ParseError(session.parse_warnings[0])
         raise ParseError("not recognized as Claude Code or Codex JSONL")
     return session
 

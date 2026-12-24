@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from ..models import Session
+from .bounded import lines
 from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 
 
@@ -85,9 +86,9 @@ def detect_claude_code(path: str | os.PathLike[str]) -> bool:
     if p.suffix.lower() != ".jsonl":
         return False
     try:
-        with p.open("r", encoding="utf-8", errors="replace") as fh:
+        with p.open("rb") as fh:
             checked = 0
-            for line in fh:
+            for line in lines(fh, []):
                 line = line.strip()
                 if not line:
                     continue
@@ -135,12 +136,12 @@ class ClaudeCodeParser:
         last_ts: str | None = None
 
         try:
-            fh = p.open("r", encoding="utf-8", errors="replace")
+            fh = p.open("rb")
         except OSError as exc:
             raise ParseError(f"cannot read transcript {p}: {exc}") from exc
 
         with fh:
-            for line_no, raw in enumerate(fh, start=1):
+            for line_no, raw in enumerate(lines(fh, session.parse_warnings), start=1):
                 raw = raw.strip()
                 if not raw:
                     continue

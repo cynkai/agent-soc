@@ -18,6 +18,7 @@ from .catalog import (
     default_opencode_db,
     list_sessions,
 )
+from .parsers.bounded import LIMIT_WARNING
 from .engine import analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
 from .policy import Policy, load_policy
@@ -229,7 +230,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     if args.summary:
         args.counts = _counts(coverage, findings)
         return _scan_exit(args, findings, coverage)
+    limited = any(LIMIT_WARNING in w for w in warnings)
     if not sessions:
+        if limited:
+            print(LIMIT_WARNING + " exceeded.", file=sys.stderr)
         print("agent-soc: no supported transcripts could be parsed", file=sys.stderr)
         print("Check for empty or malformed input. Use readable Claude Code or Codex "
               "JSONL (.jsonl or .jsonl.zst) or an OpenCode SQLite database "
@@ -238,6 +242,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
     # Parser diagnostics can contain private paths and database error text.
     warnings = []
+    if limited:
+        warnings.append(LIMIT_WARNING + " exceeded. Remaining records were not scanned.")
     if skipped:
         warnings.append(f"Incomplete audit: {skipped} input file(s) skipped. "
                         "Check format and permissions, then retry individually.")
