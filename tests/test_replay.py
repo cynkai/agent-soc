@@ -75,6 +75,14 @@ const document = {
 const steps = [2,3,4].map(step=>({dataset:{step},focus(){document.activeElement=this}}));
 events.forEach(row=>row.click=()=>row.onclick());
 """ + script + """
+for (const level of ['', 'critical', 'medium', 'low']) {
+  for (const status of ['', 'unknown', 'denied', 'failed']) {
+    const expected = buttons.filter(b => (!level || b.dataset.level === level) &&
+      (!status || events[b.dataset.event].dataset.status === status));
+    assert.deepStrictEqual(matches(level,status),expected);
+    if (expected.length) assert.strictEqual(matches(level,status),matches(level,status));
+  }
+}
 play.onclick();
 steps.forEach((button,i)=>{button.onclick(); assert.equal(index,i+2); assert.equal(tick,null)});
 document.back.onclick(); assert.equal(document.activeElement,steps[2]);

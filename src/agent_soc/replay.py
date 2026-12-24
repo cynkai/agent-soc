@@ -239,9 +239,20 @@ const prev = document.querySelector('#prev');
 const next = document.querySelector('#next');
 const reset = document.querySelector('#reset');
 const summary = document.querySelector('[role=status]');
-const matches = (level, status) => findings.filter(b =>
-  (!level || b.dataset.level === level) &&
-  (!status || rows[b.dataset.event].dataset.status === status));
+// Keep each bucket in timeline order for binary search and same-event navigation.
+const buckets = new Map([['/', findings]]);
+let badge = 0;
+findings.forEach((b,j) => {
+  const {event, level} = b.dataset;
+  if (event !== findings[j-1]?.dataset.event) badge = 0;
+  b.dataset.badge = badge++;
+  const status = rows[event].dataset.status;
+  for (const key of [level+'/', '/'+status, level+'/'+status]) {
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(b);
+  }
+});
+const matches = (level, status = '') => buckets.get(level+'/'+status) ?? [];
 for (const option of filter.options) option.textContent += ` (${matches(option.value).length})`;
 for (const option of outcome.options) option.textContent += ` (${matches('',option.value).length})`;
 let visible = findings, selected = -1, start = -1, strip = -1;
@@ -279,11 +290,6 @@ function update(i, target) {
   if (focus === next && next.disabled && !prev.disabled) prev.focus();
   if (focus === prev && prev.disabled && !next.disabled) next.focus();
 }
-let badge = 0;
-findings.forEach((b,j) => {
-  if (b.dataset.event !== findings[j-1]?.dataset.event) badge = 0;
-  b.dataset.badge = badge++;
-});
 function jump(j) {
   pause();
   const fromNavigation = [prev, next].includes(document.activeElement);
