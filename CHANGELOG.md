@@ -11,7 +11,65 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
-## 0.2.0 - Unreleased
+## 0.3.0 - 2026-12-24
+
+### Fixed
+
+- Keep scan and MCP JSON output readable on restrictive stdout encodings
+  instead of failing with Unicode encoding errors ([#79]).
+- Reject incomplete session benchmarks and report actual parsed session and
+  event counts so performance results do not understate work ([#78]).
+- Make `agent-soc sessions` rows readable on limited encodings and handle
+  closed output pipes cleanly ([#77]).
+- Preserve Codex transcript record boundaries and keep patch timestamps in
+  parser order ([#76]).
+- Count aliased audit inputs once before applying latest-scan limits ([#74]).
+- Explain replay hard-link requirements and handle unavailable publication
+  targets safely instead of failing opaquely ([#73]).
+- Search masked replay findings and keep combined severity/status filter
+  counts and navigation consistent ([#72]).
+- Protect scan inputs and stage report and replay writes before publication so
+  failed writes do not clobber existing outputs ([#71]).
+- Recognize a quoted literal display result used as a shell script and treat
+  repeated literal `printf` formats conservatively in shell pipeline evidence
+  ([#69], [#70]).
+- Validate falsy policy fields and report scan configuration failures clearly
+  ([#68]).
+- Mask credential-shaped values in serialized report metadata and warnings
+  ([#67]).
+- Scope inherited tool working directories to the originating session when
+  evaluating workspace-relative actions ([#66]).
+- Identify and mask literal Basic and Bearer HTTP credentials ([#65]).
+- Preserve Codex call correlation when named sessions resume ([#64]).
+- Keep untrusted Markdown report fields from inserting images or splitting
+  table cells ([#63]).
+- Share command URL matching across redaction and destination checks so URL
+  handling stays consistent ([#62]).
+- Mask adjacent secrets before selecting centered evidence excerpts ([#60]).
+- Mask URL credentials before truncating report paths ([#57]).
+- Distinguish Git dry runs, option values and forced refspecs to avoid false
+  history-rewrite findings ([#55]).
+- Detect quoted credential keys and mask complete quoted secret values ([#53]).
+
+### Changed
+
+- GitHub Action: pass audit targets as literal positional paths, preserve
+  non-ASCII and multiline changed-session paths, explain empty change sets in
+  the job summary and report process launch failures without exposing
+  workspace paths ([#54], [#56], [#59], [#61]).
+
+### Docs
+
+- Pin consumer examples to `v0.2.0` and provide a pull-request workflow example
+  ([#52]).
+
+### Tests
+
+- Exercise sdist installs and offline incident replay outside the checkout
+  ([#75]).
+- Run the composite Action against both fixture outcomes in CI ([#58]).
+
+## 0.2.0 - 2026-12-24
 
 ### Added
 
@@ -199,3 +257,32 @@ evidence for risky tool calls.
 [#48]: https://github.com/cynkai/agent-soc/pull/48
 [#49]: https://github.com/cynkai/agent-soc/pull/49
 [#50]: https://github.com/cynkai/agent-soc/pull/50
+[#51]: https://github.com/cynkai/agent-soc/pull/51
+[#52]: https://github.com/cynkai/agent-soc/pull/52
+[#53]: https://github.com/cynkai/agent-soc/pull/53
+[#54]: https://github.com/cynkai/agent-soc/pull/54
+[#55]: https://github.com/cynkai/agent-soc/pull/55
+[#56]: https://github.com/cynkai/agent-soc/pull/56
+[#57]: https://github.com/cynkai/agent-soc/pull/57
+[#58]: https://github.com/cynkai/agent-soc/pull/58
+[#59]: https://github.com/cynkai/agent-soc/pull/59
+[#60]: https://github.com/cynkai/agent-soc/pull/60
+[#61]: https://github.com/cynkai/agent-soc/pull/61
+[#62]: https://github.com/cynkai/agent-soc/pull/62
+[#63]: https://github.com/cynkai/agent-soc/pull/63
+[#64]: https://github.com/cynkai/agent-soc/pull/64
+[#65]: https://github.com/cynkai/agent-soc/pull/65
+[#66]: https://github.com/cynkai/agent-soc/pull/66
+[#67]: https://github.com/cynkai/agent-soc/pull/67
+[#68]: https://github.com/cynkai/agent-soc/pull/68
+[#69]: https://github.com/cynkai/agent-soc/pull/69
+[#70]: https://github.com/cynkai/agent-soc/pull/70
+[#71]: https://github.com/cynkai/agent-soc/pull/71
+[#72]: https://github.com/cynkai/agent-soc/pull/72
+[#73]: https://github.com/cynkai/agent-soc/pull/73
+[#74]: https://github.com/cynkai/agent-soc/pull/74
+[#75]: https://github.com/cynkai/agent-soc/pull/75
+[#76]: https://github.com/cynkai/agent-soc/pull/76
+[#77]: https://github.com/cynkai/agent-soc/pull/77
+[#78]: https://github.com/cynkai/agent-soc/pull/78
+[#79]: https://github.com/cynkai/agent-soc/pull/79
