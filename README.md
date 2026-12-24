@@ -304,7 +304,16 @@ min_severity = "low"
 DESTRUCTIVE_RM = "medium"
 ```
 
-Use `--no-config` to ignore `./.agent-soc.toml`.
+`--config FILE` selects a single policy without merging it with the local file.
+`--no-config` skips automatic discovery only, so an explicit `--config` still
+applies in either argument order. After the file passes validation, a nonempty
+`--workspace` and an explicit `--min-severity` override their respective fields.
+
+An empty workspace string uses the transcript cwd. Severity values are
+`info`, `low`, `medium`, `high`, or `critical`. Invalid TOML, unknown top-level
+keys, wrong field types and invalid severities stop the scan with exit code 1,
+even for fields overridden on the command line. Normal scans report config
+errors on stderr. `--summary` suppresses diagnostics and returns zero counts.
 
 ## How it works
 
