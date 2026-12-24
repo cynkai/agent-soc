@@ -366,6 +366,8 @@ def test_main_no_changed_sessions(tmp_path: Path) -> None:
     assert values["sessions"] == "0"
     assert values["coverage"] == "incomplete"
     assert "Passed" in summary.read_text()
+    assert "no changed session files; nothing to audit" in summary.read_text()
+    assert "README.md" not in summary.read_text()
 
 
 def test_main_requires_path_when_changed_disabled(tmp_path: Path) -> None:

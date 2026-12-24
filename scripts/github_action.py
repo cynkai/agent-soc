@@ -26,6 +26,8 @@ FAIL_ON_CHOICES = ("none",) + SEVERITIES
 # Transcript and database formats accepted by ``agent-soc scan``.
 SESSION_SUFFIXES = (".jsonl", ".jsonl.zst", ".db", ".sqlite", ".sqlite3")
 
+NO_CHANGES = "no changed session files; nothing to audit"
+
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_FINDINGS = 2
@@ -247,11 +249,11 @@ def _coverage_details(counts: Mapping[str, object]) -> str:
 
 
 def render_summary(
-    counts: Mapping[str, object], fail_on: str, exit_code: int
+    counts: Mapping[str, object], fail_on: str, exit_code: int, *, no_changes: bool = False
 ) -> str:
     """Markdown job summary built from aggregate counts only."""
     if exit_code == EXIT_OK:
-        result = "Passed"
+        result = f"Passed: {NO_CHANGES}" if no_changes else "Passed"
     elif exit_code == EXIT_FINDINGS:
         result = f"Failed: a finding reached `{fail_on}`"
     else:
@@ -303,7 +305,8 @@ def write_outputs(stream: TextIO, counts: Mapping[str, object], exit_code: int) 
 
 
 def publish(
-    env: Mapping[str, str], counts: Mapping[str, object], fail_on: str, exit_code: int
+    env: Mapping[str, str], counts: Mapping[str, object], fail_on: str, exit_code: int,
+    *, no_changes: bool = False,
 ) -> None:
     output_path = env.get("GITHUB_OUTPUT")
     if output_path:
@@ -312,7 +315,7 @@ def publish(
     summary_path = env.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as stream:
-            stream.write(render_summary(counts, fail_on, exit_code))
+            stream.write(render_summary(counts, fail_on, exit_code, no_changes=no_changes))
 
 
 def main(
@@ -343,8 +346,8 @@ def main(
         targets = session_files(names)
         if not targets:
             counts = empty_counts()
-            publish(env, counts, inputs.fail_on, EXIT_OK)
-            print("agent-soc action: no changed session files; nothing to audit", file=out)
+            publish(env, counts, inputs.fail_on, EXIT_OK, no_changes=True)
+            print(f"agent-soc action: {NO_CHANGES}", file=out)
             return EXIT_OK
 
     result = run(
