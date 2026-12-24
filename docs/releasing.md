@@ -1,8 +1,9 @@
 # Releasing agent-soc
 
-Status: release preparation is complete; nothing has been published to PyPI
-yet. The owner approved PyPI publishing. Only the owner performs the steps
-that need credentials, account access or GitHub/PyPI settings.
+Status: release preparation is complete; trusted publishing (OIDC) is the
+chosen upload method, the GitHub `pypi` environment now exists, and nothing
+has been uploaded to PyPI yet. Only the owner performs the steps that need
+credentials, account access or PyPI settings.
 
 - Distribution name: `agent-soc`
 - Import package: `agent_soc`
@@ -47,23 +48,24 @@ Do these once, before the first release.
 
 1. **PyPI account.** Create or use a PyPI account with 2FA enabled and
    access to the `agent-soc` project name.
-2. **Choose one upload method.**
-   - **Trusted publishing (recommended, no long-lived token).** On PyPI:
-     *Your projects* → *Publishing* → *Add a pending publisher* with
-     project `agent-soc`, owner `cynkai`, repository `agent-soc`,
-     workflow `release.yml`, environment `pypi`. Then in GitHub:
-     *Settings* → *Environments* → create `pypi` (optionally add yourself
-     as a required reviewer, so an upload waits for approval).
-   - **API token.** On PyPI: *Account settings* → *API tokens* → create a
-     token (an account token works for the first upload; a project-scoped
-     token afterwards). In GitHub: *Settings* → *Secrets and variables* →
-     *Actions* → new repository secret `PYPI_API_TOKEN`.
+2. **Trusted publishing (chosen, no long-lived token).** The GitHub
+   `pypi` environment already exists (optionally add yourself as a
+   required reviewer so an upload waits for approval). On PyPI, the owner
+   still needs to add the pending publisher: *Your projects* →
+   *Publishing* → *Add a pending publisher* with project `agent-soc`,
+   owner `cynkai`, repository `agent-soc`, workflow `release.yml`,
+   environment `pypi`. Nothing has been uploaded to PyPI yet.
+   - **API token fallback (not chosen).** Only if trusted publishing is
+     unavailable: on PyPI create an API token (*Account settings* → *API
+     tokens*; an account token works for the first upload, a project-scoped
+     token afterwards). In GitHub add repository secret `PYPI_API_TOKEN`.
      The workflow prefers the token when both methods are configured.
 3. **Permissions.** Confirm you can push tags and dispatch workflows in
    `cynkai/agent-soc`.
 
-No token, account or environment is needed in the repository for the
-trusted-publishing path; nothing is configured by this change.
+No PyPI token or secret is required for the chosen trusted-publishing path;
+the owner still needs to configure the PyPI-side pending publisher before
+the first upload.
 
 ## Each release
 
@@ -140,8 +142,11 @@ upload step and does not replace the old files.
 ## What remains for the owner
 
 - Create or confirm the PyPI account with 2FA.
-- Configure trusted publishing on PyPI and the `pypi` GitHub environment,
-  or add the `PYPI_API_TOKEN` secret.
+- Add the PyPI pending publisher for trusted publishing (project
+  `agent-soc`, owner `cynkai`, repository `agent-soc`, workflow
+  `release.yml`, environment `pypi`). The GitHub `pypi` environment
+  already exists; nothing has been uploaded to PyPI yet.
 - Decide the first release version and date, merge the version bump, tag
-  `vX.Y.Z`, dispatch the workflow, and verify the PyPI page.
+  `vX.Y.Z`, dispatch the Release workflow (dry run first), and verify the
+  PyPI page.
 - Decide separately whether the npm name should be claimed.
