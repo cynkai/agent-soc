@@ -1618,34 +1618,39 @@ def _literal_display_script(words: list[str]) -> str | None:
             return None
         return " ".join(args)
     if base == "printf":
-        i = 1
-        while i < len(words) and words[i].startswith("-"):
-            i += 1
-        args = words[i:]
+        args = words[2:] if words[1:2] == ["--"] else words[1:]
         if not args or any(_SUBSTITUTION in arg for arg in args):
             return None
-        fmt = args[0]
-        values = args[1:]
-        if re.search(r"%(?![s%])", fmt):
+        if args[0].startswith("-") and words[1] != "--":
             return None
-        parts = fmt.split("%s")
-        if len(parts) - 1 != len(values):
-            if len(parts) == 1:
-                values = []
-            else:
-                return None
-        out: list[str] = []
-        for index, part in enumerate(parts):
-            out.append(part)
-            if index < len(values):
-                out.append(values[index])
-        script = "".join(out).replace("%%", "%")
-        return (
-            script.replace("\\n", "\n")
-            .replace("\\r", "\n")
-            .replace("\\t", " ")
-        )
+        return _literal_printf(args[0], args[1:])
     return None
+
+
+def _literal_printf(fmt: str, values: list[str]) -> str | None:
+    """Interpret only literal format escapes, %% and %s, without executing shell code."""
+    escapes = {r"\n": "\n", r"\t": "\t", r"\r": "\r", "\\\\": "\\", "%%": "%"}
+    parts: list[str | None] = []
+    for token in re.findall(r"[%\\][\s\S]?|[^%\\]+", fmt):
+        if token == "%s":
+            parts.append(None)
+        elif token[0] in "%\\" and token not in escapes:
+            return None
+        else:
+            parts.append(escapes.get(token, token))
+
+    slots = parts.count(None)
+    # printf reuses the format until all values are consumed. Bound extra
+    # literal output so many small arguments cannot amplify a large format.
+    repeats = max(1, (len(values) + slots - 1) // slots) if slots else 1
+    if (repeats - 1) * len(fmt) > 65536:
+        return None
+    remaining = iter(values)
+    out = []
+    for _ in range(repeats):
+        for part in parts:
+            out.append(next(remaining, "") if part is None else part)
+    return "".join(out)
 
 
 def _shell_invocation(words: list[str]) -> list[str] | None:

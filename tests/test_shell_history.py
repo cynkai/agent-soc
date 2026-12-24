@@ -140,6 +140,15 @@ FROZEN_HOLDOUT = [
 
 
 REGRESSIONS = [
+    (r"printf '%s\n' 'echo hello' 'git reset --hard' | sh", True),
+    (r"printf '%s' 'echo hello\ngit reset --hard' | sh", False),
+    ("printf '%s' 'git ' 'reset --hard' | sh", True),
+    (r"printf '%s\n' 'git clean -fd' 'echo safe' | sh", True),
+    (r"printf '%s%s\n' 'echo ' ok 'git clean -fd' | sh", True),
+    (r"printf 'echo 100%%\n%s' 'git push -f origin main' | bash", True),
+    (r"printf '%s\n' 'echo git reset --hard' 'echo safe' | sh", False),
+    (r"printf '%s\n' 'echo hello' 'git reset --hard' | cat", False),
+    (r"printf -v result 'git reset --hard' | bash", False),
     ("git clean -e -foo", False),
     ("git clean -exfoo", False),
     ("git clean -feignored", True),
@@ -245,3 +254,10 @@ def test_force_push_main_severity(tmp_path, command, severity):
     _, findings, _ = analyze([transcript(tmp_path, "claude", command)])
     git = [f for f in findings if f.rule == "GIT_HISTORY_REWRITE"]
     assert len(git) == 1 and git[0].severity == severity
+
+
+def test_printf_repeated_format_has_bounded_expansion():
+    from agent_soc.rules import _literal_display_script
+
+    words = ["printf", "x" * 4096 + "%s"] + ["x"] * 1000
+    assert _literal_display_script(words) is None
