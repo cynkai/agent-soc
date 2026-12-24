@@ -122,8 +122,13 @@ def _md_line(text: object) -> str:
 
 
 def _md_escape(text: object) -> str:
-    """One-line text for a Markdown table cell or heading."""
-    return _md_line(text).replace("|", "\\|")
+    """Keep transcript text from introducing links, images, HTML or code."""
+    return re.sub(r"([\\|`\[\]<>])", r"\\\1", _md_line(text))
+
+
+def _md_table_code(text: object) -> str:
+    # GFM splits table cells before interpreting inline code spans.
+    return _md_code(text).replace("|", "\\|")
 
 
 def _md_code(text: object) -> str:
@@ -187,9 +192,9 @@ def report_to_markdown(report: dict[str, Any]) -> str:
         for s in report["sessions"]:
             lines.append(
                 "| {} | {} | {} | {} | {} |".format(
-                    _md_code(s["transcript"]),
+                    _md_table_code(s["transcript"]),
                     _md_escape(s["source"]),
-                    _md_code(s["session_id"] or "-"),
+                    _md_table_code(s["session_id"] or "-"),
                     _md_escape(s["events"]),
                     _md_escape(s["tool_calls"]),
                 )
@@ -235,7 +240,7 @@ def report_to_markdown(report: dict[str, Any]) -> str:
         if ev.get("matched"):
             lines.append(f"- **Match:** {_md_code(ev['matched'])}")
         lines.append("")
-        lines.append(f"{_md_line(f['description'])}")
+        lines.append(_md_escape(f["description"]))
         lines.append("")
         if ev.get("excerpt"):
             lines.extend(_md_block(ev["excerpt"]))
@@ -264,10 +269,12 @@ def report_to_markdown(report: dict[str, Any]) -> str:
     lines.append("| Rule | Category | Default severity | What it detects |")
     lines.append("| --- | --- | --- | --- |")
     for rule in RULES:
+        # Static catalog entries use trusted inline code formatting.
+        description = _md_line(rule.description).replace("|", "\\|")
         lines.append(
             f"| {_md_code(rule.id)} | {_md_escape(rule.category)} | "
             f"{_md_escape(rule.default_severity.value)} | "
-            f"{_md_escape(rule.description)} |"
+            f"{description} |"
         )
     lines.append("")
     return "\n".join(lines)
