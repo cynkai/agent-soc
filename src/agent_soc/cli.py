@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
+import unicodedata
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Sequence
@@ -58,16 +60,43 @@ def _load_policy(args: argparse.Namespace) -> Policy:
     return policy
 
 
+def _display(text: str) -> str:
+    """Keep human output readable on streams with a limited character set."""
+    encoding = getattr(sys.stdout, "encoding", None)
+    if not encoding or text.isascii():
+        return text
+    try:
+        text.encode(encoding)
+    except UnicodeEncodeError:
+        return text.encode(encoding, "backslashreplace").decode(encoding)
+    return text
+
+
+def _session_row(rec: dict, columns: int | None) -> str:
+    # A filename may contain line breaks, terminal controls or bidi overrides.
+    path = "".join(
+        ascii(c)[1:-1] if unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"}
+        or unicodedata.bidirectional(c) in {"LRE", "RLE", "LRO", "RLO", "PDF", "LRI", "RLI", "FSI", "PDI"}
+        else c for c in rec["transcript"]
+    )
+    path = _display(path)
+    metadata = f"{rec['modified_at']}  {rec['bytes']:>9} B  {rec['source']}"
+    row = f"{metadata}  {path}"
+    if columns and sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in row) > columns:
+        return f"{rec['modified_at']}\n  {rec['bytes']} B  {rec['source']}\n  {path}"
+    return row
+
+
 def _print_rules(as_json: bool) -> None:
     rules = rules_as_dicts()
     if as_json:
         print(json.dumps(rules, indent=2, ensure_ascii=False))
         return
-    print(f"{TOOL_NAME} {__version__} — built-in rules\n")
+    print(_display(f"{TOOL_NAME} {__version__} — built-in rules\n"))
     for r in rules:
-        print(f"{r['id']}  [{r['default_severity']}]  ({r['category']})")
-        print(f"  {r['description']}")
-        print(f"  limitation: {r['limitations']}")
+        print(_display(f"{r['id']}  [{r['default_severity']}]  ({r['category']})"))
+        print(_display(f"  {r['description']}"))
+        print(_display(f"  limitation: {r['limitations']}"))
         print()
 
 
@@ -83,7 +112,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     sessions = [demo()]
     report = build_report(sessions, run_rules(sessions, Policy()), warnings=[])
     print("Synthetic demo: no local sessions read or sample commands executed.")
-    print(report_to_markdown(report))
+    print(_display(report_to_markdown(report)))
     print("Ready for a local audit? List file metadata only: agent-soc sessions --source all")
     print('Choose a trusted file: agent-soc scan "PATH" (replace PATH with its full path).')
     print("An OpenCode database can include multiple sessions. Keep paths and reports private.")
@@ -131,8 +160,9 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         print("Clear --search and retry." if args.search else _source_hint(args.source))
         return EXIT_OK
     print(f"{_SOURCE_LABEL[args.source]} transcripts (metadata only):")
+    columns = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
     for rec in records:
-        print(f"{rec['modified_at']}  {rec['bytes']:>9} B  {rec['source']}  {rec['transcript']}")
+        print(_session_row(rec, columns))
     print('\nScan a trusted file: agent-soc scan "PATH" (replace PATH with its full path).')
     print("Scanning a database includes all its sessions. Keep reports private.")
     return EXIT_OK
@@ -267,7 +297,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                   "separate from inputs and configuration.", file=sys.stderr)
             return EXIT_ERROR
     if not args.quiet:
-        sys.stdout.write(js if args.format == "json" else md)
+        sys.stdout.write(js if args.format == "json" else _display(md))
 
     for warning in warnings:
         print(f"agent-soc: warning: {warning}", file=sys.stderr)
@@ -473,7 +503,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _run(argv: Sequence[str] | None) -> int:
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     options = argv[:argv.index("--")] if "--" in argv else argv
@@ -487,10 +517,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not getattr(args, "command", None):
         parser.print_help()
         return EXIT_OK
+    return int(args.func(args))
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    code = EXIT_OK
     try:
-        return int(args.func(args))
-    except BrokenPipeError:  # pragma: no cover - piping to head/less
-        return EXIT_OK
+        try:
+            code = _run(argv)
+            return code
+        finally:
+            # Include argparse exits and small writes buffered until shutdown.
+            if argv is None and sys.stdout is not None:
+                sys.stdout.flush()
+    except BrokenPipeError:
+        if argv is None and sys.stdout is sys.__stdout__:
+            # Prevent a second flush at interpreter shutdown (exit status 120).
+            with open(os.devnull, "w") as sink:
+                os.dup2(sink.fileno(), sys.stdout.fileno())
+        return code
     except KeyboardInterrupt:  # pragma: no cover
         return 130
 
