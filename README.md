@@ -323,6 +323,14 @@ outbound network connections; `mcp` only speaks JSON-RPC over stdio.
 
 ## Limitations
 
+JSONL detection and parsing each read up to **256 MiB per file** after
+decompression (including line endings), plus a one-byte EOF probe. Each
+record may contain **8 MiB** of UTF-8 bytes excluding its line ending.
+At either limit, only complete records within budget are audited and the
+remaining input is skipped. A limit breach produces an incomplete audit.
+Use `scan --strict-coverage` to fail on partial or skipped input. These
+limits include Codex `.jsonl.zst` and do not cap SQLite or total process memory.
+
 Read these before relying on a report:
 
 - **Pattern-based secrets only.** Known credential prefixes and simple
