@@ -171,3 +171,23 @@ def test_codex_late_exit_across_compressed_frames(tmp_path):
     assert [(c.session_id, c.outcome) for c in codex(path).tool_calls] == [
         ("a", "failed"), ("b", "completed"),
     ]
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_interleaved_call_directories(tmp_path, provider):
+    from agent_soc.parsers import ClaudeCodeParser
+    from agent_soc.parsers.agents import codex
+
+    rows = []
+    for n, (sid, cwd) in enumerate([
+        ("a", "/alpha"), ("b", None), ("b", "/beta"), ("a", None), ("b", None),
+    ]):
+        segment = list(records(provider, [("session", sid), (str(n), "call")]))
+        if cwd:
+            metadata = segment[0]["payload"] if provider == "codex" else segment[0]
+            metadata["cwd"] = cwd
+        rows.extend(segment)
+    path = tmp_path / "sessions.jsonl"
+    path.write_text("\n".join(map(json.dumps, rows)))
+    session = codex(path) if provider == "codex" else ClaudeCodeParser().parse(path)
+    assert [c.cwd for c in session.tool_calls] == ["/alpha", None, "/beta", "/alpha", "/beta"]
