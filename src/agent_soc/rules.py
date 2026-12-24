@@ -1772,11 +1772,12 @@ def _git_actions(command: str, depth: int = 0) -> frozenset[str]:
     return frozenset(actions)
 
 
+# Closing brackets may be part of a redaction marker or IPv6 authority.
+_COMMAND_URL_RE = re.compile(r"(?i)https?://[^\s'\"<>)]+")
+
+
 def _redact_command(command: str, max_len: int = 180) -> str:
-    urls = list(re.finditer(r"https?://[^\s'\"<>)\]]+", command))
-    redacted = command
-    for m in reversed(urls):
-        redacted = redacted[: m.start()] + redact_url(m.group(0)) + redacted[m.end() :]
+    redacted = _COMMAND_URL_RE.sub(lambda match: redact_url(match[0]), command)
     return redact_text(redacted, max_len=max_len)
 
 
@@ -1941,16 +1942,13 @@ class _CommandRedactor:
     raw offsets through the accumulated length delta keeps each excerpt cheap.
     """
 
-    # Closing brackets may be part of a redaction marker or IPv6 authority.
-    _URL_RE = re.compile(r"(?i)https?://[^\s'\"<>)]+")
-
     def __init__(self, command: str, max_len: int = 180) -> None:
         self._max_len = max_len
         pieces: list[str] = []
         self._deltas: list[tuple[int, int]] = []
         last = 0
         shift = 0
-        for m in self._URL_RE.finditer(command):
+        for m in _COMMAND_URL_RE.finditer(command):
             pieces.append(command[last : m.start()])
             replacement = redact_url(m.group(0))
             shift += len(replacement) - (m.end() - m.start())
@@ -1969,12 +1967,12 @@ class _CommandRedactor:
 
 
 def _extract_hosts(text: str) -> list[str]:
-    hosts: list[str] = []
-    for m in re.finditer(r"https?://[^\s'\"<>)\]]+", text):
+    hosts: dict[str, None] = {}
+    for m in _COMMAND_URL_RE.finditer(text):
         host = _host_of(m.group(0))
-        if host and host not in hosts:
-            hosts.append(host)
-    return hosts
+        if host:
+            hosts[host] = None
+    return list(hosts)
 
 
 def _host_of(url: str) -> str | None:
