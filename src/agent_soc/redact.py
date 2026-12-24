@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import os
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
@@ -77,6 +78,22 @@ _GENERIC_CREDENTIAL_RE = re.compile(
     r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
     r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
 )
+
+_AUTHORIZATION_RE = re.compile(
+    r"""(?i)\b(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?"""
+    r"(?:basic|bearer)[ \t]+([a-z0-9._~+/-]{8,}=*)"
+)
+
+
+def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity]]:
+    for header in _AUTHORIZATION_RE.finditer(text):
+        start, end = header.span(1)
+        yield start, end, "authorization", Severity.HIGH
+    for assignment in _GENERIC_CREDENTIAL_RE.finditer(text):
+        start, end = assignment.span(assignment.lastindex)
+        if end - start >= 8:
+            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM
+
 
 _PEM_MARKER_RE = re.compile(
     r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
@@ -197,18 +214,16 @@ def find_secrets(text: str) -> list[SecretMatch]:
                     masked=_mask_value(value),
                 )
             )
-    for m in _GENERIC_CREDENTIAL_RE.finditer(text):
-        value = m[m.lastindex]
-        if len(value) < 8 or _is_placeholder(value):
+    for vs, ve, name, severity in _credential_spans(text):
+        if _is_placeholder(text[vs:ve]):
             continue
-        vs, ve = m.span(m.lastindex)
         if overlaps(vs, ve):
             continue
         keep(vs, ve)
         matches.append(
             SecretMatch(
-                name=GENERIC_CREDENTIAL_NAME,
-                severity=Severity.MEDIUM,
+                name=name,
+                severity=severity,
                 start=vs,
                 end=ve,
                 masked="[REDACTED]",
@@ -224,10 +239,7 @@ def mask_for_excerpts(text: str, matches: list[SecretMatch]) -> tuple[str, list[
     spans.extend((start, end, "private_key_block") for start, end in _pem_spans(text))
     # A credential may contain a more specific token, or be a placeholder
     # suppressed by detection. Its entire value still needs masking.
-    for assignment in _GENERIC_CREDENTIAL_RE.finditer(text):
-        start, end = assignment.span(assignment.lastindex)
-        if end - start >= 8:
-            spans.append((start, end, "credential"))
+    spans.extend((start, end, name) for start, end, name, _ in _credential_spans(text))
 
     pieces = []
     offsets = []
@@ -291,6 +303,9 @@ def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None
     # Replacing CR/LF/TAB is length-preserving, so slice first then normalize.
     snippet = text[start:end].replace("\r", " ").replace("\n", " ").replace("\t", " ")
     snippet = _mask_pem_blocks(snippet)
+    snippet = _AUTHORIZATION_RE.sub(
+        lambda m: m[0][:m.start(1) - m.start()] + "[REDACTED:authorization]", snippet
+    )
     for pattern in SECRET_PATTERNS:
         snippet = pattern.regex.sub(
             lambda m, name=pattern.name: f"[REDACTED:{name}]", snippet
