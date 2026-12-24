@@ -394,7 +394,7 @@ data are committed.
 Competitive research, the gap this project targets, transcript format notes,
 and distribution rationale live in [`docs/RESEARCH.md`](https://github.com/cynkai/agent-soc/blob/main/docs/RESEARCH.md).
 
-Releases are built and published manually; the owner runbook is
+The 0.2.0 source version is unreleased. See the release runbook in
 [`docs/releasing.md`](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md).
 
 ## License

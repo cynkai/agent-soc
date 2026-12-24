@@ -1,7 +1,6 @@
 name: agent-soc session audit
 description: >-
-  Audit AI coding agent session transcripts with agent-soc and publish aggregate
-  finding counts. Runs locally on the runner; no transcripts are uploaded.
+  Audit AI coding agent sessions for security risks, exposed secrets, and suspicious commands. Runs locally.
 author: cynkai
 branding:
   icon: shield

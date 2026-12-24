@@ -5,7 +5,7 @@ license: MIT
 compatibility: Requires Python 3.10+ and the `agent-soc` CLI (`pip install git+https://github.com/cynkai/agent-soc.git` or `pip install .` from a checkout).
 metadata:
   author: cynkai
-  version: "0.1.0"
+  version: "0.2.0"
 ---
 
 # agent-soc — session security audit

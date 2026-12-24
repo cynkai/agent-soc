@@ -11,9 +11,7 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
-## 0.1.0 - 2026-12-24
-
-First public release.
+## 0.2.0 - Unreleased
 
 ### Added
 
@@ -68,9 +66,18 @@ First public release.
   events) ([#38]).
 - Rule evaluation is 74-77% faster on synthetic benchmarks through shared
   shell analysis and bounded memoization, with identical findings ([#41]).
+- Shortened the action description for Marketplace and updated workflow
+  dependencies and setup-python metadata checks ([#40], [#44]).
+- Limit JSONL detection and parsing to 256 MiB of decoded data per file
+  and 8 MiB per record ([#45]).
+- Stream replay shortcuts through a bounded spool, index findings for
+  repeated filters and return focus to the selected finding with Escape
+  ([#46], [#48], [#49]).
 
 ### Fixed
 
+- Retain completed Codex records and flag truncated Zstandard frames ([#47]).
+- Use parser diagnostics consistently for scan coverage across reports ([#50]).
 - Explicit `chmod` grants are detected and later revocations are accounted
   for ([#8]).
 - Chained `chmod` actions are evaluated in order ([#10]).
@@ -102,6 +109,7 @@ First public release.
 
 ### Docs
 
+- Added this changelog ([#43]).
 - README comparison of diff review and transcript review, with refreshed demo
   screenshots ([#9]).
 - Explained replay keyboard navigation and shared event counts on small
@@ -131,11 +139,15 @@ First public release.
   `session_v2`/`session_part` tables are not parsed yet. Live OpenCode reads
   with WAL or journal sidecars are best-effort and may race a concurrent
   writer.
-- Work remains linear in transcript size: very large transcripts cost
-  proportional time and memory, and `.jsonl.zst` decompression is not
-  size-capped.
+- JSONL limits can leave large sessions partially scanned.
 - agent-soc reads and reports on sessions; it does not prevent actions or
   sandbox the agent.
+
+## 0.1.0 - 2026-12-23
+
+The [original tag](https://github.com/cynkai/agent-soc/tree/v0.1.0) provides
+local Claude Code JSONL audits through the CLI and MCP server, with masked
+evidence for risky tool calls.
 
 [#1]: https://github.com/cynkai/agent-soc/pull/1
 [#2]: https://github.com/cynkai/agent-soc/pull/2
@@ -176,5 +188,14 @@ First public release.
 [#37]: https://github.com/cynkai/agent-soc/pull/37
 [#38]: https://github.com/cynkai/agent-soc/pull/38
 [#39]: https://github.com/cynkai/agent-soc/pull/39
+[#40]: https://github.com/cynkai/agent-soc/pull/40
 [#41]: https://github.com/cynkai/agent-soc/pull/41
 [#42]: https://github.com/cynkai/agent-soc/pull/42
+[#43]: https://github.com/cynkai/agent-soc/pull/43
+[#44]: https://github.com/cynkai/agent-soc/pull/44
+[#45]: https://github.com/cynkai/agent-soc/pull/45
+[#46]: https://github.com/cynkai/agent-soc/pull/46
+[#47]: https://github.com/cynkai/agent-soc/pull/47
+[#48]: https://github.com/cynkai/agent-soc/pull/48
+[#49]: https://github.com/cynkai/agent-soc/pull/49
+[#50]: https://github.com/cynkai/agent-soc/pull/50
