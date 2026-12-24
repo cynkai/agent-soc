@@ -18,6 +18,7 @@ from .catalog import (
     default_opencode_db,
     list_sessions,
 )
+from .outputs import write_reports
 from .parsers.bounded import LIMIT_WARNING
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
@@ -55,13 +56,6 @@ def _load_policy(args: argparse.Namespace) -> Policy:
     if getattr(args, "min_severity", None):
         policy.min_severity = Severity.parse(args.min_severity)
     return policy
-
-
-def _write_text(path: str, content: str) -> None:
-    p = Path(path).expanduser()
-    if p.parent and str(p.parent) not in ("", "."):
-        p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content, encoding="utf-8")
 
 
 def _print_rules(as_json: bool) -> None:
@@ -260,10 +254,18 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     md = report_to_markdown(report)
     js = report_to_json(report)
 
-    if args.json_out:
-        _write_text(args.json_out, js)
-    if args.md_out:
-        _write_text(args.md_out, md)
+    if args.json_out is not None or args.md_out is not None:
+        try:
+            inputs = list(files)
+            if args.config:
+                inputs.append(Path(args.config).expanduser())
+            elif not args.no_config and Path(".agent-soc.toml").is_file():
+                inputs.append(Path(".agent-soc.toml"))
+            write_reports(inputs, [(args.json_out, js), (args.md_out, md)])
+        except (OSError, ValueError, RuntimeError):
+            print("agent-soc: cannot write reports. Choose distinct writable files "
+                  "separate from inputs and configuration.", file=sys.stderr)
+            return EXIT_ERROR
     if not args.quiet:
         sys.stdout.write(js if args.format == "json" else md)
 
