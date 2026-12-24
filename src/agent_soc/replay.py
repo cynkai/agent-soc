@@ -16,7 +16,7 @@ from .rules import RULES, run_rules
 
 STATUSES = ("completed", "failed", "denied", "pending", "unknown")
 
-# Rows are spooled so the finished page never has to exist in memory; past the
+# Rows and finding shortcuts are spooled so the finished page never has to exist in memory; past the
 # limit the spool moves to an anonymous temporary file.
 SPOOL_LIMIT = 8 * 1024 * 1024
 COPY_CHUNK = 64 * 1024
@@ -62,20 +62,22 @@ def render(sessions, synthetic=False, incomplete=False):
 def render_into(out, sessions, synthetic=False, warnings=()):
     """Write the replay page to `out` without holding it in memory.
 
-    Rows go through a bounded spool because the header (event and finding
+    Rows and finding shortcuts use separate bounded spools because the header (event and finding
     counts) and the shortcut template are only complete after every session has
     been rendered. Sessions can be a lazy iterator, so only one parsed session
     is alive at a time.
     """
-    jumps = []
     advice = {r.id: r.remediation for r in RULES}
     advice["DESTRUCTIVE_RM"] = "Check whether any paths were deleted and verify backups."
     total = 0
     count = 0
-    rows = tempfile.SpooledTemporaryFile(
-        max_size=SPOOL_LIMIT, mode="w+", encoding="utf-8", newline=""
-    )
-    try:
+
+    def spool():
+        return tempfile.SpooledTemporaryFile(
+            max_size=SPOOL_LIMIT, mode="w+", encoding="utf-8", newline=""
+        )
+
+    with spool() as rows, spool() as jumps:
         for number, session in enumerate(sessions, 1):
             alerts = defaultdict(list)
             for finding in run_rules([session], Policy()):
@@ -92,7 +94,7 @@ def render_into(out, sessions, synthetic=False, warnings=()):
                 badges = ""
                 for flag in flags:
                     line = int(flag.evidence.line)
-                    jumps.append(f'<button data-event="{count}" data-level="{flag.severity.value}">'
+                    jumps.write(f'<button data-event="{count}" data-level="{flag.severity.value}">'
                                  f'S{number} L{line} · {escape(flag.rule)} · {status}</button>')
                     reason = {
                         "EXTERNAL_DATA_TRANSFER": "An outbound command includes a data payload.",
@@ -115,13 +117,14 @@ def render_into(out, sessions, synthetic=False, warnings=()):
         out.write("<main>")
         out.write(f"<h1>{title}</h1>{count} events · {total} findings{warning}")
         out.write(GUIDE if synthetic else "")
-        out.write('<template>' + "".join(jumps) + '</template>')
+        out.write("<template>")
+        jumps.seek(0)
+        shutil.copyfileobj(jumps, out, COPY_CHUNK)
+        out.write("</template>")
         out.write(CONTROLS)
         rows.seek(0)
         shutil.copyfileobj(rows, out, COPY_CHUNK)
         out.write(FOOT)
-    finally:
-        rows.close()
 
 
 def replay(args):
