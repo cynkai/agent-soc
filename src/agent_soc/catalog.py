@@ -38,6 +38,18 @@ def default_opencode_db() -> Path:
     return candidates[0]
 
 
+def _has_type(path: Path, kind: int) -> bool:
+    try:
+        return stat.S_IFMT(path.stat().st_mode) == kind
+    except OSError:
+        return False
+
+
+def file_identity(path: Path, info: os.stat_result) -> tuple[int, int] | str:
+    """Match hard links too, falling back to resolved paths without inode support."""
+    return (info.st_dev, info.st_ino) if info.st_ino else str(path.resolve())
+
+
 def _mtime_ns(path: Path) -> int:
     try:
         return path.lstat().st_mtime_ns
@@ -48,9 +60,9 @@ def _mtime_ns(path: Path) -> int:
 def discover_claude_sessions(claude_dir: str | Path | None = None) -> list[Path]:
     """Return Claude Code transcript paths, newest first. Metadata only."""
     root = Path(os.path.expanduser(str(claude_dir or DEFAULT_CLAUDE_DIR)))
-    if not root.is_dir():
+    if not _has_type(root, stat.S_IFDIR):
         return []
-    files = [p for p in root.rglob("*.jsonl") if p.is_file()]
+    files = [p for p in root.rglob("*.jsonl") if _has_type(p, stat.S_IFREG)]
     files.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
     return files
 
@@ -58,11 +70,11 @@ def discover_claude_sessions(claude_dir: str | Path | None = None) -> list[Path]
 def discover_codex_sessions(codex_dir: str | Path | None = None) -> list[Path]:
     """Return Codex rollout paths (JSONL / JSONL.zst), newest first."""
     root = Path(os.path.expanduser(str(codex_dir or DEFAULT_CODEX_DIR)))
-    if not root.is_dir():
+    if not _has_type(root, stat.S_IFDIR):
         return []
     files = [
         p for p in root.rglob("*")
-        if p.is_file() and p.name.endswith((".jsonl", ".jsonl.zst"))
+        if _has_type(p, stat.S_IFREG) and p.name.endswith((".jsonl", ".jsonl.zst"))
     ]
     files.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
     return files
@@ -79,12 +91,12 @@ def resolve_opencode_db_paths(opencode_db: str | Path | None = None) -> list[Pat
     ``XDG_DATA_HOME`` / ``~/.local/share/opencode/opencode.db``.
     """
     raw = Path(os.path.expanduser(str(opencode_db))) if opencode_db is not None else default_opencode_db()
-    if raw.is_file():
+    if _has_type(raw, stat.S_IFREG):
         return [raw]
-    if raw.is_dir():
+    if _has_type(raw, stat.S_IFDIR):
         found = [
             p for p in raw.rglob("*")
-            if p.is_file() and p.name.lower().endswith(OPENCODE_DB_SUFFIXES)
+            if _has_type(p, stat.S_IFREG) and p.name.lower().endswith(OPENCODE_DB_SUFFIXES)
         ]
         found.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
         return found
@@ -114,14 +126,18 @@ def discover_latest(
     if source in ("opencode", "all"):
         found.extend(discover_opencode_dbs(opencode_db))
     # Deduplicate while preserving newest-first order.
-    seen: set[str] = set()
+    seen: set[tuple[int, int] | str] = set()
     ordered: list[tuple[int, str, Path]] = []
     for path in found:
-        key = str(path.resolve()) if path.exists() else str(path)
+        try:
+            key = file_identity(path, path.stat())
+            resolved = str(path.resolve())
+        except OSError:
+            continue
         if key in seen:
             continue
         seen.add(key)
-        ordered.append((_mtime_ns(path), key, path))
+        ordered.append((_mtime_ns(path), resolved, path))
     ordered.sort(key=lambda row: (-row[0], row[1]))
     return [path for _, _, path in ordered]
 

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import sqlite3
+import stat
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -19,6 +21,7 @@ from .catalog import (
     discover_codex_sessions,
     discover_latest,
     discover_opencode_dbs,
+    file_identity,
 )
 from .models import Finding, Session
 from .parsers import ClaudeCodeParser, ParseError, detect_claude_code
@@ -46,30 +49,39 @@ __all__ = [
 def expand_inputs(paths: list[str]) -> list[Path]:
     """Expand files and directories into transcript paths (deduplicated)."""
     result: list[Path] = []
-    seen: set[str] = set()
+    seen: set[tuple[int, int] | str] = set()
     for raw in paths:
         p = Path(os.path.expanduser(raw))
         if not p.exists():
             raise FileNotFoundError(f"path not found: {raw}")
+        directory = p.is_dir()
         candidates = (
             sorted(
                 f
                 for f in p.rglob("*")
                 if f.name.endswith((".jsonl", ".jsonl.zst")) or f.name == "opencode.db"
             )
-            if p.is_dir()
+            if directory
             else [p]
         )
-        if p.is_dir() and not candidates:
-            raise FileNotFoundError(f"no supported transcripts under directory: {raw}")
+        found = False
         for child in candidates:
-            if not child.is_file():
+            try:
+                info = child.stat()
+            except OSError as exc:
+                if directory and exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                    continue
+                raise
+            if not stat.S_ISREG(info.st_mode):
                 continue
-            key = str(child.resolve())
+            found = True
+            key = file_identity(child, info)
             if key in seen:
                 continue
             seen.add(key)
             result.append(child)
+        if directory and not found:
+            raise FileNotFoundError(f"no supported transcripts under directory: {raw}")
     return result
 
 
