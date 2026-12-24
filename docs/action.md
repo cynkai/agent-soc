@@ -6,6 +6,9 @@ aggregate finding counts to the job summary and step outputs. It uploads no
 transcripts and sends no telemetry; the only network access is the runner's
 package install of the declared dependencies.
 
+The historical `v0.1.0` tag predates the action. For reproducible builds,
+pin a reviewed commit containing `action.yml`.
+
 ## Usage
 
 Audit session files changed in a pull request and fail on high findings:

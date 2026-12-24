@@ -443,6 +443,8 @@ def test_main_scans_suspicious_fixture_offline(tmp_path: Path, monkeypatch) -> N
 
 def test_action_metadata() -> None:
     data = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    assert isinstance(data["description"], str)
+    assert 0 < len(data["description"]) < 125
     assert data["runs"]["using"] == "composite"
     inputs = data["inputs"]
     assert set(inputs) == {
