@@ -1,6 +1,7 @@
 """Offline replay: only fixed labels and numeric metadata cross into HTML."""
 
 import io
+import os
 import shutil
 import sys
 import tempfile
@@ -10,6 +11,7 @@ from pathlib import Path
 
 from .engine import iter_sessions
 from .models import Session, Severity, ToolCall
+from .outputs import staged
 from .policy import Policy
 from .rules import RULES, run_rules
 
@@ -137,8 +139,12 @@ def replay(args):
             sessions = [demo()] if args.demo else iter_sessions([args.transcript], warnings)
             render_into(spool, sessions, args.demo, warnings)
             spool.seek(0)
-            with Path(args.output).open("x", encoding="utf-8") as out:
+            destination = Path(args.output)
+            with staged(destination) as (out, temporary):
                 shutil.copyfileobj(spool, out, COPY_CHUNK)
+                out.close()
+                # Exclusive publication even if another writer won during the copy.
+                os.link(temporary, destination)
     except FileExistsError:
         print("Output exists; choose another path with -o.", file=sys.stderr)
         return 2
