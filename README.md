@@ -31,28 +31,49 @@ and pattern-based. See [limitations](#limitations).
 
 ### Try the audit without a checkout
 
+`agent-soc` 0.3.0 is [published on PyPI](https://pypi.org/project/agent-soc/0.3.0/).
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python
 3.10+ available, audit 6 synthetic calls in a temporary environment.
 No Git checkout or permanent `agent-soc` installation is needed.
 
 ```sh
-uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/fb3220f24024500e0ca0d69a388fa6f912407671.zip agent-soc demo
+uvx --from agent-soc agent-soc demo
 ```
 
-**Before running:** this downloads and executes code with your user permissions.
-Review the [pinned revision](https://github.com/cynkai/agent-soc/tree/fb3220f24024500e0ca0d69a388fa6f912407671)
-and trust the package sources you use. The pin covers the project, not its
-build or runtime dependencies. Each run needs network access to GitHub and
-your package index. The demo itself runs offline without reading local
-sessions or executing the recorded commands.
+**Before running:** `uvx` downloads and executes the published package with
+your user permissions. Review the package sources you use. The demo itself
+runs offline without reading local sessions or executing the recorded
+commands.
 
 **Prefer pip?** In an activated, disposable Python 3.10+ virtual environment,
-install the same snapshot. It stays installed in that environment.
+install the published package. It stays installed in that environment.
 
 ```sh
-python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/fb3220f24024500e0ca0d69a388fa6f912407671.zip
+python -m pip install --no-cache-dir agent-soc
 agent-soc demo
 ```
+
+**Prefer a pinned archive?** To run a reviewable snapshot instead, use the
+`v0.3.0` release commit from the GitHub archive. This downloads and executes
+code with your user permissions, and each run needs network access to GitHub
+and your package index. The pin covers the project, not its build or runtime
+dependencies.
+
+```sh
+uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/f54788220b6c697724eb045c1363d42f865621ec.zip agent-soc demo
+```
+
+In an activated, disposable Python 3.10+ virtual environment, you can install
+the same snapshot instead. It stays installed in that environment.
+
+```sh
+python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/f54788220b6c697724eb045c1363d42f865621ec.zip
+agent-soc demo
+```
+
+Before running either archive command, review the
+[pinned revision](https://github.com/cynkai/agent-soc/tree/f54788220b6c697724eb045c1363d42f865621ec)
+and trust the package sources you use.
 
 Already [installed](#install)? Run:
 
@@ -126,20 +147,25 @@ Requires Python 3.10+ and `zstandard` for compressed rollouts
 (`tomli` only on Python 3.10).
 
 ```bash
+# From PyPI (recommended)
+python -m pip install agent-soc
+
+# Run without installing
+uvx --from agent-soc agent-soc --version
+
 # From a checkout
 python -m pip install .
 
 # Or directly from GitHub
-python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.2.0"
+python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.3.0"
 
 # Verify
 agent-soc --version
 agent-soc --help
 ```
 
-The `agent-soc` PyPI and npm names were unclaimed when this repository was
-created (2026-12-23) and were still unclaimed on 2026-12-24, but no package
-has been published yet.
+`agent-soc` 0.3.0 is published on PyPI (2026-12-24): <https://pypi.org/project/agent-soc/0.3.0/>.
+No npm package is published; the npm name is a separate decision.
 
 ## Quick start
 
@@ -265,7 +291,7 @@ publishes aggregate counts only:
   with:
     fetch-depth: 0
     persist-credentials: false
-- uses: cynkai/agent-soc@v0.2.0
+- uses: cynkai/agent-soc@v0.3.0
   with:
     fail-on: high
 ```
@@ -405,7 +431,7 @@ data are committed.
 Competitive research, the gap this project targets, transcript format notes,
 and distribution rationale live in [`docs/RESEARCH.md`](https://github.com/cynkai/agent-soc/blob/main/docs/RESEARCH.md).
 
-Download [v0.2.0](https://github.com/cynkai/agent-soc/releases/tag/v0.2.0). See the release runbook in
+Download [v0.3.0](https://github.com/cynkai/agent-soc/releases/tag/v0.3.0). See the release runbook in
 [`docs/releasing.md`](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md).
 
 ## License
@@ -440,7 +466,7 @@ MIT — see [LICENSE](https://github.com/cynkai/agent-soc/blob/main/LICENSE).
 ### 사용법
 
 ```bash
-python -m pip install .
+python -m pip install agent-soc
 agent-soc scan --latest                 # 가장 최근 Claude Code 세션 감사 (Markdown)
 agent-soc scan <transcript.jsonl> --json report.json --md report.md
 agent-soc scan <transcript.jsonl> --quiet --fail-on high   # high 이상이면 exit 2
