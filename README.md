@@ -36,11 +36,11 @@ With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python
 No Git checkout or permanent `agent-soc` installation is needed.
 
 ```sh
-uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/402a08eeda64b398ab8f8283a9b75e9a282b936b.zip agent-soc demo
+uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/fb3220f24024500e0ca0d69a388fa6f912407671.zip agent-soc demo
 ```
 
 **Before running:** this downloads and executes code with your user permissions.
-Review the [pinned revision](https://github.com/cynkai/agent-soc/tree/402a08eeda64b398ab8f8283a9b75e9a282b936b)
+Review the [pinned revision](https://github.com/cynkai/agent-soc/tree/fb3220f24024500e0ca0d69a388fa6f912407671)
 and trust the package sources you use. The pin covers the project, not its
 build or runtime dependencies. Each run needs network access to GitHub and
 your package index. The demo itself runs offline without reading local
@@ -50,7 +50,7 @@ sessions or executing the recorded commands.
 install the same snapshot. It stays installed in that environment.
 
 ```sh
-python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/402a08eeda64b398ab8f8283a9b75e9a282b936b.zip
+python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/fb3220f24024500e0ca0d69a388fa6f912407671.zip
 agent-soc demo
 ```
 
@@ -130,7 +130,7 @@ Requires Python 3.10+ and `zstandard` for compressed rollouts
 python -m pip install .
 
 # Or directly from GitHub
-python -m pip install "git+https://github.com/cynkai/agent-soc.git"
+python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.2.0"
 
 # Verify
 agent-soc --version
@@ -264,11 +264,13 @@ publishes aggregate counts only:
 - uses: actions/checkout@v4
   with:
     fetch-depth: 0
-- uses: cynkai/agent-soc@main
+    persist-credentials: false
+- uses: cynkai/agent-soc@v0.2.0
   with:
     fail-on: high
 ```
 
+Copy the [pull request workflow](https://github.com/cynkai/agent-soc/blob/main/examples/session-audit.yml) into `.github/workflows/`.
 See [GitHub Action usage](https://github.com/cynkai/agent-soc/blob/main/docs/action.md) for inputs, outputs, privacy notes
 and limitations.
 
@@ -394,7 +396,7 @@ data are committed.
 Competitive research, the gap this project targets, transcript format notes,
 and distribution rationale live in [`docs/RESEARCH.md`](https://github.com/cynkai/agent-soc/blob/main/docs/RESEARCH.md).
 
-The 0.2.0 source version is unreleased. See the release runbook in
+Download [v0.2.0](https://github.com/cynkai/agent-soc/releases/tag/v0.2.0). See the release runbook in
 [`docs/releasing.md`](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md).
 
 ## License

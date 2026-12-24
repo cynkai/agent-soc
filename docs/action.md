@@ -3,11 +3,14 @@
 The composite action in [`action.yml`](../action.yml) installs `agent-soc` from
 the action checkout, audits session transcripts on the runner, and publishes
 aggregate finding counts to the job summary and step outputs. It uploads no
-transcripts and sends no telemetry; the only network access is the runner's
-package install of the declared dependencies.
+transcripts and sends no telemetry; Python setup and package installation may
+require network access.
 
-The historical `v0.1.0` tag predates the action. For reproducible builds,
-pin a reviewed commit containing `action.yml`.
+Copy [session-audit.yml](../examples/session-audit.yml) into `.github/workflows/`
+in the repository that contains your transcripts. The example uses `v0.2.0`.
+To pin that action revision by SHA, use
+`cynkai/agent-soc@fb3220f24024500e0ca0d69a388fa6f912407671`.
+The older `v0.1.0` tag predates the action.
 
 ## Usage
 
@@ -29,18 +32,21 @@ jobs:
           # Changed-session discovery diffs against the event base.
           fetch-depth: 0
           persist-credentials: false
-      - uses: cynkai/agent-soc@main # pin a commit SHA or tag in production
+      - uses: cynkai/agent-soc@v0.2.0
         id: audit
         with:
           fail-on: high
       - name: Show aggregate counts
-        run: echo '${{ steps.audit.outputs.by-severity }}'
+        if: always()
+        env:
+          COUNTS: ${{ steps.audit.outputs.by-severity }}
+        run: echo "$COUNTS"
 ```
 
 Audit one known file or directory instead of changed files:
 
 ```yaml
-      - uses: cynkai/agent-soc@main
+      - uses: cynkai/agent-soc@v0.2.0
         with:
           path: transcripts/session.jsonl
           fail-on: critical
