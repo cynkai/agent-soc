@@ -85,8 +85,7 @@ _PEM_MARKER_RE = re.compile(
 _PEM_REDACTED = "[REDACTED:private_key_block]"
 
 
-def _mask_pem_blocks(text: str) -> str:
-    """Replace every private-key block (or unclosed BEGIN..end) with a marker."""
+def _pem_spans(text: str) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     start: int | None = None
     for match in _PEM_MARKER_RE.finditer(text):
@@ -101,6 +100,11 @@ def _mask_pem_blocks(text: str) -> str:
         # unclosed block keeps that newline.
         end = len(text) - 1 if text.endswith("\n") else len(text)
         spans.append((start, end))
+    return spans
+
+
+def _mask_pem_blocks(text: str) -> str:
+    spans = _pem_spans(text)
     if not spans:
         return text
     parts: list[str] = []
@@ -212,6 +216,38 @@ def find_secrets(text: str) -> list[SecretMatch]:
         )
     matches.sort(key=lambda item: item.start)
     return matches
+
+
+def mask_for_excerpts(text: str, matches: list[SecretMatch]) -> tuple[str, list[int]]:
+    """Mask before slicing and map each finding to its marker in the safe text."""
+    spans = [(m.start, m.end, m.name) for m in matches]
+    spans.extend((start, end, "private_key_block") for start, end in _pem_spans(text))
+    # A credential may contain a more specific token, or be a placeholder
+    # suppressed by detection. Its entire value still needs masking.
+    for assignment in _GENERIC_CREDENTIAL_RE.finditer(text):
+        start, end = assignment.span(assignment.lastindex)
+        if end - start >= 8:
+            spans.append((start, end, "credential"))
+
+    pieces = []
+    offsets = []
+    cursor = length = index = 0
+    for start, end, name in sorted(spans):
+        if start >= cursor:
+            pieces.append(text[cursor:start])
+            marker = f"[REDACTED:{name}]"
+            pieces.append(marker)
+            position = length + start - cursor
+            length = position + len(marker)
+        if end <= cursor:
+            continue
+        # Overlapping spans share the first marker.
+        cursor = end
+        while index < len(matches) and matches[index].start < end:
+            offsets.append(position)
+            index += 1
+    pieces.append(text[cursor:])
+    return "".join(pieces), offsets
 
 
 def _mask_value(value: str, keep: int = 4) -> str:

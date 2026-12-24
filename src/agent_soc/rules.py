@@ -21,6 +21,7 @@ from .redact import (
     GENERIC_CREDENTIAL_NAME,
     compact_path,
     find_secrets,
+    mask_for_excerpts,
     redact_text,
     redact_url,
 )
@@ -1940,7 +1941,8 @@ class _CommandRedactor:
     raw offsets through the accumulated length delta keeps each excerpt cheap.
     """
 
-    _URL_RE = re.compile(r"https?://[^\s'\"<>)\]]+")
+    # Closing brackets may be part of a redaction marker or IPv6 authority.
+    _URL_RE = re.compile(r"(?i)https?://[^\s'\"<>)]+")
 
     def __init__(self, command: str, max_len: int = 180) -> None:
         self._max_len = max_len
@@ -2219,16 +2221,18 @@ def _scan_text_for_secrets(
     use_result: bool,
     target_path: str | None = None,
     target_is_bash: bool = False,
-    redact_fn=None,
 ) -> list[Finding]:
     findings: list[Finding] = []
-    for match in find_secrets(text):
-        if rule_for == "SECRET_IN_TOOL_OUTPUT":
-            excerpt_source = redact_text(text, around=match.start)
-        elif redact_fn is not None:
-            excerpt_source = redact_fn(text, match.start)
+    matches = find_secrets(text)
+    if not matches:
+        return findings
+    safe_text, offsets = mask_for_excerpts(text, matches)
+    command_redactor = _CommandRedactor(safe_text) if rule_for == "SECRET_IN_COMMAND" else None
+    for match, offset in zip(matches, offsets, strict=True):
+        if command_redactor:
+            excerpt_source = command_redactor(safe_text, offset)
         else:
-            excerpt_source = redact_text(text, around=match.start)
+            excerpt_source = redact_text(safe_text, around=offset)
         if target_path:
             description = (
                 f"Credential-like value ({match.name}) appeared in a file write to "
@@ -2319,7 +2323,6 @@ def _evaluate_call(
             "command",
             "a shell command",
             use_result=False,
-            redact_fn=_CommandRedactor(command),
         )
         findings.extend(cmd_findings)
         for f in cmd_findings:
