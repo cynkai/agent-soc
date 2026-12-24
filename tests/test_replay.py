@@ -106,3 +106,21 @@ reset.onclick(); assert.equal(outcome.value,'');
 visible = Array(10).fill(buttons[0]);
 update(4,9); assert.equal(strip,7); assert.equal(aside.nodes.length,3);
 """], check=True)
+
+
+def test_shortcuts_stream_in_chunks_after_rollover(monkeypatch):
+    from agent_soc import replay
+
+    sessions = [replay.demo()] * 100
+    expected = replay.render(sessions)
+    monkeypatch.setattr(replay, "SPOOL_LIMIT", 128)
+    monkeypatch.setattr(replay, "COPY_CHUNK", 4096)
+    pieces = []
+
+    class Sink:
+        def write(self, text):
+            assert len(text) <= max(len(replay.FOOT), replay.COPY_CHUNK)
+            pieces.append(text)
+
+    replay.render_into(Sink(), iter(sessions))
+    assert "".join(pieces) == expected
