@@ -108,3 +108,39 @@ def test_second_report_encoding_failure(source, monkeypatch, capsys):
     assert Path("old").read_text() == "original"
     assert set(source.parent.iterdir()) == {source, Path("old").absolute()}
     assert "private" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("failure", [OSError, PermissionError, NotImplementedError, None])
+def test_unavailable_replay_link_is_private_and_actionable(source, monkeypatch, capsys, failure):
+    def deny(temporary, destination):
+        assert Path(temporary).stat().st_size > 0
+        assert not destination.exists()
+        raise failure("private filesystem detail")
+
+    if failure is None:
+        monkeypatch.delattr(replay.os, "link")
+    else:
+        monkeypatch.setattr(replay.os, "link", deny)
+    assert cli.main(["replay", "--demo", "-o", "private.html"]) == 2
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert "hard links" in captured.err and "-o" in captured.err
+    assert "private" not in captured.err and "tool calls" not in captured.err
+    assert list(source.parent.iterdir()) == [source]
+
+
+@pytest.mark.parametrize("command", ["replay", "demo"])
+def test_replay_help_explains_output_requirements(command, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main([command, "--help"])
+    assert exit_info.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "hard links" in help_text and "new file" in help_text
+
+
+@pytest.mark.skipif(replay.os.name != "posix", reason="POSIX mode bits")
+def test_published_replay_keeps_private_permissions(source):
+    dest = Path("page.html")
+    assert cli.main(["replay", "--demo", "-o", str(dest)]) == 0
+    assert dest.stat().st_mode & 0o077 == 0
+    assert dest.stat().st_nlink == 1
