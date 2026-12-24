@@ -297,7 +297,13 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                   "separate from inputs and configuration.", file=sys.stderr)
             return EXIT_ERROR
     if not args.quiet:
-        sys.stdout.write(js if args.format == "json" else _display(md))
+        if args.format == "json":
+            # Use JSON escapes (including surrogate pairs) on legacy pipes.
+            if not js.isascii() and getattr(sys.stdout, "encoding", None) != "utf-8":
+                js = json.dumps(json.loads(js), indent=2) + "\n"
+            sys.stdout.write(js)
+        else:
+            sys.stdout.write(_display(md))
 
     for warning in warnings:
         print(f"agent-soc: warning: {warning}", file=sys.stderr)

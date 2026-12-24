@@ -296,5 +296,5 @@ def serve(
         else:
             response = handle_message(message)
         if response is not None:
-            out_stream.write(json.dumps(response, ensure_ascii=False) + "\n")
+            out_stream.write(json.dumps(response) + "\n")
             out_stream.flush()
