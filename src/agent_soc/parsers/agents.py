@@ -89,6 +89,7 @@ def _codex_lines(path, session):
 def codex(path: Path) -> Session:
     session = Session("codex", str(path))
     pool = StringPool()
+    named_calls = CallIndex()
     calls = CallIndex()
     recognized = False
     for line, value in enumerate(_codex_lines(path, session), 1):
@@ -99,9 +100,12 @@ def codex(path: Path) -> Session:
         session.event_count += 1
         item = _object(row.get("payload"))
         if row.get("type") == "session_meta":
-            calls = CallIndex()
             recognized = True
             session.session_id = pool(_text(item.get("id")))
+            # Named sessions can resume after intervening rollouts. Anonymous
+            # segments have no identity that can safely link them across headers.
+            sid = session.session_id
+            calls = named_calls if sid and sid.strip() else CallIndex()
             session.cwd = pool(_text(item.get("cwd")))
             session.started_at = _text(row.get("timestamp"))
         if row.get("type") == "event_msg" and item.get("type") == "exec_command_end":

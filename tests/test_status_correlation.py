@@ -132,3 +132,42 @@ def test_opencode_status_is_inline(tmp_path):
     shortcuts = re.findall(r'data-event="(\d+)"[^>]*>[^<]+ · (\w+)</button>', page)
     assert shortcuts == [(str(i), status) for i, status in enumerate(statuses)]
     assert "Canary" not in page and "777 artifact" not in page
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+@pytest.mark.parametrize("resume,expected", [
+    ([("x", "failed")], ["failed", "completed"]),
+    ([("x", "completed"), ("x", "call"), ("x", "failed")],
+     ["unknown", "completed", "unknown"]),
+])
+def test_resumed_session(tmp_path, provider, resume, expected):
+    test_jsonl_join(tmp_path, provider, [
+        ("x", "call"), ("x", "pending"), ("session", "other"),
+        ("x", "call"), ("x", "completed"), ("session", "first"), *resume,
+    ], expected)
+
+
+@pytest.mark.parametrize("sid", [None, "", " "])
+def test_codex_anonymous_segments_are_isolated(tmp_path, sid):
+    test_jsonl_join(tmp_path, "codex", [
+        ("session", sid), ("x", "call"), ("session", sid), ("x", "completed"),
+    ], ["unknown"])
+
+
+def test_codex_late_exit_across_compressed_frames(tmp_path):
+    import zstandard
+    from agent_soc.parsers.agents import codex
+
+    path = tmp_path / "session.jsonl.zst"
+    compressor = zstandard.ZstdCompressor()
+    with path.open("wb") as stream:
+        for events in [
+            [("session", "a"), ("x", "call"), ("x", "pending")],
+            [("session", "b"), ("x", "call"), ("x", "completed")],
+            [("session", "a"), ("x", "exit")],
+        ]:
+            data = "".join(json.dumps(row) + "\n" for row in records("codex", events))
+            stream.write(compressor.compress(data.encode()))
+    assert [(c.session_id, c.outcome) for c in codex(path).tool_calls] == [
+        ("a", "failed"), ("b", "completed"),
+    ]
