@@ -127,10 +127,9 @@ def changed_files(
 ) -> list[str]:
     """Names of files added or changed between two Git revisions."""
     result = run(
-        ["git", "diff", "--name-only", "--diff-filter=ACMR", base, head, "--"],
+        ["git", "diff", "--name-only", "-z", "--diff-filter=ACMR", base, head, "--"],
         cwd=cwd,
         capture_output=True,
-        text=True,
         check=False,
     )
     if result.returncode != 0:
@@ -138,7 +137,7 @@ def changed_files(
             "could not compare the base and head revisions. Fetch enough history "
             "(actions/checkout with fetch-depth: 0) or pass path instead."
         )
-    return [line for line in (result.stdout or "").splitlines() if line.strip()]
+    return [os.fsdecode(name) for name in result.stdout.split(b"\0") if name]
 
 
 def resolve_base(

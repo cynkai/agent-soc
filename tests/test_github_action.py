@@ -22,7 +22,7 @@ sys.modules[_spec.name] = action
 _spec.loader.exec_module(action)
 
 
-def completed(cmd, returncode: int = 0, stdout: str = "", stderr: str = ""):
+def completed(cmd, returncode: int = 0, stdout: str | bytes = "", stderr: str = ""):
     return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
 
 
@@ -130,6 +130,18 @@ def test_changed_files_from_git(git_repo: Path) -> None:
     names = action.changed_files("HEAD^", "HEAD", cwd=str(git_repo))
     assert names == ["sessions/two.jsonl"]
     assert action.session_files(names) == ["sessions/two.jsonl"]
+
+
+@pytest.mark.parametrize("name", ["한글 session.jsonl", "line\nbreak.jsonl"])
+def test_changed_files_preserves_git_paths(git_repo: Path, name: str) -> None:
+    if sys.platform == "win32" and "\n" in name:
+        pytest.skip("Windows filenames cannot contain line breaks")
+    git(git_repo, "config", "core.quotePath", "true")
+    (git_repo / name).write_text("{}\n", encoding="utf-8")
+    git(git_repo, "add", ".")
+    git(git_repo, "commit", "-qm", "add session")
+    names = action.changed_files("HEAD^", "HEAD", cwd=str(git_repo))
+    assert action.session_files(names) == [name]
 
 
 def test_changed_files_reports_unusable_history(tmp_path: Path) -> None:
@@ -320,7 +332,7 @@ def test_main_selects_changed_sessions(tmp_path: Path) -> None:
     def run(cmd, **kwargs):
         calls.append(cmd)
         if cmd[0] == "git":
-            return completed(cmd, 0, "sessions/a.jsonl\nREADME.md\nsessions/b.db\n")
+            return completed(cmd, 0, b"sessions/a.jsonl\0README.md\0sessions/b.db\0")
         return completed(cmd, 0, counts_json(sessions=2))
 
     assert action.main(env=env, run=run, out=io.StringIO(), err=io.StringIO()) == 0
@@ -343,7 +355,7 @@ def test_main_no_changed_sessions(tmp_path: Path) -> None:
 
     def run(cmd, **kwargs):
         assert cmd[0] == "git"
-        return completed(cmd, 0, "README.md\n")
+        return completed(cmd, 0, b"README.md\0")
 
     assert action.main(env=env, run=run, out=out, err=io.StringIO()) == 0
     assert "nothing to audit" in out.getvalue()
