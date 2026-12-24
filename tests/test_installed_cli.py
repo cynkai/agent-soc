@@ -29,7 +29,8 @@ def cli(tmp_path):
         pytest.skip("Console script unavailable in this interpreter's scripts directory")
     env = isolated_env(tmp_path)
 
-    def run(*args, input=None):
+    def run(*args, input=None, io_encoding="utf-8"):
+        env["PYTHONIOENCODING"] = io_encoding
         return subprocess.run(
             [script, *args],
             cwd=tmp_path, env=env, input=input, capture_output=True, encoding="utf-8", timeout=30,
@@ -269,3 +270,44 @@ def test_home_discovery(tmp_path, cli, scan):
     partial = scan("--latest", *args)
     assert "Incomplete audit" in partial.stderr
     assert "SECRET" not in partial.stdout + partial.stderr
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "cp1252:replace"])
+def test_json_pipes(tmp_path, cli, encoding):
+    label = "café-서울-🚀"
+    path = tmp_path / ".claude/projects/project" / f"{label}.jsonl"
+    path.parent.mkdir(parents=True)
+    secret = "SyntheticOnly42"
+    record = {
+        "type": "assistant", "sessionId": label,
+        "message": {"role": "assistant", "content": [{
+            "type": "tool_use", "id": "tu-01", "name": "Write",
+            "input": {"file_path": "config.json", "content": json.dumps({"password": secret})},
+        }]},
+    }
+    path.write_text(json.dumps(record, ensure_ascii=False) + "\n{broken\n", encoding="utf-8")
+    saved = tmp_path / "report.json"
+    result = cli("scan", path, "--format", "json", "--json", saved,
+                 "--strict-coverage", "--fail-on", "info", io_encoding=encoding)
+    assert result.returncode == 2, result.stderr
+    report = json.loads(result.stdout)
+    assert report == json.loads(saved.read_text(encoding="utf-8"))
+    assert report["sessions"][0]["session_id"] == label
+    assert report["coverage"]["partial_records"] and report["findings"]
+    assert "Incomplete audit" in result.stderr
+    assert secret not in json.dumps(report) + result.stderr
+
+    request = json.dumps({"jsonrpc": "2.0", "id": label, "method": "tools/list"})
+    for args, payload in [
+        (("mcp",), request + "\n"), (("rules", "--json"), None),
+        (("sessions", "--json"), None), (("config-audit", "mcp", "--example"), None),
+        (("config-audit", "skill", "--example"), None), (("scan", path, "--summary"), None),
+    ]:
+        result = cli(*args, input=payload, io_encoding=encoding)
+        assert result.returncode == 0 and not result.stderr
+        data = json.loads(result.stdout)
+        assert secret not in json.dumps(data)
+        if args[0] == "mcp":
+            assert data["id"] == label
+        if args[0] == "sessions":
+            assert label in data["sessions"][0]["transcript"]
