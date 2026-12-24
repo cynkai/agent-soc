@@ -37,3 +37,20 @@ GitHub serves the HTML as a file; save it before opening if shown as text.
 Browser download policies can prevent local scripts. No user study or
 time-to-first-finding measurement was performed. Large sessions still
 require scrolling the findings strip; filtering by severity would help.
+
+## Finding search
+
+Open a local replay of `render([demo()] * 1667)` in offline Chromium at
+390 × 844. From event 1, search for `s1667 curl possible_exfil` and press
+Enter. Focus should land on event 10,001. Escape returns to its chain
+finding. Choose Denied to see an empty strip, disabled navigation and
+Tool status → All (1). Reset should restore 5,001 findings and focus Severity.
+
+In one local headless run, sequential Next navigation from event 1 took
+5,000 scripted clicks to reach that finding on 8ae7ccb. The query above
+returned one match. Cycling through `curl`, `s1667 possible` and an empty
+query ten times took 0.7 ms median and 1.5 ms maximum per input handler
+including a body height read, excluding paint. Load time rose from 37 to
+41 ms. The search index uses memory proportional to masked finding text.
+No subresources were requested. These timings describe one machine and
+fixture, not human navigation time or a performance guarantee.

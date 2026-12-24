@@ -19,7 +19,8 @@ body,button{overflow-wrap:anywhere}
 section :focus-visible{outline-color:#164b84}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
 section{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:1rem;align-items:center}
-section button,select{font:inherit;padding:.5rem;border-radius:6px}
+section button,section input,select{font:inherit;padding:.5rem;border-radius:6px}
+section label:first-child{display:flex;align-items:center;gap:.5rem;width:100%}
 button:disabled{cursor:default;opacity:.6}
 aside [aria-current=true]{color:white}
 #events{overflow-anchor:none;position:relative}
@@ -57,6 +58,9 @@ confirm the destination was approved and compare outbound logs before concluding
 <p>Filter findings below. Playback keeps all events. From the timeline, press Escape to return to the selected finding. Tool status reflects the log;
 unknown means no reliable status. Side effects are unverified.</p>
 <section>
+<label>Search findings <input id="query" type="search" autocomplete="off" spellcheck="false"
+ placeholder="Rule, tool, line or advice" aria-describedby="hint"></label>
+<div id="hint">Use words from the masked replay. Enter jumps to the first match.</div>
 <label>Severity <select><option value="">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option></select></label>
 <label>Tool status <select id="outcome"><option value="">All</option><option value="completed">Completed</option><option value="failed">Failed</option><option value="denied">Denied</option><option value="pending">Pending</option><option value="unknown">Unknown</option></select></label>
 <button id="prev">Previous finding</button><button id="next">Next finding</button>
@@ -73,6 +77,7 @@ const rows = Array.from(timeline.content.children);
 const findings = Array.from(shortcuts.content.children);
 const list = document.querySelector('#events');
 const aside = document.querySelector('aside');
+const query = document.querySelector('#query');
 const filter = document.querySelector('select');
 const outcome = document.querySelector('#outcome');
 const prev = document.querySelector('#prev');
@@ -80,21 +85,40 @@ const next = document.querySelector('#next');
 const reset = document.querySelector('#reset');
 const summary = document.querySelector('[role=status]');
 // Keep each bucket in timeline order for binary search and same-event navigation.
-const buckets = new Map([['/', findings]]);
+const buckets = new Map();
 let badge = 0;
-findings.forEach((b,j) => {
-  const {event, level} = b.dataset;
+const records = findings.map((button,j) => {
+  const {event, level} = button.dataset;
   if (event !== findings[j-1]?.dataset.event) badge = 0;
-  b.dataset.badge = badge++;
-  const status = rows[event].dataset.status;
-  for (const key of [level+'/', '/'+status, level+'/'+status]) {
-    if (!buckets.has(key)) buckets.set(key, []);
-    buckets.get(key).push(b);
-  }
+  button.dataset.badge = badge++;
+  const row = rows[event];
+  // Only the masked tool label and this finding's own badge and advice.
+  const tool = row.querySelector('small').nextSibling.textContent;
+  const mark = row.querySelectorAll('strong')[button.dataset.badge];
+  const text = [button.textContent, tool, mark.textContent, mark.nextElementSibling.textContent];
+  return {button, level, status: row.dataset.status, text: text.join(' ').toLowerCase()};
 });
 const matches = (level, status = '') => buckets.get(level+'/'+status) ?? [];
-for (const option of filter.options) option.textContent += ` (${matches(option.value).length})`;
-for (const option of outcome.options) option.textContent += ` (${matches('',option.value).length})`;
+function rebuild() {
+  const words = query.value.toLowerCase().match(/\S+/g) ?? [];
+  buckets.clear();
+  for (const {button, level, status, text} of records) {
+    if (!words.every(word => text.includes(word))) continue;
+    for (const key of ['/', level+'/', '/'+status, level+'/'+status]) {
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(button);
+    }
+  }
+}
+const names = new Map([...filter.options, ...outcome.options].map(o => [o, o.textContent]));
+function counts() {
+  for (const option of filter.options)
+    option.textContent = names.get(option) + ` (${matches(option.value,outcome.value).length})`;
+  for (const option of outcome.options)
+    option.textContent = names.get(option) + ` (${matches(filter.value,option.value).length})`;
+}
+rebuild();
+counts();
 let visible = findings, selected = -1, start = -1, strip = -1;
 function position(i) {
   let lo = 0, hi = visible.length;
@@ -142,15 +166,27 @@ outcome.onchange = filter.onchange = () => {
   pause();
   visible[selected]?.removeAttribute('aria-current');
   selected = -1;
+  counts();
   visible = matches(filter.value, outcome.value);
   strip = -1;
-  reset.disabled = !filter.value && !outcome.value;
+  reset.disabled = !query.value && !filter.value && !outcome.value;
   show(index);
 };
 reset.disabled = true;
-reset.onclick = () => { outcome.value = filter.value = ''; filter.onchange(); filter.focus(); };
+query.oninput = () => { rebuild(); filter.onchange(); };
+query.onkeydown = event => {
+  if (event.key !== 'Enter' || event.isComposing || !visible.length) return;
+  event.preventDefault();
+  jump(0);
+  rows[index].focus();
+};
+reset.onclick = () => {
+  query.value = outcome.value = filter.value = '';
+  query.oninput();
+  filter.focus();
+};
 const play = document.querySelector('nav button');
-const seek = document.querySelector('input');
+const seek = document.querySelector('input[type=range]');
 const count = document.querySelector('output');
 const last = rows.length - 1;
 seek.max = last;

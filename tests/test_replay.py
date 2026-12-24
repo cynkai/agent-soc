@@ -59,15 +59,17 @@ const setTimeout = (fn,ms) => { delay=ms; return tick=fn; };
 const clearTimeout = () => tick = null;
 const events = Array.from({length:6}, (_,i) => ({
     dataset:{status:i===4?'unknown':'denied'},
-    querySelectorAll(){return [{style:{}},{style:{}}]},
-    focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){}, querySelector(){return i===4},
+    querySelectorAll(){return ['payload','sensitive'].map(textContent=>({
+      style:{},textContent:'rule',nextElementSibling:{textContent}
+    }))},
+    focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){}, querySelector(key){return key==='small'?{nextSibling:{textContent:i===4?'curl':'rm'}}:i===4},
     getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
   }));
 const buttons = [4,4,5].map(event => ({focus(){document.activeElement=this},attrs:{}, dataset:{event,level:event===4?'critical':'medium'},
   setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}}));
 const document = {
   createElement: () => ({}),
-  querySelector: () => ({options:[],after(b){document.back=b},focus(){document.activeElement=this},
+  querySelector: () => ({value:'',options:[{value:'',textContent:'All'}],after(b){document.back=b},focus(){document.activeElement=this},
     setAttribute(k,v){this[k]=v},replaceChildren(...nodes){this.nodes=nodes},getBoundingClientRect(){return {top:0}}}),
   querySelectorAll: selector => selector === 'details button' ? steps :
     [buttons,events].map(children=>({content:{children}}))
@@ -126,6 +128,18 @@ filter.value='medium'; filter.onchange(); next.focus(); next.onclick();
 assert.equal(document.activeElement,rows[5]); assert(prev.disabled && next.disabled);
 filter.value='critical'; filter.onchange(); assert.equal(visible.length,0);
 reset.onclick(); assert.equal(outcome.value,'');
+query.value='  CURL   Sensitive '; query.oninput();
+assert.deepEqual(visible,[buttons[1]]);
+assert.equal(filter.options[0].textContent,'All (1)');
+query.onkeydown({key:'Enter',preventDefault(){}});
+assert.equal(document.activeElement,rows[4]);
+assert.equal(selected,0);
+outcome.value='denied'; outcome.onchange();
+assert.equal(filter.options[0].textContent,'All (0)');
+assert.equal(outcome.options[0].textContent,'All (1)');
+assert(summary.textContent.includes('Reset filter'));
+query.onkeydown({key:'Enter'});
+reset.onclick(); assert.equal(query.value,''); assert.equal(visible.length,3);
 visible = Array(10).fill(buttons[0]);
 update(4,9); assert.equal(strip,7); assert.equal(aside.nodes.length,3);
 """], check=True)
