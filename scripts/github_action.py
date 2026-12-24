@@ -169,7 +169,7 @@ def resolve_base(
 
 
 def scan_command(targets: Sequence[str], inputs: Inputs) -> list[str]:
-    command = ["agent-soc", "scan", *targets, "--summary", "--fail-on", inputs.fail_on]
+    command = ["agent-soc", "scan", "--summary", "--fail-on", inputs.fail_on]
     if inputs.workspace:
         command += ["--workspace", inputs.workspace]
     if inputs.config:
@@ -182,7 +182,7 @@ def scan_command(targets: Sequence[str], inputs: Inputs) -> list[str]:
         command += ["--min-severity", inputs.min_severity]
     if inputs.strict_coverage:
         command.append("--strict-coverage")
-    return command
+    return [*command, "--", *targets]
 
 
 def empty_counts() -> dict:

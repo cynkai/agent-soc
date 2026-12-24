@@ -199,11 +199,12 @@ def test_scan_command_defaults_to_no_config() -> None:
     assert command == [
         "agent-soc",
         "scan",
-        "a.jsonl",
         "--summary",
         "--fail-on",
         "high",
         "--no-config",
+        "--",
+        "a.jsonl",
     ]
 
 
@@ -303,11 +304,12 @@ def test_main_scans_explicit_path(tmp_path: Path) -> None:
         [
             "agent-soc",
             "scan",
-            "/tmp/sessions/a.jsonl",
             "--summary",
             "--fail-on",
             "medium",
             "--no-config",
+            "--",
+            "/tmp/sessions/a.jsonl",
         ]
     ]
     values = outputs(output)
@@ -424,6 +426,31 @@ def test_main_does_not_echo_private_output(tmp_path: Path) -> None:
     assert "/home/private" not in published
 
 
+def run_cli(cmd, **kwargs):
+    if cmd[0] == "agent-soc":
+        cmd = [sys.executable, "-m", "agent_soc", *cmd[1:]]
+    return subprocess.run(cmd, **kwargs)
+
+
+@pytest.mark.parametrize("changed", [True, False])
+def test_main_scans_dash_prefixed_session(git_repo: Path, monkeypatch, changed: bool) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
+    name = "-session.jsonl"
+    (git_repo / name).write_bytes((FIXTURES / "claude_code_suspicious.jsonl").read_bytes())
+    git(git_repo, "add", ".")
+    git(git_repo, "commit", "-qm", "add session")
+    output = git_repo / "output"
+    env = {"GITHUB_WORKSPACE": str(git_repo), "GITHUB_OUTPUT": str(output)}
+    if changed:
+        env["INPUT_BASE"] = "HEAD^"
+    else:
+        env["INPUT_PATH"] = name
+
+    assert action.main(env=env, run=run_cli, out=io.StringIO(), err=io.StringIO()) == 2
+    assert outputs(output)["sessions"] == "1"
+    assert int(outputs(output)["findings"]) > 0
+
+
 def test_main_scans_suspicious_fixture_offline(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
     output = tmp_path / "output"
@@ -434,11 +461,6 @@ def test_main_scans_suspicious_fixture_offline(tmp_path: Path, monkeypatch) -> N
         "GITHUB_OUTPUT": str(output),
         "GITHUB_STEP_SUMMARY": str(summary),
     }
-
-    def run_cli(cmd, **kwargs):
-        if cmd[0] == "agent-soc":
-            cmd = [sys.executable, "-m", "agent_soc", *cmd[1:]]
-        return subprocess.run(cmd, **kwargs)
 
     assert action.main(env=env, run=run_cli, out=io.StringIO(), err=io.StringIO()) == 2
     values = outputs(output)
