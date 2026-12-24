@@ -19,7 +19,7 @@ from .catalog import (
     list_sessions,
 )
 from .parsers.bounded import LIMIT_WARNING
-from .engine import analyze, default_claude_dir, discover_latest, expand_inputs
+from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
 from .policy import Policy, load_policy
 from .redact import compact_path
@@ -223,14 +223,15 @@ def _cmd_scan(args: argparse.Namespace) -> int:
               "Check the path or run agent-soc sessions --source all.", file=sys.stderr)
         return EXIT_ERROR
 
-    sessions, findings, warnings = analyze(files, policy)
-    skipped = sum(w.startswith("skipped ") for w in warnings)
-    partial = len(warnings) > skipped
+    diagnostics = ScanDiagnostics()
+    sessions, findings, _ = analyze(files, policy, diagnostics=diagnostics)
+    skipped = diagnostics.skipped_files
+    partial = diagnostics.partial_records
     coverage = _coverage(sessions, skipped, partial)
     if args.summary:
         args.counts = _counts(coverage, findings)
         return _scan_exit(args, findings, coverage)
-    limited = any(LIMIT_WARNING in w for w in warnings)
+    limited = diagnostics.read_limit
     if not sessions:
         if limited:
             print(LIMIT_WARNING + " exceeded.", file=sys.stderr)
@@ -255,6 +256,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         warnings.append(f"{empty} session(s) had no recognized tool calls. "
                         "Check the selected files and recording format before relying on results.")
     report = build_report(sessions, findings, warnings=warnings)
+    report["coverage"] = coverage
     md = report_to_markdown(report)
     js = report_to_json(report)
 

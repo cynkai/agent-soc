@@ -162,6 +162,13 @@ def report_to_markdown(report: dict[str, Any]) -> str:
 
     lines.append("## Summary")
     lines.append("")
+    if "coverage" in report:
+        coverage = report["coverage"]
+        status = "incomplete" if coverage["incomplete"] else "complete"
+        lines.append(f"- Audit coverage: **{status}**")
+        lines.append(f"- Skipped files: **{coverage['skipped_files']}**")
+        lines.append(f"- Sessions without tool calls: **{coverage['sessions_without_tool_calls']}**")
+        lines.append(f"- Partial records: **{'yes' if coverage['partial_records'] else 'no'}**")
     lines.append(f"- Sessions scanned: **{summary['sessions_scanned']}**")
     lines.append(f"- Tool calls analyzed: **{summary['tool_calls_analyzed']}**")
     lines.append(f"- Findings: **{summary['findings']}**")

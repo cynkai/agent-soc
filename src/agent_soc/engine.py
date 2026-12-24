@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import zstandard
 from pathlib import Path
@@ -22,6 +23,7 @@ from .catalog import (
 from .models import Finding, Session
 from .parsers import ClaudeCodeParser, ParseError, detect_claude_code
 from .parsers.agents import codex, opencode
+from .parsers.bounded import LIMIT_WARNING
 from .policy import Policy
 from .rules import run_rules
 
@@ -71,8 +73,18 @@ def expand_inputs(paths: list[str]) -> list[Path]:
     return result
 
 
+@dataclass
+class ScanDiagnostics:
+    """Coverage facts independent of paths and formatted warning text."""
+
+    skipped_files: int = 0
+    partial_records: bool = False
+    read_limit: bool = False
+
+
 def iter_sessions(
-    paths: list[str | Path], warnings: list[str] | None = None
+    paths: list[str | Path], warnings: list[str] | None = None,
+    *, diagnostics: ScanDiagnostics | None = None,
 ) -> Iterator[Session]:
     """Yield parsed sessions one at a time; warnings accumulate in `warnings`.
 
@@ -95,10 +107,16 @@ def iter_sessions(
                 raise ParseError("unsupported transcript extension")
         except (ParseError, OSError, UnicodeError, sqlite3.Error, zstandard.ZstdError) as exc:
             detail = str(exc) if isinstance(exc, ParseError) else "invalid or unreadable transcript"
+            if diagnostics is not None:
+                diagnostics.skipped_files += 1
+                diagnostics.read_limit |= detail.startswith(LIMIT_WARNING)
             if warnings is not None:
                 warnings.append(f"skipped {p}: {detail}")
             continue
         for session in parsed:
+            if diagnostics is not None and session.parse_warnings:
+                diagnostics.partial_records = True
+                diagnostics.read_limit |= session.parse_warnings[0].startswith(LIMIT_WARNING)
             if warnings is not None:
                 warnings.extend(f"{p}: {w}" for w in session.parse_warnings[:5])
                 if len(session.parse_warnings) > 5:
@@ -106,19 +124,22 @@ def iter_sessions(
             yield session
 
 
-def load_sessions(paths: list[str | Path]) -> tuple[list[Session], list[str]]:
+def load_sessions(
+    paths: list[str | Path], *, diagnostics: ScanDiagnostics | None = None
+) -> tuple[list[Session], list[str]]:
     """Parse transcript paths into Sessions. Returns (sessions, warnings)."""
     warnings: list[str] = []
-    return list(iter_sessions(paths, warnings)), warnings
+    return list(iter_sessions(paths, warnings, diagnostics=diagnostics)), warnings
 
 
 def analyze(
     paths: list[str | Path],
     policy: Policy | None = None,
     warnings: list[str] | None = None,
+    *, diagnostics: ScanDiagnostics | None = None,
 ) -> tuple[list[Session], list[Finding], list[str]]:
     policy = policy or Policy()
-    sessions, load_warnings = load_sessions(paths)
+    sessions, load_warnings = load_sessions(paths, diagnostics=diagnostics)
     all_warnings = list(warnings or []) + load_warnings
     findings = run_rules(sessions, policy)
     return sessions, findings, all_warnings
