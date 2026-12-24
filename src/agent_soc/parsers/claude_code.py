@@ -131,6 +131,7 @@ class ClaudeCodeParser:
         path_str = session.path
         pool = StringPool()
         pending = CallIndex()
+        directories = {}
         order = 0
         first_ts: str | None = None
         last_ts: str | None = None
@@ -169,6 +170,8 @@ class ClaudeCodeParser:
                     session.session_id = sid
                 raw_cwd = obj.get("cwd")
                 cwd = pool(raw_cwd if isinstance(raw_cwd, str) else None)
+                if cwd is not None:
+                    directories[sid] = cwd
                 if session.cwd is None and cwd is not None:
                     session.cwd = cwd
 
@@ -203,7 +206,7 @@ class ClaudeCodeParser:
                             uuid=obj.get("uuid")
                             if isinstance(obj.get("uuid"), str)
                             else None,
-                            cwd=cwd if cwd is not None else session.cwd,
+                            cwd=directories.get(sid),
                             tool_use_id=block.get("id")
                             if isinstance(block.get("id"), str)
                             else None,
