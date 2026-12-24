@@ -9,7 +9,7 @@ from typing import Any
 
 from . import SCHEMA_VERSION, TOOL_NAME, __version__
 from .models import Finding, Session, Severity
-from .redact import compact_path
+from .redact import compact_path, mask_credentials
 from .rules import RULES
 
 LIMITATIONS: tuple[str, ...] = (
@@ -49,6 +49,22 @@ def _session_to_dict(session: Session) -> dict[str, Any]:
     }
 
 
+def _mask_metadata(record: dict[str, Any]) -> dict[str, Any]:
+    """Mask freshly serialized fields, leaving source objects intact."""
+    for key, value in record.items():
+        if isinstance(value, str) and key != "excerpt":
+            record[key] = mask_credentials(value)
+    return record
+
+
+def _finding_to_dict(finding: Finding) -> dict[str, Any]:
+    record = _mask_metadata(finding.to_dict())
+    _mask_metadata(record["evidence"])
+    for related in record["related_evidence"]:
+        _mask_metadata(related)
+    return record
+
+
 def build_report(
     sessions: list[Session],
     findings: list[Finding],
@@ -78,10 +94,10 @@ def build_report(
             "sessions_scanned": len(sessions),
             "tool_calls_analyzed": sum(len(s.tool_calls) for s in sessions),
         },
-        "sessions": [_session_to_dict(s) for s in sessions],
-        "findings": [f.to_dict() for f in ordered],
+        "sessions": [_mask_metadata(_session_to_dict(s)) for s in sessions],
+        "findings": [_finding_to_dict(f) for f in ordered],
         "limitations": list(LIMITATIONS),
-        "warnings": list(warnings or []),
+        "warnings": [mask_credentials(warning) for warning in warnings or []],
     }
 
 
