@@ -72,8 +72,10 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
 
 GENERIC_CREDENTIAL_NAME = "generic_credential_assignment"
 _GENERIC_CREDENTIAL_RE = re.compile(
-    r"(?i)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|"
-    r"auth[_-]?token|client[_-]?secret)\b\s*[:=]\s*[\"']?([^\s\"';,]{8,})"
+    r"(?i)(?P<key_quote>[\"']?)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|"
+    r"auth[_-]?token|client[_-]?secret)\b(?P=key_quote)\s*[:=]\s*"
+    r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
+    r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
 )
 
 _PEM_MARKER_RE = re.compile(
@@ -192,10 +194,10 @@ def find_secrets(text: str) -> list[SecretMatch]:
                 )
             )
     for m in _GENERIC_CREDENTIAL_RE.finditer(text):
-        value = m.group(1)
-        if _is_placeholder(value):
+        value = m[m.lastindex]
+        if len(value) < 8 or _is_placeholder(value):
             continue
-        vs, ve = m.start(1), m.end(1)
+        vs, ve = m.span(m.lastindex)
         if overlaps(vs, ve):
             continue
         keep(vs, ve)
@@ -219,6 +221,16 @@ def _mask_value(value: str, keep: int = 4) -> str:
 
 
 _SAFE_PREFIX_RE_CACHE: dict[str, re.Pattern[str]] = {}
+
+
+def _mask_assignment(match: re.Match[str]) -> str:
+    # The last group is the value, excluding any surrounding quotes.
+    start, end = match.span(match.lastindex)
+    if end - start < 8:
+        return match[0]
+    prefix = match.string[match.start():start]
+    suffix = match.string[end:match.end()]
+    return prefix + "[REDACTED:credential]" + suffix
 
 
 def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None) -> str:
@@ -247,10 +259,7 @@ def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None
         snippet = pattern.regex.sub(
             lambda m, name=pattern.name: f"[REDACTED:{name}]", snippet
         )
-    snippet = _GENERIC_CREDENTIAL_RE.sub(
-        lambda m: m.group(0)[: m.start(1) - m.start(0)] + "[REDACTED:credential]",
-        snippet,
-    )
+    snippet = _GENERIC_CREDENTIAL_RE.sub(_mask_assignment, snippet)
     snippet = re.sub(r"\s+", " ", snippet).strip()
     truncated = len(snippet) > max_len
     if truncated:
