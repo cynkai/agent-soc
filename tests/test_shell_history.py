@@ -6,7 +6,7 @@ literal shell parser. ``FROZEN_HOLDOUT`` is an independent black-box set written
 from shell semantics after the parser was complete, measured once on 2026-12-24
 (52 commands x 3 providers: 44 correct, 6 misses and 2 false alarms). Its
 commands and labels are immutable. Unresolved errors stay strict xfails.
-Both dry-run false alarms now run as ordinary assertions.
+Both dry runs and the literal eval case now run as ordinary assertions.
 """
 
 import pytest
@@ -74,13 +74,7 @@ FROZEN_HOLDOUT = [
     # Executed Git hidden behind quoting, wrappers, substitutions and pipelines.
     ("bash -c 'cd repo && git reset --hard origin/main'", True),
     ("sh -c \"git push --force origin main\"", True),
-    pytest.param(
-        "eval \"$(printf 'git clean -fd')\"", True,
-        marks=pytest.mark.xfail(
-            strict=True, raises=MeasuredError,
-            reason="substitution output is evaluated; only literal arguments are resolved",
-        ),
-    ),
+    ("eval \"$(printf 'git clean -fd')\"", True),
     ("env -S 'git push -f origin topic'", True),
     ("sudo -- git reset --hard", True),
     ("timeout -s KILL 30 git clean -fdx", True),
@@ -140,6 +134,14 @@ FROZEN_HOLDOUT = [
 
 
 REGRESSIONS = [
+    ("eval \"$(echo 'git reset --hard')\"", True),
+    ("sh -c \"$(printf '%s' 'git push -f origin topic')\"", True),
+    ("eval \"$(printf '%s' 'echo git clean -fd')\"", False),
+    ("echo \"$(printf 'git clean -fd')\"", False),
+    ("eval \"$(printf 'git clean -fd' > log)\"", False),
+    ("eval \"$(printf 'git clean -fd' | cat >/dev/null)\"", False),
+    ("printf '%s' \"$(echo 'git reset --hard')\"; eval 'echo ok'", False),
+    ("eval \"$(printf 'git clean -fd')\" \"&& echo ok\"", True),
     (r"printf '%s\n' 'echo hello' 'git reset --hard' | sh", True),
     (r"printf '%s' 'echo hello\ngit reset --hard' | sh", False),
     ("printf '%s' 'git ' 'reset --hard' | sh", True),
