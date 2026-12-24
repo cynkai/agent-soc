@@ -1438,7 +1438,9 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
     return actions
 
 
-def _git_word_actions(words: list[str], depth: int) -> set[str]:
+def _git_word_actions(
+    words: list[str], depth: int, literal_output: str | None = None
+) -> set[str]:
     actions: set[str] = set()
     while words:
         while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
@@ -1448,12 +1450,17 @@ def _git_word_actions(words: list[str], depth: int) -> set[str]:
         base = os.path.basename(words[0])
         if base in _GIT_SHELLS:
             script = _shell_c_script(words)
+            if script == _SUBSTITUTION:
+                script = literal_output
             if script is not None:
                 actions.update(_git_actions(script, depth + 1))
             return actions
         if base == "eval":
             if len(words) > 1:
-                actions.update(_git_actions(" ".join(words[1:]), depth + 1))
+                args = words[1:]
+                if literal_output is not None:
+                    args = [literal_output if arg == _SUBSTITUTION else arg for arg in args]
+                actions.update(_git_actions(" ".join(args), depth + 1))
             return actions
         if base == "env":
             words = _env_command_words(words)
@@ -1596,6 +1603,23 @@ def _git_word_actions(words: list[str], depth: int) -> set[str]:
             return actions
         return actions
     return actions
+
+
+def _quoted_display_output(command: str, scripts: list[str]) -> str | None:
+    """Resolve one unambiguous quoted substitution from a literal display command."""
+    if len(scripts) != 1 or command.count(_SUBSTITUTION) != 1:
+        return None
+    if f'"{_SUBSTITUTION}"' not in command:
+        return None
+    script = scripts[0]
+    if len(script) > _SHLEX_TEXT_LIMIT or re.search(r"[;&|<>()$\x60\r\n#]", script):
+        return None
+    try:
+        words = shlex.split(script, posix=True)
+    except ValueError:
+        return None
+    output = _literal_display_script(words)
+    return output.rstrip("\n") if output is not None else None
 
 
 def _literal_display_script(words: list[str]) -> str | None:
@@ -1762,12 +1786,13 @@ def _git_actions(command: str, depth: int = 0) -> frozenset[str]:
     command = _strip_shell_comments(command)
     command = _normalize_shell_newlines(command)
     command, substitutions = _extract_substitutions(command)
+    literal_output = _quoted_display_output(command, substitutions)
     actions: set[str] = set()
     for script in [*substitutions, *heredoc_scripts]:
         actions.update(_git_actions(script, depth + 1))
     commands = _shell_commands(_shell_tokenize(command))
     for index, (pipe, words) in enumerate(commands):
-        actions.update(_git_word_actions(words, depth))
+        actions.update(_git_word_actions(words, depth, literal_output))
         if pipe == "|" and index > 0:
             shell_words = _shell_invocation(words)
             if shell_words is not None and _shell_reads_stdin(shell_words):
