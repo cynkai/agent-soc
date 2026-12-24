@@ -99,6 +99,12 @@ def codex(path: Path) -> Session:
             session.parse_warnings.append(f"invalid record at line {line}")
             continue
         session.event_count += 1
+        # As in Claude Code, preserve source strings in transcript order.
+        timestamp = _text(row.get("timestamp"))
+        if timestamp:
+            if session.started_at is None:
+                session.started_at = timestamp
+            session.ended_at = timestamp
         item = _object(row.get("payload"))
         if row.get("type") == "session_meta":
             recognized = True
@@ -115,7 +121,6 @@ def codex(path: Path) -> Session:
                     directories[sid] = session.cwd
             else:
                 calls = CallIndex()
-            session.started_at = _text(row.get("timestamp"))
         if row.get("type") == "event_msg" and item.get("type") == "exec_command_end":
             call = calls.get(session.session_id, _text(item.get("call_id")))
             if call and call.tool_name == "Bash":
@@ -133,9 +138,9 @@ def codex(path: Path) -> Session:
                 patch = _object(args).get("patch", args)
                 for header in (_text(patch) or "").splitlines():
                     if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: ")):
-                        _add(session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key)
+                        _add(session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key, timestamp)
                 continue
-            call = _add(session, line, item["name"], args, key, row.get("timestamp"), pool)
+            call = _add(session, line, item["name"], args, key, timestamp, pool)
             calls.add(session.session_id, key, call)
         elif kind in ("function_call_output", "custom_tool_call_output"):
             call = calls.get(session.session_id, key)
@@ -148,7 +153,7 @@ def codex(path: Path) -> Session:
                 if not call.result_text:
                     call.result_text = output
                     call.result_line = line
-                    call.result_timestamp = _text(row.get("timestamp"))
+                    call.result_timestamp = timestamp
                 call.record_status(item.get("status"))
     if not recognized:
         if session.parse_warnings and session.parse_warnings[0].startswith(LIMIT_WARNING):
