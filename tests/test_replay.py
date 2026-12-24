@@ -63,7 +63,7 @@ const events = Array.from({length:6}, (_,i) => ({
     focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){}, querySelector(){return i===4},
     getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
   }));
-const buttons = [4,4,5].map(event => ({attrs:{}, dataset:{event,level:event===4?'critical':'medium'},
+const buttons = [4,4,5].map(event => ({focus(){document.activeElement=this},attrs:{}, dataset:{event,level:event===4?'critical':'medium'},
   setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}}));
 const document = {
   createElement: () => ({}),
@@ -102,7 +102,22 @@ assert.equal(document.activeElement,prev);
 assert.equal(seek['aria-valuetext'],'Event 6 of 6');
 assert(summary.textContent.includes('Finding 3 of 3'));
 filter.value='critical'; filter.onchange(); prev.onclick(); assert.equal(selected,1);
-filter.value='low'; filter.onchange(); assert(prev.disabled && next.disabled);
+rows[4].focus();
+const escape = {key:'Escape',preventDefault(){this.defaultPrevented=true}};
+for (const change of [{key:'Tab'}, {ctrlKey:true}, {isComposing:true}, {defaultPrevented:true}]) {
+  list.onkeydown({...escape,...change,preventDefault(){assert.fail()}});
+  assert.equal(document.activeElement,rows[4]);
+}
+play.onclick();
+list.onkeydown(escape);
+assert(escape.defaultPrevented);
+assert.equal(tick,null);
+assert.equal(document.activeElement,buttons[1]);
+assert.equal(selected,1);
+filter.value='low'; filter.onchange();
+rows[4].focus();
+list.onkeydown({key:'Escape',preventDefault(){assert.fail()}});
+assert.equal(document.activeElement,rows[4]); assert(prev.disabled && next.disabled);
 assert(buttons.every(button => button.attrs['aria-current'] === undefined));
 reset.onclick(); assert.equal(index,4); assert.equal(visible.length,3);
 assert.equal(document.activeElement,filter);

@@ -54,7 +54,7 @@ The curl request names that same file. Two findings describe one attempt: the pa
 confirm the destination was approved and compare outbound logs before concluding a transfer succeeded.</p>
 </details>
 <template><button data-event="4" data-level="critical">S1 L5 · EXTERNAL_DATA_TRANSFER · unknown</button><button data-event="4" data-level="critical">S1 L5 · POSSIBLE_EXFIL_CHAIN · unknown</button><button data-event="5" data-level="medium">S1 L6 · DESTRUCTIVE_RM · denied</button></template>
-<p>Filter findings below. Playback keeps all events. Tool status reflects the log;
+<p>Filter findings below. Playback keeps all events. From the timeline, press Escape to return to the selected finding. Tool status reflects the log;
 unknown means no reliable status. Side effects are unverified.</p>
 <section>
 <label>Severity <select><option value="">All</option><option value="critical">Critical</option><option value="high">High</option><option value="medium">Medium</option><option value="low">Low</option><option value="info">Info</option></select></label>
@@ -194,6 +194,13 @@ findings.forEach(button => button.onclick = () => {
   rows[index].focus();
 });
 rows.forEach((row,i) => row.onclick = () => { pause(); show(i); row.focus(); });
+list.onkeydown = event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.altKey || event.ctrlKey ||
+      event.metaKey || event.shiftKey || event.isComposing || selected < 0) return;
+  event.preventDefault();
+  pause();
+  visible[selected].focus();
+};
 const stepsInGuide = document.querySelectorAll('details button');
 if (stepsInGuide.length) {
   const back = document.createElement('button');

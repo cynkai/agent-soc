@@ -209,7 +209,7 @@ strong{display:block;color:#ffaf83;font:14px monospace;margin-top:.6rem;overflow
 <header>AGENT-SOC / OFFLINE</header>
 """
 CONTROLS = """
-<p>Filter findings below. Playback keeps all events. Tool status reflects the log;
+<p>Filter findings below. Playback keeps all events. From the timeline, press Escape to return to the selected finding. Tool status reflects the log;
 unknown means no reliable status. Side effects are unverified.</p>
 <section>
 <label>Severity <select><option value="">All</option>""" + "".join(
@@ -354,6 +354,13 @@ findings.forEach(button => button.onclick = () => {
   rows[index].focus();
 });
 rows.forEach((row,i) => row.onclick = () => { pause(); show(i); row.focus(); });
+list.onkeydown = event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.altKey || event.ctrlKey ||
+      event.metaKey || event.shiftKey || event.isComposing || selected < 0) return;
+  event.preventDefault();
+  pause();
+  visible[selected].focus();
+};
 const stepsInGuide = document.querySelectorAll('details button');
 if (stepsInGuide.length) {
   const back = document.createElement('button');
