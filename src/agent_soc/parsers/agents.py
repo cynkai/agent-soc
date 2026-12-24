@@ -47,61 +47,97 @@ def _add(session, line, name, args, call_id, timestamp=None, pool=None):
     return call
 
 
+class _FrameReader:
+    """Check frame completion explicitly, including concatenated rollouts."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.decoder = None
+        self.compressed = b""
+        self.output = memoryview(b"")
+
+    def read(self, size):
+        while not self.output:
+            # Small feeds bound expansion even for consecutive run-length blocks.
+            data = self.compressed or self.raw.read(128)
+            if not data:
+                if self.decoder is not None:
+                    raise ParseError("invalid or unreadable transcript: truncated zstd frame")
+                return b""
+            if self.decoder is None:
+                self.decoder = zstandard.ZstdDecompressor().decompressobj()
+            self.output = memoryview(self.decoder.decompress(data))
+            self.compressed = self.decoder.unused_data
+            if self.decoder.eof:
+                self.decoder = None
+        chunk = self.output[:size].tobytes()
+        self.output = self.output[size:]
+        return chunk
+
+
+def _codex_lines(path, session):
+    with path.open("rb") as raw:
+        stream = _FrameReader(raw) if path.suffix == ".zst" else raw
+        try:
+            yield from lines(stream, session.parse_warnings)
+        except (ParseError, zstandard.ZstdError):
+            if not session.event_count:
+                raise
+            session.parse_warnings.insert(0, "Incomplete audit: damaged zstd frame")
+
+
 def codex(path: Path) -> Session:
     session = Session("codex", str(path))
     pool = StringPool()
     calls = CallIndex()
     recognized = False
-    with path.open("rb") as raw:
-        stream = zstandard.ZstdDecompressor().stream_reader(raw) if path.suffix == ".zst" else raw
-        with stream:
-            for line, value in enumerate(lines(stream, session.parse_warnings), 1):
-                row = _object(value)
-                if not row:
-                    session.parse_warnings.append(f"invalid record at line {line}")
-                    continue
-                session.event_count += 1
-                item = _object(row.get("payload"))
-                if row.get("type") == "session_meta":
-                    calls = CallIndex()
-                    recognized = True
-                    session.session_id = pool(_text(item.get("id")))
-                    session.cwd = pool(_text(item.get("cwd")))
-                    session.started_at = _text(row.get("timestamp"))
-                if row.get("type") == "event_msg" and item.get("type") == "exec_command_end":
-                    call = calls.get(session.session_id, _text(item.get("call_id")))
-                    if call and call.tool_name == "Bash":
-                        call.record_status(item.get("status"), item.get("exit_code"))
-                    continue
-                if row.get("type") != "response_item":
-                    continue
-                kind = item.get("type")
-                key = _text(item.get("call_id"))
-                if kind in ("function_call", "custom_tool_call") and _text(item.get("name")):
-                    recognized = True
-                    args = item.get("arguments", item.get("input"))
-                    if item["name"] == "apply_patch":
-                        calls.add(session.session_id, key, None)
-                        patch = _object(args).get("patch", args)
-                        for header in (_text(patch) or "").splitlines():
-                            if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: ")):
-                                _add(session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key)
-                        continue
-                    call = _add(session, line, item["name"], args, key, row.get("timestamp"), pool)
-                    calls.add(session.session_id, key, call)
-                elif kind in ("function_call_output", "custom_tool_call_output"):
-                    call = calls.get(session.session_id, key)
-                    output = _text(item.get("output")) or ""
-                    if calls.blocked(session.session_id, key) or (
-                        call and call.result_text and call.result_text != output
-                    ):
-                        retain_output(session, session.session_id, line, output)
-                    if call:
-                        if not call.result_text:
-                            call.result_text = output
-                            call.result_line = line
-                            call.result_timestamp = _text(row.get("timestamp"))
-                        call.record_status(item.get("status"))
+    for line, value in enumerate(_codex_lines(path, session), 1):
+        row = _object(value)
+        if not row:
+            session.parse_warnings.append(f"invalid record at line {line}")
+            continue
+        session.event_count += 1
+        item = _object(row.get("payload"))
+        if row.get("type") == "session_meta":
+            calls = CallIndex()
+            recognized = True
+            session.session_id = pool(_text(item.get("id")))
+            session.cwd = pool(_text(item.get("cwd")))
+            session.started_at = _text(row.get("timestamp"))
+        if row.get("type") == "event_msg" and item.get("type") == "exec_command_end":
+            call = calls.get(session.session_id, _text(item.get("call_id")))
+            if call and call.tool_name == "Bash":
+                call.record_status(item.get("status"), item.get("exit_code"))
+            continue
+        if row.get("type") != "response_item":
+            continue
+        kind = item.get("type")
+        key = _text(item.get("call_id"))
+        if kind in ("function_call", "custom_tool_call") and _text(item.get("name")):
+            recognized = True
+            args = item.get("arguments", item.get("input"))
+            if item["name"] == "apply_patch":
+                calls.add(session.session_id, key, None)
+                patch = _object(args).get("patch", args)
+                for header in (_text(patch) or "").splitlines():
+                    if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: ")):
+                        _add(session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key)
+                continue
+            call = _add(session, line, item["name"], args, key, row.get("timestamp"), pool)
+            calls.add(session.session_id, key, call)
+        elif kind in ("function_call_output", "custom_tool_call_output"):
+            call = calls.get(session.session_id, key)
+            output = _text(item.get("output")) or ""
+            if calls.blocked(session.session_id, key) or (
+                call and call.result_text and call.result_text != output
+            ):
+                retain_output(session, session.session_id, line, output)
+            if call:
+                if not call.result_text:
+                    call.result_text = output
+                    call.result_line = line
+                    call.result_timestamp = _text(row.get("timestamp"))
+                call.record_status(item.get("status"))
     if not recognized:
         if session.parse_warnings and session.parse_warnings[0].startswith(LIMIT_WARNING):
             raise ParseError(session.parse_warnings[0])
