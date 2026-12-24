@@ -69,3 +69,51 @@ jobs:
           rc=$?
           set -e
           test "$rc" -eq 2
+
+  action-smoke:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Audit a clean session
+        id: clean
+        uses: ./
+        with:
+          path: tests/fixtures/claude_code_clean.jsonl
+          strict-coverage: "true"
+      - name: Verify clean outputs
+        env:
+          RESULT: ${{ toJSON(steps.clean.outputs) }}
+        shell: python
+        run: |
+          import json, os
+          result = json.loads(os.environ["RESULT"])
+          assert result["exit-code"] == "0"
+          assert result["coverage"] == "complete"
+          assert result["sessions"] == "1"
+          assert int(result["tool-calls"]) > 0
+          assert result["findings"] == "0"
+          assert not any(json.loads(result["by-severity"]).values())
+      - name: Audit a session that must fail the default threshold
+        id: suspicious
+        uses: ./
+        continue-on-error: true
+        with:
+          path: tests/fixtures/claude_code_suspicious.jsonl
+      - name: Verify threshold failure and downstream outputs
+        env:
+          OUTCOME: ${{ steps.suspicious.outcome }}
+          RESULT: ${{ toJSON(steps.suspicious.outputs) }}
+        shell: python
+        run: |
+          import json, os
+          assert os.environ["OUTCOME"] == "failure"
+          result = json.loads(os.environ["RESULT"])
+          assert result["exit-code"] == "2"
+          assert result["sessions"] == "1"
+          counts = json.loads(result["by-severity"])
+          assert counts["critical"] + counts["high"] > 0
+          assert sum(counts.values()) == int(result["findings"])
