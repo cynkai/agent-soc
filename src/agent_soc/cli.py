@@ -399,7 +399,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="policy TOML file (default: ./.agent-soc.toml if present)",
     )
     scan.add_argument(
-        "--no-config", action="store_true", help="ignore ./.agent-soc.toml"
+        "--no-config", action="store_true", help="skip policy discovery (explicit --config still applies)"
     )
     scan.add_argument(
         "--min-severity",
