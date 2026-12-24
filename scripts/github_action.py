@@ -331,6 +331,14 @@ def main(
         print(f"agent-soc action: {exc}", file=err)
         return EXIT_ERROR
 
+    def launch_error(program: str) -> int:
+        print(
+            f"agent-soc action: could not start {program}. Check the workspace and PATH.",
+            file=err,
+        )
+        publish(env, empty_counts(), inputs.fail_on, EXIT_ERROR)
+        return EXIT_ERROR
+
     cwd = env.get("GITHUB_WORKSPACE") or None
     targets = list(inputs.paths)
     if not targets:
@@ -340,6 +348,8 @@ def main(
         try:
             base = resolve_base(inputs, env, cwd=cwd, run=run)
             names = changed_files(base, head_revision(env), cwd=cwd, run=run)
+        except OSError:
+            return launch_error("Git")
         except InputError as exc:
             print(f"agent-soc action: {exc}", file=err)
             return EXIT_ERROR
@@ -350,13 +360,16 @@ def main(
             print(f"agent-soc action: {NO_CHANGES}", file=out)
             return EXIT_OK
 
-    result = run(
-        scan_command(targets, inputs),
-        cwd=cwd,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    try:
+        result = run(
+            scan_command(targets, inputs),
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return launch_error("agent-soc")
     exit_code = (
         result.returncode
         if result.returncode in (EXIT_OK, EXIT_ERROR, EXIT_FINDINGS)
