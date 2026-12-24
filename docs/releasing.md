@@ -1,9 +1,11 @@
 # Releasing agent-soc
 
-Status: release preparation is complete; trusted publishing (OIDC) is the
-chosen upload method, the GitHub `pypi` environment now exists, and nothing
-has been uploaded to PyPI yet. Only the owner performs the steps that need
-credentials, account access or PyPI settings.
+Status: 0.3.0 was published to PyPI on 2026-12-24 via the GitHub
+`PYPI_API_TOKEN` repository secret, and GitHub release `v0.3.0` is published.
+Trusted publishing (OIDC) was the planned upload method, but the pending
+publisher failed with `invalid-publisher`, so the workflow used the
+API-token fallback. Only the owner performs the steps that need credentials,
+account access or PyPI settings.
 
 - Distribution name: `agent-soc`
 - Import package: `agent_soc`
@@ -27,45 +29,37 @@ The Release workflow is `workflow_dispatch` only. It never runs on push.
 
 It does not change the version, commit, tag or create a GitHub release.
 
-## Name availability
+## Package names
 
-`agent-soc` was unclaimed on PyPI and npm when checked on 2026-12-23 and
-again on 2026-12-24. Re-check right before the first upload, because the
-first upload claims the name permanently:
+`agent-soc` is claimed on PyPI: 0.3.0 was the first upload on 2026-12-24, so
+the project name is taken permanently and the project page is
+<https://pypi.org/project/agent-soc/0.3.0/>.
+
+The `agent-soc` npm name was unclaimed when checked on 2026-12-23 and again
+on 2026-12-24. Claiming it is a separate decision and is not covered by this
+workflow. Re-check before any npm release:
 
 ```sh
-curl -sS -o /dev/null -w '%{http_code}\n' https://pypi.org/pypi/agent-soc/json   # expect 404
 curl -sS -o /dev/null -w '%{http_code}\n' https://registry.npmjs.org/agent-soc   # expect 404
 ```
 
-If PyPI returns 200, the name is taken: stop and change
-`[project].name` in `pyproject.toml` (and the docs) before releasing.
-npm is a separate decision and is not covered by this workflow.
+## Owner setup for future releases
 
-## One-time owner setup
+The PyPI account, the `agent-soc` project and the first publication now
+exist. For future releases, keep these in place:
 
-Do these once, before the first release.
-
-1. **PyPI account.** Create or use a PyPI account with 2FA enabled and
-   access to the `agent-soc` project name.
-2. **Trusted publishing (chosen, no long-lived token).** The GitHub
-   `pypi` environment already exists (optionally add yourself as a
-   required reviewer so an upload waits for approval). On PyPI, the owner
-   still needs to add the pending publisher: *Your projects* →
-   *Publishing* → *Add a pending publisher* with project `agent-soc`,
-   owner `cynkai`, repository `agent-soc`, workflow `release.yml`,
-   environment `pypi`. Nothing has been uploaded to PyPI yet.
-   - **API token fallback (not chosen).** Only if trusted publishing is
-     unavailable: on PyPI create an API token (*Account settings* → *API
-     tokens*; an account token works for the first upload, a project-scoped
-     token afterwards). In GitHub add repository secret `PYPI_API_TOKEN`.
-     The workflow prefers the token when both methods are configured.
+1. **PyPI access.** Confirm you can still sign in to the PyPI account with
+   2FA enabled and manage the existing `agent-soc` project.
+2. **Upload credentials.** The GitHub `pypi` environment exists and the
+   `PYPI_API_TOKEN` repository secret was used for 0.3.0, so the workflow
+   will keep preferring that token. The trusted-publishing pending publisher
+   failed with `invalid-publisher`; if you want to switch to OIDC, add or fix
+   the publisher on the existing `agent-soc` PyPI project (not a pending
+   publisher) for owner `cynkai`, repository `agent-soc`, workflow
+   `release.yml`, environment `pypi`. Remove or empty `PYPI_API_TOKEN` only
+   if you want the OIDC path to be used.
 3. **Permissions.** Confirm you can push tags and dispatch workflows in
    `cynkai/agent-soc`.
-
-No PyPI token or secret is required for the chosen trusted-publishing path;
-the owner still needs to configure the PyPI-side pending publisher before
-the first upload.
 
 ## Each release
 
@@ -106,12 +100,15 @@ the first upload.
 8. Verify the result:
    ```sh
    uvx --from agent-soc agent-soc --version
+   uvx --from agent-soc agent-soc demo
    # or
    python -m pip install --no-cache-dir agent-soc
    ```
    Check <https://pypi.org/project/agent-soc/> and publish the GitHub
    release.
-9. If `README.md` still says nothing is published, update that sentence.
+9. If the version is pinned in `README.md` (quickstart archive, install
+   examples, action example or release link), update those references and
+   verify the archive pin matches the new release commit.
 
 ## Rollback and yanking
 
@@ -129,9 +126,9 @@ cannot be fixed in place.
   fixed patch, and contact PyPI admins (`admin@pypi.org`) if deletion is
   justified. Only PyPI staff can delete files. Warn users in the GitHub
   release notes.
-- **Trusted publisher misconfigured:** the upload fails with an OIDC error
-  and nothing is published. Fix the PyPI publisher fields or fall back to an
-  API token.
+- **Trusted publisher misconfigured:** as with 0.3.0 (`invalid-publisher`),
+  the upload fails with an OIDC error and nothing is published. Fix the PyPI
+  publisher fields or fall back to an API token.
 - **Workflow ran against the wrong commit:** nothing is uploaded unless the
   dispatch ref is `main` and `dry_run` is unchecked; if a wrong commit did
   get published, yank it and release the intended version.
@@ -141,12 +138,15 @@ upload step and does not replace the old files.
 
 ## What remains for the owner
 
-- Create or confirm the PyPI account with 2FA.
-- Add the PyPI pending publisher for trusted publishing (project
-  `agent-soc`, owner `cynkai`, repository `agent-soc`, workflow
-  `release.yml`, environment `pypi`). The GitHub `pypi` environment
-  already exists; nothing has been uploaded to PyPI yet.
-- Decide the first release version and date, merge the version bump, tag
-  `vX.Y.Z`, dispatch the Release workflow (dry run first), and verify the
-  PyPI page.
+Nothing remains to publish 0.3.0: PyPI has 0.3.0 and GitHub release `v0.3.0`
+is live. For each future release only:
+
+- Confirm access to the PyPI account with 2FA and the existing `agent-soc`
+  project.
+- Keep the `PYPI_API_TOKEN` repository secret working, or fix trusted
+  publishing on the existing PyPI project and remove the token secret if you
+  want the workflow to use OIDC.
+- Decide the next version and date, merge the version bump, tag `vX.Y.Z`,
+  dispatch the Release workflow (dry run first), verify the PyPI page and
+  publish the GitHub release.
 - Decide separately whether the npm name should be claimed.
