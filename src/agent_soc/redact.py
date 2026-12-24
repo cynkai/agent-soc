@@ -281,6 +281,20 @@ def _mask_assignment(match: re.Match[str]) -> str:
     return prefix + "[REDACTED:credential]" + suffix
 
 
+def mask_credentials(snippet: str) -> str:
+    """Mask credential shapes without truncating or normalizing metadata."""
+    snippet = _mask_pem_blocks(snippet)
+    snippet = _AUTHORIZATION_RE.sub(
+        lambda m: m[0][:m.start(1) - m.start()] + "[REDACTED:authorization]", snippet
+    )
+    for pattern in SECRET_PATTERNS:
+        snippet = pattern.regex.sub(
+            lambda m, name=pattern.name: f"[REDACTED:{name}]", snippet
+        )
+    snippet = _GENERIC_CREDENTIAL_RE.sub(_mask_assignment, snippet)
+    return snippet
+
+
 def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None) -> str:
     """Redact known secret shapes and return a single-line, length-capped excerpt.
 
@@ -302,15 +316,7 @@ def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None
 
     # Replacing CR/LF/TAB is length-preserving, so slice first then normalize.
     snippet = text[start:end].replace("\r", " ").replace("\n", " ").replace("\t", " ")
-    snippet = _mask_pem_blocks(snippet)
-    snippet = _AUTHORIZATION_RE.sub(
-        lambda m: m[0][:m.start(1) - m.start()] + "[REDACTED:authorization]", snippet
-    )
-    for pattern in SECRET_PATTERNS:
-        snippet = pattern.regex.sub(
-            lambda m, name=pattern.name: f"[REDACTED:{name}]", snippet
-        )
-    snippet = _GENERIC_CREDENTIAL_RE.sub(_mask_assignment, snippet)
+    snippet = mask_credentials(snippet)
     snippet = re.sub(r"\s+", " ", snippet).strip()
     truncated = len(snippet) > max_len
     if truncated:
