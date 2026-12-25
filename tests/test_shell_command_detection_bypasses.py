@@ -349,7 +349,7 @@ def test_heredocs_read_by_a_program_keep_the_remote_code_check(make_transcript, 
 def test_write_targets_ignore_heredoc_text():
     assert _bash_write_targets(
         "cd x && cat <<EOF >a.md\nb > /c | tee /d\nEOF\ncat > e.sh <<'EOF'\necho > /f\nEOF\nsh e.sh"
-    ) == ["a.md", "e.sh", "/f"]
+    ) == ["x/a.md", "x/e.sh", "/f"]
 
 
 @pytest.mark.parametrize(

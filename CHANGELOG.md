@@ -26,8 +26,24 @@ safe.
   These sessions were reported as clean before because no rule looked inside a
   script.
 
+### Changed
+
+- Do not report writes to files in temporary directories (`/tmp`, `$TMPDIR`)
+  as `WRITE_OUTSIDE_WORKSPACE`, and report `rm -rf` there with low severity.
+  Agents use these directories by default, and the findings hid the others.
+  `/tmp` itself, `/tmp/*` and projects that are in a temporary directory are
+  treated as before.
+
 ### Fixed
 
+- Follow `cd` and variables within a command to find the path it means.
+  `D=/; rm -rf $D` and `cd ~ && rm -rf *` are critical, `cd ~/.ssh && echo ...
+  >> authorized_keys` is a sensitive write, and `rm -rf "$PWD/build"` is inside
+  the workspace.
+- Report `rm -rf` on any home directory, or on a parent directory such as
+  `../..` that contains it, as critical.
+- Stop reporting `rm -rf *` as critical in every directory, and do not take
+  the redirection in `rm -rf build > /dev/null` for a path to delete.
 - Check shell commands after `then`, `do`, `else`, a `case` label or `&`, in
   function bodies, and in `eval` and `<(...)`. The delete, permission, disk,
   sudo and network rules skipped them.

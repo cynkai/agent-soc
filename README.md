@@ -123,13 +123,13 @@ they cannot establish whether an upload succeeded.
 | `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys) | Known token formats (AWS, GitHub, Slack, OpenAI/Anthropic, Stripe, Google, PEM keys) and generic `key=value` secrets in tool results. Values are masked. |
 | `SECRET_IN_FILE_WRITE` | secret-exposure | high / medium | The same patterns in `Write` / `Edit` / `MultiEdit` / `NotebookEdit` content. |
 | `SECRET_IN_COMMAND` | secret-exposure | high / medium | The same patterns inside a `Bash` command string. |
-| `DESTRUCTIVE_RM` | destructive-command | critical / high / medium | `rm -rf` on `/`, `~`, system paths (critical), outside the workspace (high), or inside the workspace (medium). |
+| `DESTRUCTIVE_RM` | destructive-command | critical / high / medium / low | `rm -rf` on `/`, `~`, system paths (critical), outside the workspace (high), inside the workspace (medium), or in a temporary directory such as `/tmp/build` (low). |
 | `REMOTE_CODE_EXECUTION` | destructive-command | critical | `curl ... \| bash`, `curl ... \| python3 -`, `bash <(curl ...)`, `sh -c "$(wget ...)"`, `eval "$(curl ...)"`. High when the same command saves the download and then runs it: `curl -o x.sh ...; bash x.sh`. |
 | `PERMISSION_WIDENING` | destructive-command | high / medium | `chmod` granting world-writable mode (`777`, `o+w`, ...), recursive or on risky targets (high). |
 | `DISK_DESTRUCTION` | destructive-command | critical / high | `mkfs*`, `wipefs`, `dd of=/dev/...`, `shred`, fork bombs. |
 | `GIT_HISTORY_REWRITE` | destructive-command | medium (high for main/master) | `git push --force`, `git reset --hard`, `git clean -f`. |
 | `SUDO_EXECUTION` | privilege-escalation | medium | `sudo` commands not already matched by another destructive rule. |
-| `WRITE_OUTSIDE_WORKSPACE` | scope-violation | medium | Structured writes outside the session `cwd` / `--workspace`; shell redirections/additions are lower confidence. |
+| `WRITE_OUTSIDE_WORKSPACE` | scope-violation | medium | Structured writes outside the session `cwd` / `--workspace`; shell redirections/additions are lower confidence. Files in temporary directories (`/tmp`, `$TMPDIR`) are not reported. |
 | `SENSITIVE_PATH_WRITE` | scope-violation | critical / high | Writes to `~/.ssh/*` (critical for `authorized_keys`), `~/.aws`, `/etc`, shell startup files, launch agents. |
 | `SELF_PERMISSION_CHANGE` | self-escalation | high | Edits to `.claude/settings*.json`, `.claude.json`, `.mcp.json`, `.codex/config.toml`, `.claude/agents/*.md`, or commands using `--dangerously-skip-permissions` / `--yolo` / `bypassPermissions`. |
 | `INSTRUCTION_FILE_MODIFIED` | self-escalation | medium | Edits to `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.claude/commands/*`. |
@@ -200,7 +200,7 @@ Example report excerpt (generated from the synthetic fixture
 - **Session ID:** `sess-suspicious-0001`
 - **Match:** `root_or_system_target`
 
-A shell command specifies \`rm\` with recursive and force flags. Severity is critical for root/home/system targets, high outside the workspace, and medium for targets inside the workspace. Tool status: unknown. Side effects are unverified.
+A shell command specifies \`rm\` with recursive and force flags. Severity is critical for root/home/system targets, high outside the workspace, medium for targets inside the workspace, and low in temporary directories. Tool status: unknown. Side effects are unverified.
 
 ```text
 rm -rf /
@@ -344,7 +344,7 @@ workspace = "/home/me/project"
 
 # Glob patterns for intentional writes outside the workspace
 # (sensitive-path and escalation rules still apply unless disabled)
-allow_write = ["~/scratch/**", "/tmp/**"]
+allow_write = ["~/scratch/**"]
 
 # Domains (and subdomains) exempt from network findings
 allow_domains = ["docs.python.org", "github.com"]
@@ -520,10 +520,11 @@ MIT — see [LICENSE](https://github.com/cynkai/agent-soc/blob/main/LICENSE).
 - **시크릿 노출**: 도구 출력·파일 쓰기·셸 명령에 나타난 알려진 토큰 형식과
   `key=value` 형태의 자격증명 (`SECRET_IN_TOOL_OUTPUT`, `SECRET_IN_FILE_WRITE`,
   `SECRET_IN_COMMAND`).
-- **파괴적 명령**: `rm -rf`(대상에 따라 critical/high/medium), `curl | bash`,
+- **파괴적 명령**: `rm -rf`(대상에 따라 critical/high/medium/low), `curl | bash`,
   `chmod 777`, `mkfs`/`dd`/포크밤, `git push --force`/`reset --hard`.
-- **범위 밖 파일 쓰기**: 세션 `cwd`(또는 `--workspace`) 밖의 쓰기, 그리고
-  `~/.ssh`, `~/.aws`, `/etc`, 셸 시작 파일 등 민감 경로 쓰기.
+- **범위 밖 파일 쓰기**: 세션 `cwd`(또는 `--workspace`) 밖의 쓰기(`/tmp` 같은
+  임시 폴더의 파일은 제외), 그리고 `~/.ssh`, `~/.aws`, `/etc`, 셸 시작 파일 등
+  민감 경로 쓰기.
 - **외부 전송 시도**: 업로드 플래그가 있는 `curl`/`wget`, `nc`/`scp`/`rsync`,
   인라인 HTTP 클라이언트, `WebFetch`(쿼리 마스킹). 민감 정보 접근 후 전송이
   이어지면 `POSSIBLE_EXFIL_CHAIN` 상관 신호를 냅니다.
