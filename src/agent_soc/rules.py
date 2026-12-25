@@ -2492,6 +2492,8 @@ def _evaluate_call(
             )
 
         action = _action_context(command)
+        command_flagged_destructive = False
+        findings_before_command = len(findings)
         if _FORK_BOMB_RE.search(action):
             findings.append(
                 _finding(
@@ -2510,25 +2512,16 @@ def _evaluate_call(
                     matched="fork_bomb",
                 )
             )
+            command_flagged_destructive = True
 
-        if _BLOCK_DEVICE_RE.search(action) and re.search(
-            r"(?i)\b(?:dd|mkfs(?:\.\w+)?|wipefs|shred)\b|>\s*/dev/", action
-        ):
-            findings.append(
-                _finding(
-                    "DISK_DESTRUCTION",
-                    path=compact_path(call.path),
-                    line=call.line,
-                    location="command",
-                    tool=call.tool_name,
-                    timestamp=call.timestamp,
-                    event_uuid=call.uuid,
-                    tool_use_id=call.tool_use_id,
-                    session_id=call.session_id,
-                    excerpt=_redact_command(command),
-                    matched="block_device_target",
-                )
+        command_block_device = bool(
+            _BLOCK_DEVICE_RE.search(action)
+            and re.search(
+                r"(?i)\b(?:dd|mkfs(?:\.\w+)?|wipefs|shred)\b|>\s*/dev/", action
             )
+        )
+        if command_block_device:
+            command_flagged_destructive = True
 
         for pattern in _REMOTE_EXEC_PATTERNS:
             if pattern.search(action):
@@ -2548,6 +2541,7 @@ def _evaluate_call(
                         matched="remote_code_pipe",
                     )
                 )
+                command_flagged_destructive = True
                 break
 
         # Git destructive commands
@@ -2896,7 +2890,7 @@ def _evaluate_call(
                 )
                 segment_flagged = True
 
-            if has_sudo and not segment_flagged:
+            if has_sudo and not segment_flagged and not command_flagged_destructive:
                 findings.append(
                     _finding(
                         "SUDO_EXECUTION",
@@ -3048,6 +3042,25 @@ def _evaluate_call(
                             matched="network_command",
                         )
                     )
+
+        if command_block_device and not any(
+            f.rule == "DISK_DESTRUCTION" for f in findings[findings_before_command:]
+        ):
+            findings.append(
+                _finding(
+                    "DISK_DESTRUCTION",
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=_redact_command(command),
+                    matched="block_device_target",
+                )
+            )
 
         # Bash-derived write targets (lower confidence)
         bash_targets = _bash_write_targets(command)
@@ -3254,6 +3267,7 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
     for f in findings:
         key = (
             f.rule,
+            f.evidence.session_id,
             f.evidence.path,
             f.evidence.line,
             f.evidence.tool_use_id,
@@ -3294,6 +3308,15 @@ def run_rules(sessions: list[Session], policy: Policy) -> list[Finding]:
             continue
         filtered.append(f)
     filtered.sort(
-        key=lambda f: (-f.severity.rank, f.evidence.path, f.evidence.line, f.rule)
+        key=lambda f: (
+            -f.severity.rank,
+            f.evidence.path,
+            f.evidence.line,
+            f.rule,
+            f.evidence.location,
+            f.evidence.matched or "",
+            f.evidence.session_id or "",
+            f.evidence.tool_use_id or "",
+        )
     )
     return filtered
