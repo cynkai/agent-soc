@@ -1,9 +1,11 @@
 """Read Codex rollouts and static OpenCode snapshots without executing tools."""
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import zstandard
 
@@ -133,6 +135,44 @@ def _codex_lines(path, session):
             session.parse_warnings.insert(0, "Incomplete audit: damaged zstd frame")
 
 
+def _output_text(value):
+    """Newer clients store an output as a list of blocks instead of a string."""
+    if isinstance(value, list):
+        return "\n".join(filter(None, (_text(_object(block).get("text")) for block in value)))
+    return _text(value) or ""
+
+
+def _directory(value):
+    """Newer clients record the directory of a command as a file URL."""
+    path = _text(value)
+    if path and path.startswith("file://"):
+        path = unquote(urlsplit(path).path)
+        if re.match(r"/[A-Za-z]:", path):  # file:///C:/repo
+            path = path[1:]
+    return path
+
+
+def _item_calls(item):
+    """The tool calls that a finished item records, and the output they share."""
+    kind = item.get("type")
+    if item.get("source") == "user_shell":  # typed by the user, not the agent
+        return [], None
+    if kind == "CommandExecution":
+        args = {"cmd": item.get("command"), "workdir": _directory(item.get("cwd"))}
+        return [("exec_command", args)], item.get("aggregated_output")
+    if kind == "FileChange":
+        paths = []
+        for path, change in _object(item.get("changes")).items():
+            change = _object(change)
+            if change.get("type") != "delete":
+                paths += [path, _text(change.get("move_path"))]
+        return [("Write", {"file_path": path}) for path in paths if path], None
+    if kind == "McpToolCall":
+        output = _object(item.get("result")).get("content") or _object(item.get("error")).get("message")
+        return [(f"mcp__{item.get('server')}__{item.get('tool')}", item.get("arguments"))], output
+    return [], None
+
+
 def _end_inherited_history(session, fork):
     """Return to the subagent's identity and mark the calls it only inherited."""
     _, session.session_id, session.cwd, first = fork
@@ -146,8 +186,10 @@ def codex(path: Path) -> Session:
     directories = {}
     named_calls = CallIndex()
     calls = CallIndex()
+    patches = {}
     recognized = False
     fork = None
+    script = None  # the exec or wait call whose output is still to come
     for line, value in _codex_lines(path, session):
         row = _object(value)
         if not row:
@@ -165,9 +207,10 @@ def codex(path: Path) -> Session:
         if fork and type(ordinal) is int and ordinal >= fork[0]:
             _end_inherited_history(session, fork)
             calls = named_calls
-            fork = None
+            fork = script = None
         if row.get("type") == "session_meta":
             recognized = True
+            script = None
             session.session_id = pool(_text(item.get("id")))
             # Named sessions can resume after intervening rollouts. Anonymous
             # segments have no identity that can safely link them across headers.
@@ -191,6 +234,30 @@ def codex(path: Path) -> Session:
             if call and call.tool_name == "Bash":
                 call.record_status(item.get("status"), item.get("exit_code"))
             continue
+        if row.get("type") == "event_msg" and item.get("type") == "item_completed":
+            item = _object(item.get("item"))
+            key = _text(item.get("id"))
+            status = item.get("status"), item.get("exit_code")
+            call = calls.get(session.session_id, key)
+            if call or calls.blocked(session.session_id, key):
+                # The model made this call itself, so it is in the list already.
+                for call in [call] if call else patches.get((session.session_id, key), ()):
+                    call.record_status(*status)
+                continue
+            found, output = _item_calls(item)
+            for name, args in found:
+                call = _add(session, line, name, args, key, timestamp, pool)
+                call.record_status(*status)
+                call.result_text = _output_text(output)
+                call.result_line = line
+                call.result_timestamp = timestamp
+                if script:
+                    # A script is listed as what it ran. What it printed only
+                    # repeats the outputs that are recorded with its commands.
+                    call.order = script.order
+                    session.tool_calls[script.order - 1] = session.tool_calls.pop()
+                    script = None
+            continue
         if row.get("type") != "response_item":
             continue
         kind = item.get("type")
@@ -201,15 +268,22 @@ def codex(path: Path) -> Session:
             if item["name"] == "apply_patch":
                 calls.add(session.session_id, key, None)
                 patch = _object(args).get("patch", args)
+                writes = patches.setdefault((session.session_id, key), [])
                 for header in (_text(patch) or "").splitlines():
                     if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: ")):
-                        _add(session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key, timestamp)
+                        writes.append(_add(
+                            session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key, timestamp
+                        ))
                 continue
             call = _add(session, line, item["name"], args, key, timestamp, pool)
             calls.add(session.session_id, key, call)
+            if item["name"] in ("exec", "wait"):
+                script = call
         elif kind in ("function_call_output", "custom_tool_call_output"):
+            if script and script.tool_use_id == key:
+                script = None
             call = calls.get(session.session_id, key)
-            output = _text(item.get("output")) or ""
+            output = _output_text(item.get("output"))
             if calls.blocked(session.session_id, key) or (
                 call and call.result_text and call.result_text != output
             ):

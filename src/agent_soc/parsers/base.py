@@ -34,7 +34,8 @@ class ParsedCall(ToolCall):
             reported = "completed"
         else:
             reported = "unknown"
-        if type(exit_code) is int:
+        # Codex gives a declined command, which never ran, exit code -1.
+        if type(exit_code) is int and not (reported == "denied" and exit_code == -1):
             exited = "completed" if exit_code == 0 else "failed"
             if reported not in ("unknown", exited):
                 self.invalidate()
