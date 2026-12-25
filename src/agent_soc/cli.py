@@ -21,14 +21,15 @@ from .catalog import (
     list_sessions,
 )
 from .outputs import write_reports
-from .parsers.bounded import LIMIT_WARNING
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
 from .policy import Policy, load_policy
 from .redact import compact_path, mask_credentials
 from .report import (
     LIMITATIONS,
+    build_coverage,
     build_report,
+    build_scan_warnings,
     report_to_json,
     report_to_markdown,
     rules_as_dicts,
@@ -114,7 +115,12 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     from .rules import run_rules
 
     sessions = [demo()]
-    report = build_report(sessions, run_rules(sessions, Policy()), warnings=[])
+    report = build_report(
+        sessions,
+        run_rules(sessions, Policy()),
+        warnings=[],
+        coverage=_coverage(sessions),
+    )
     print("Synthetic demo: no local sessions read or sample commands executed.")
     print(_display(report_to_markdown(report)))
     print("Ready for a local audit? List file metadata only: agent-soc sessions --source all")
@@ -182,15 +188,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
 
 
 def _coverage(sessions=(), skipped=0, partial=False) -> dict:
-    empty = sum(not s.tool_calls for s in sessions)
-    return {
-        "sessions": len(sessions),
-        "sessions_without_tool_calls": empty,
-        "tool_calls": sum(len(s.tool_calls) for s in sessions),
-        "skipped_files": skipped,
-        "partial_records": partial,
-        "incomplete": not sessions or bool(skipped or partial or empty),
-    }
+    return build_coverage(list(sessions), skipped_files=skipped, partial_records=partial)
 
 
 def _counts(coverage, findings=()) -> dict:
@@ -267,17 +265,14 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
     diagnostics = ScanDiagnostics()
     sessions, findings, _ = analyze(files, policy, diagnostics=diagnostics)
-    skipped = diagnostics.skipped_files
-    partial = diagnostics.partial_records
-    coverage = _coverage(sessions, skipped, partial)
+    coverage = _coverage(sessions, diagnostics.skipped_files, diagnostics.partial_records)
     if args.summary:
         args.counts = _counts(coverage, findings)
         return _scan_exit(args, findings, coverage)
-    limited = diagnostics.read_limit
     if not sessions:
         for warning in pre_scan_warnings:
             print(f"agent-soc: warning: {warning}", file=sys.stderr)
-        if limited:
+        if diagnostics.read_limit:
             print(LIMIT_WARNING + " exceeded.", file=sys.stderr)
         print("agent-soc: no supported transcripts could be parsed", file=sys.stderr)
         print("Check for empty or malformed input. Use readable Claude Code or Codex "
@@ -286,21 +281,14 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     # Parser diagnostics can contain private paths and database error text.
-    warnings = list(pre_scan_warnings)
-    if limited:
-        warnings.append(LIMIT_WARNING + " exceeded. Remaining records were not scanned.")
-    if skipped:
-        warnings.append(f"Incomplete audit: {skipped} input file(s) skipped. "
-                        "Check format and permissions, then retry individually.")
-    if partial:
-        warnings.append("Incomplete audit: some records could not be parsed. "
-                        "Check for truncated or malformed data.")
-    empty = coverage["sessions_without_tool_calls"]
-    if empty:
-        warnings.append(f"{empty} session(s) had no recognized tool calls. "
-                        "Check the selected files and recording format before relying on results.")
-    report = build_report(sessions, findings, warnings=warnings)
-    report["coverage"] = coverage
+    warnings = build_scan_warnings(
+        pre_scan_warnings,
+        skipped_files=diagnostics.skipped_files,
+        partial_records=diagnostics.partial_records,
+        read_limit=diagnostics.read_limit,
+        sessions_without_tool_calls=coverage["sessions_without_tool_calls"],
+    )
+    report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
     md = report_to_markdown(report)
     js = report_to_json(report)
 

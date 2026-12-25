@@ -325,3 +325,63 @@ def test_batch_requests_and_stdout_purity() -> None:
     assert responses[1]["error"] == {"code": -32700, "message": "Parse error"}
     assert isinstance(responses[2], list) and [r["id"] for r in responses[2]] == [2]
     assert responses[3]["id"] == 3 and responses[3]["result"]["isError"] is False
+
+
+def test_mcp_scan_reports_include_coverage_and_synthesized_warnings(tmp_path: Path) -> None:
+    good = tmp_path / "good.jsonl"
+    good.write_text((FIXTURES / "claude_code_clean.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
+    bad = tmp_path / "bad.jsonl"
+    bad.write_text("{not json\n", encoding="utf-8")
+
+    resp = handle_message(
+        _call(
+            1,
+            "tools/call",
+            {"name": "scan_transcript", "arguments": {"path": str(tmp_path), "format": "json"}},
+        )
+    )
+    assert resp["result"]["isError"] is False
+    report = json.loads(resp["result"]["content"][0]["text"])
+    assert list(report["coverage"].keys()) == [
+        "sessions",
+        "sessions_without_tool_calls",
+        "tool_calls",
+        "skipped_files",
+        "partial_records",
+        "incomplete",
+    ]
+    assert report["coverage"]["sessions"] == 1
+    assert report["coverage"]["skipped_files"] == 1
+    assert report["coverage"]["partial_records"] is False
+    assert report["coverage"]["incomplete"] is True
+    assert report["warnings"] == [
+        "Incomplete audit: 1 input file(s) skipped. Check format and permissions, then retry individually."
+    ]
+    assert not any(str(bad) in warning for warning in report["warnings"])
+
+    md_resp = handle_message(
+        _call(
+            2,
+            "tools/call",
+            {"name": "scan_transcript", "arguments": {"path": str(tmp_path), "format": "md"}},
+        )
+    )
+    md = md_resp["result"]["content"][0]["text"]
+    assert "Audit coverage: **incomplete**" in md
+    assert "Skipped files: **1**" in md
+
+    # scan_latest uses the same report schema (clean dir).
+    clean_dir = tmp_path / "clean"
+    clean_dir.mkdir()
+    (clean_dir / "only.jsonl").write_text(good.read_text(encoding="utf-8"), encoding="utf-8")
+    latest_resp = handle_message(
+        _call(3, "tools/call", {"name": "scan_latest", "arguments": {"format": "json"}}),
+        claude_dir_default=str(clean_dir),
+    )
+    latest = json.loads(latest_resp["result"]["content"][0]["text"])
+    assert latest["coverage"]["sessions"] == 1
+    assert latest["coverage"]["skipped_files"] == 0
+    assert latest["coverage"]["partial_records"] is False
+    assert latest["coverage"]["incomplete"] is False
+    assert latest["warnings"] == []
+    assert list(latest["summary"]["by_severity"].keys()) == ["critical", "high", "medium", "low", "info"]

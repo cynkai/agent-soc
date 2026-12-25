@@ -80,3 +80,68 @@ def test_markdown_contains_finding_details(suspicious_fixture: Path) -> None:
     assert "**Related evidence:**" in md
     assert "## Rule Catalog" in md
     assert "## Warnings" in md
+
+
+def test_build_report_always_includes_coverage_and_stable_summary_schema() -> None:
+    report = build_report([], [], generated_at="2026-01-01T00:00:00Z")
+    assert list(report.keys()) == [
+        "schema_version",
+        "tool",
+        "generated_at",
+        "summary",
+        "sessions",
+        "findings",
+        "limitations",
+        "warnings",
+        "coverage",
+    ]
+    assert report["coverage"] == {
+        "sessions": 0,
+        "sessions_without_tool_calls": 0,
+        "tool_calls": 0,
+        "skipped_files": 0,
+        "partial_records": 0,
+        "incomplete": True,
+    }
+    summary = report["summary"]
+    assert list(summary.keys()) == [
+        "findings",
+        "by_severity",
+        "rules_triggered",
+        "sessions_scanned",
+        "tool_calls_analyzed",
+    ]
+    assert list(summary["by_severity"].keys()) == [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info",
+    ]
+    assert summary["by_severity"] == {
+        "critical": 0,
+        "high": 0,
+        "medium": 0,
+        "low": 0,
+        "info": 0,
+    }
+    assert summary["rules_triggered"] == []
+
+
+def test_build_report_coverage_reflects_sessions_and_no_finding_case(clean_fixture: Path) -> None:
+    sessions, findings, warnings = analyze([clean_fixture])
+    report = build_report(sessions, findings, warnings=warnings, generated_at="2026-01-01T00:00:00Z")
+    assert report["summary"]["findings"] == 0
+    assert report["findings"] == []
+    assert report["warnings"] == []
+    coverage = report["coverage"]
+    assert coverage["sessions"] == 1
+    assert coverage["sessions_without_tool_calls"] == 0
+    assert coverage["tool_calls"] == len(sessions[0].tool_calls)
+    assert coverage["skipped_files"] == 0
+    assert coverage["partial_records"] is False
+    assert coverage["incomplete"] is False
+    # Deterministic and JSON-safe.
+    parsed = json.loads(report_to_json(report))
+    assert parsed["coverage"] == coverage
+    assert list(parsed["summary"]["by_severity"].keys()) == ["critical", "high", "medium", "low", "info"]

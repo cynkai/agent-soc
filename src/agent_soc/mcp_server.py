@@ -18,12 +18,20 @@ from typing import Any, IO
 
 from . import TOOL_NAME, __version__
 from .catalog import DEFAULT_CODEX_DIR, SOURCES, list_sessions
-from .engine import analyze, default_claude_dir, discover_latest, expand_inputs
+from .engine import (
+    ScanDiagnostics,
+    analyze,
+    default_claude_dir,
+    discover_latest,
+    expand_inputs,
+)
 from .models import Severity
 from .policy import Policy
 from .redact import mask_credentials
 from .report import (
+    build_coverage,
     build_report,
+    build_scan_warnings,
     report_to_json,
     report_to_markdown,
     rules_as_dicts,
@@ -122,11 +130,23 @@ def _scan_paths(paths: list[str], args: dict[str, Any]) -> str:
     if fmt not in {"md", "json"}:
         raise ValueError("format must be 'md' or 'json'")
     policy = _policy_from_args(args)
-    sessions, findings, warnings = analyze(paths, policy)
+    diagnostics = ScanDiagnostics()
+    sessions, findings, load_warnings = analyze(paths, policy, diagnostics=diagnostics)
     if not sessions:
-        detail = "; ".join(warnings) if warnings else "no supported transcripts"
+        detail = "; ".join(load_warnings) if load_warnings else "no supported transcripts"
         raise ValueError(f"no supported transcripts could be parsed: {detail}")
-    report = build_report(sessions, findings, warnings=warnings)
+    coverage = build_coverage(
+        sessions,
+        skipped_files=diagnostics.skipped_files,
+        partial_records=diagnostics.partial_records,
+    )
+    warnings = build_scan_warnings(
+        skipped_files=diagnostics.skipped_files,
+        partial_records=diagnostics.partial_records,
+        read_limit=diagnostics.read_limit,
+        sessions_without_tool_calls=coverage["sessions_without_tool_calls"],
+    )
+    report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
     return report_to_json(report) if fmt == "json" else report_to_markdown(report)
 
 
