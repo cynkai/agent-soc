@@ -17,7 +17,7 @@ import sys
 from typing import Any, IO
 
 from . import TOOL_NAME, __version__
-from .catalog import DEFAULT_CODEX_DIR, SOURCES, list_sessions
+from .catalog import DEFAULT_CODEX_DIR, SOURCES, list_sessions, normalize_source
 from .engine import (
     ScanDiagnostics,
     analyze,
@@ -168,8 +168,10 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             count = raw_count
             if count < 1 or count > 20:
                 raise ValueError("count must be between 1 and 20")
-            source = args.get("source", "claude-code")
-            if source not in SOURCES:
+            source = args.get("source", args.get("provider", "claude-code"))
+            try:
+                source = normalize_source(source)
+            except ValueError:
                 raise ValueError("invalid session source")
             codex_dir = args.get("codex_dir")
             if codex_dir is not None and not isinstance(codex_dir, str):
@@ -205,10 +207,14 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             opencode_db = args.get("opencode_db")
             if opencode_db is not None and not isinstance(opencode_db, str):
                 raise ValueError("opencode_db must be a string")
-            search = "" if args.get("search") is None else args["search"]
+            search = args.get("search")
+            if search is None:
+                search = args.get("query")
+            search = "" if search is None else search
+            source = args.get("source", args.get("provider", "claude-code"))
             records = list_sessions(
                 claude_dir,
-                source=args.get("source", "claude-code"),
+                source=source,
                 codex_dir=codex_dir,
                 opencode_db=opencode_db,
                 search=search,

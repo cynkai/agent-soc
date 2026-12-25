@@ -19,6 +19,7 @@ from .catalog import (
     SOURCES,
     default_opencode_db,
     list_sessions,
+    normalize_source,
 )
 from .outputs import write_reports
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
@@ -144,6 +145,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     if args.limit <= 0:
         print("agent-soc: --limit requires a positive count", file=sys.stderr)
         return EXIT_ERROR
+    args.source = normalize_source(args.source)
     claude_dir = Path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
     records = list_sessions(
         claude_dir,
@@ -231,15 +233,17 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         if count <= 0:
             print("agent-soc: --latest requires a positive count", file=sys.stderr)
             return EXIT_ERROR
+        source = normalize_source(args.source)
+        args.source = source
         latest = discover_latest(
-            source=args.source,
+            source=source,
             claude_dir=args.claude_dir,
             codex_dir=args.codex_dir,
             opencode_db=args.opencode_db,
         )[:count]
         if not latest:
             message = (
-                f"no {_SOURCE_LABEL[args.source]} transcripts found. "
+                f"no {_SOURCE_LABEL[source]} transcripts found. "
                 + _source_hint(args.source) + " Try a synthetic audit: agent-soc demo"
             )
             if input_paths:
@@ -354,7 +358,7 @@ def _cmd_config_audit(args: argparse.Namespace) -> int:
 def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--source",
-        choices=SOURCES,
+        choices=(*SOURCES, "claude", "claude_code", "open-code", "open_code"),
         default="claude-code",
         help="transcript source for --latest / sessions (default: claude-code)",
     )
