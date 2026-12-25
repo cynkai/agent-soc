@@ -131,6 +131,9 @@ def _source_hint(source: str) -> str:
 
 
 def _cmd_sessions(args: argparse.Namespace) -> int:
+    if args.limit <= 0:
+        print("agent-soc: --limit requires a positive count", file=sys.stderr)
+        return EXIT_ERROR
     claude_dir = Path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
     records = list_sessions(
         claude_dir,
@@ -214,6 +217,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     input_paths: list[str] = list(args.paths or [])
+    pre_scan_warnings: list[str] = []
     if args.latest is not None:
         count = args.latest
         if count <= 0:
@@ -226,13 +230,17 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             opencode_db=args.opencode_db,
         )[:count]
         if not latest:
-            print(
-                f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts found. "
-                + _source_hint(args.source) + " Try a synthetic audit: agent-soc demo",
-                file=sys.stderr,
+            message = (
+                f"no {_SOURCE_LABEL[args.source]} transcripts found. "
+                + _source_hint(args.source) + " Try a synthetic audit: agent-soc demo"
             )
-            return EXIT_ERROR
-        input_paths.extend(str(p) for p in latest)
+            if input_paths:
+                pre_scan_warnings.append(message)
+            else:
+                print(f"agent-soc: {message}", file=sys.stderr)
+                return EXIT_ERROR
+        else:
+            input_paths.extend(str(p) for p in latest)
 
     if not input_paths:
         print(
@@ -257,6 +265,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return _scan_exit(args, findings, coverage)
     limited = diagnostics.read_limit
     if not sessions:
+        for warning in pre_scan_warnings:
+            print(f"agent-soc: warning: {warning}", file=sys.stderr)
         if limited:
             print(LIMIT_WARNING + " exceeded.", file=sys.stderr)
         print("agent-soc: no supported transcripts could be parsed", file=sys.stderr)
@@ -266,7 +276,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     # Parser diagnostics can contain private paths and database error text.
-    warnings = []
+    warnings = list(pre_scan_warnings)
     if limited:
         warnings.append(LIMIT_WARNING + " exceeded. Remaining records were not scanned.")
     if skipped:
