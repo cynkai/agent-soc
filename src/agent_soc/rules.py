@@ -685,11 +685,37 @@ def _tokens(segment: str) -> tuple[str, ...]:
     return tuple(_shlex_words(segment))
 
 
+def _strip_leading_grouping(tokens: list[str]) -> list[str]:
+    # Drop shell grouping openers that tokenize as standalone words, e.g.
+    # "( rm -rf /tmp )" -> ["(", "rm", ...] or "{ rm -rf /tmp; }".
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        if t in {"(", "{", "!", "}", ")", "((", "))"}:
+            i += 1
+            continue
+        # Some shlex splits leave a leading paren attached: "(rm" "((".
+        stripped = t.lstrip("({")
+        if stripped != t and stripped:
+            tokens = tokens[:i] + [stripped] + tokens[i + 1 :]
+        elif stripped != t and not stripped:
+            i += 1
+            continue
+        break
+    return tokens[i:]
+
+
 def _strip_prefix(segment: str) -> tuple[tuple[str, ...], bool]:
-    tokens = _tokens(segment)
+    tokens = list(_tokens(segment))
     has_sudo = False
     i = 0
     while i < len(tokens):
+        # skip leading grouping tokens that may appear at segment start
+        remaining = _strip_leading_grouping(tokens[i:])
+        if len(remaining) != len(tokens[i:]):
+            tokens = tokens[:i] + remaining
+            if i >= len(tokens):
+                break
         t = tokens[i]
         base = os.path.basename(t)
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
@@ -698,23 +724,183 @@ def _strip_prefix(segment: str) -> tuple[tuple[str, ...], bool]:
         if base == "sudo":
             has_sudo = True
             i += 1
-            while i < len(tokens) and tokens[i].startswith("-"):
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
                 flag = tokens[i]
-                if flag in {"-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t"} and i + 1 < len(tokens):
+                if flag in {"-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-U", "-D", "-R",
+                            "--user", "--group", "--host", "--prompt", "--chdir",
+                            "--close-from", "--command-timeout", "--preserve-groups"} and i + 1 < len(tokens):
                     i += 2
                 else:
                     i += 1
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
             continue
-        if base in {"command", "nohup", "time"}:
+        if base == "doas":
+            has_sudo = True
             i += 1
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
+                flag = tokens[i]
+                if flag in {"-u", "-C"} and i + 1 < len(tokens):
+                    i += 2
+                else:
+                    i += 1
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
+            continue
+        if base == "command":
+            i += 1
+            # command options: -p/-v/-V; -v/-V are lookups (not execution).
+            lookup_only = False
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
+                if tokens[i] in {"-v", "-V"}:
+                    lookup_only = True
+                i += 1
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
+            if lookup_only:
+                return tuple(), has_sudo
+            continue
+        if base in {"nohup", "time"}:
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
+                # time/nice-like options occasionally appear; conservatively skip
+                # a single option value for common forms like --format=... handled by startswith("-").
+                i += 1
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
             continue
         if base == "env":
             i += 1
-            while i < len(tokens) and (tokens[i].startswith("-") or "=" in tokens[i]):
+            while i < len(tokens):
+                tok = tokens[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in {"-u", "--unset", "-C", "--chdir"}:
+                    i += 2
+                    continue
+                if tok in {"-S", "--split-string"}:
+                    if i + 1 < len(tokens):
+                        split = _shlex_words(tokens[i + 1])
+                        tokens = tokens[:i] + split + tokens[i + 2 :]
+                        continue
+                    i += 2
+                    continue
+                if tok.startswith("--unset=") or tok.startswith("--chdir="):
+                    i += 1
+                    continue
+                if tok.startswith("--split-string="):
+                    split = _shlex_words(tok.split("=", 1)[1])
+                    tokens = tokens[:i] + split + tokens[i + 1 :]
+                    continue
+                if tok.startswith("-S") and len(tok) > 2:
+                    # -S'rm -rf ...' / -S"..." form: the value is attached.
+                    split = _shlex_words(tok[2:])
+                    tokens = tokens[:i] + split + tokens[i + 1 :]
+                    continue
+                if tok.startswith("-u") and len(tok) > 2:
+                    i += 1
+                    continue
+                if tok.startswith("-C") and len(tok) > 2:
+                    i += 1
+                    continue
+                if tok.startswith("-") or "=" in tok:
+                    i += 1
+                    continue
+                break
+            continue
+        if base == "nice":
+            i += 1
+            while i < len(tokens):
+                tok = tokens[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in {"-n", "--adjustment"} and i + 1 < len(tokens):
+                    i += 2
+                    continue
+                if tok.startswith("--adjustment=") or (tok.startswith("-n") and len(tok) > 2):
+                    i += 1
+                    continue
+                if tok.startswith("-") and tok != "-":
+                    # numeric adjustment like -10
+                    if re.fullmatch(r"-\d+", tok):
+                        i += 1
+                        continue
+                    i += 1
+                    continue
+                break
+            continue
+        if base == "timeout":
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
+                tok = tokens[i]
+                if tok in {"-k", "--kill-after", "-s", "--signal"} and i + 1 < len(tokens):
+                    i += 2
+                elif tok.startswith("--kill-after=") or tok.startswith("--signal="):
+                    i += 1
+                else:
+                    i += 1
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
+            # duration argument
+            if i < len(tokens):
                 i += 1
             continue
+        if base == "stdbuf":
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
+                tok = tokens[i]
+                if tok in {"-i", "-o", "-e"} and i + 1 < len(tokens):
+                    i += 2
+                elif tok.startswith("--input=") or tok.startswith("--output=") or tok.startswith("--error="):
+                    i += 1
+                elif len(tok) == 2 and tok[1] in "ioe" and i + 1 < len(tokens):
+                    i += 2
+                else:
+                    i += 1
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
+            continue
+        if base in {"busybox", "builtin"}:
+            i += 1
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
+            continue
+        if base == "exec":
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-") and tokens[i] != "--":
+                if tokens[i] in {"-a", "-c", "-l"} and i + 1 < len(tokens):
+                    i += 2
+                else:
+                    i += 1
+            if i < len(tokens) and tokens[i] == "--":
+                i += 1
+            continue
+        if base == "xargs":
+            i += 1
+            value_options = {"-I", "-L", "-l", "-n", "-P", "-s", "-d", "-E", "-e", "-a", "-R", "-J"}
+            while i < len(tokens):
+                tok = tokens[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if not tok.startswith("-") or tok == "-":
+                    break
+                if tok in value_options:
+                    i += 2
+                elif any(tok.startswith(opt + "=") for opt in ("--max-args", "--max-procs", "--max-chars", "--delimiter", "--eof")):
+                    i += 1
+                else:
+                    i += 1
+            continue
         break
-    return tokens[i:], has_sudo
+    # final pass: strip grouping tokens left at the front (e.g. after env unwrapping)
+    rest = _strip_leading_grouping(tokens[i:])
+    # Also strip trailing grouping closers that break target parsing (e.g. "(rm -rf /tmp)")
+    while rest and rest[-1] in {")", "}", ";;", "esac", "fi", "done"}:
+        rest = rest[:-1]
+    return tuple(rest), has_sudo
 
 
 _GIT_SHELLS = {"sh", "bash", "dash", "zsh", "ksh", "fish"}
@@ -2209,7 +2395,8 @@ def _is_network_segment(segment: str, tokens: tuple[str, ...] | None = None) -> 
     base_tokens = tokens if tokens is not None else _strip_prefix(segment)[0]
     if base_tokens:
         base = os.path.basename(base_tokens[0]).lower()
-        if base in {"scp", "sftp", "rsync", "ssh", "nc", "ncat", "netcat", "invoke-webrequest", "invoke-restmethod", "iwr", "irm"}:
+        if base in {"curl", "wget", "scp", "sftp", "rsync", "ssh", "nc", "ncat", "netcat",
+                    "invoke-webrequest", "invoke-restmethod", "iwr", "irm"}:
             return True
     return False
 
@@ -2330,6 +2517,19 @@ def _bash_write_targets(command: str) -> list[str]:
             raw = m.group(1).strip("\"'")
             if raw and not raw.startswith("-"):
                 targets.append(raw)
+        # Also catch tee behind wrappers/subshells (e.g. sudo tee, env ... tee, (tee ...)).
+        seg_tokens, _ = _strip_prefix(seg)
+        if seg_tokens and os.path.basename(seg_tokens[0]).lower() == "tee":
+            for tok in seg_tokens[1:]:
+                if tok == "--":
+                    # next token is the file
+                    continue
+                if tok.startswith("-") and tok != "--":
+                    continue
+                raw = tok.strip("\"'")
+                if raw and raw != "/dev/null":
+                    targets.append(raw)
+                # tee can take multiple files; keep scanning
     # Deduplicate while preserving order
     seen: set[str] = set()
     out: list[str] = []
@@ -2465,7 +2665,56 @@ def _evaluate_call(
     if command:
         # Tokenizing and splitting a command is comparatively expensive, so the
         # per-segment analysis below reuses these results instead of redoing it.
-        segments = _split_shell(command)
+        # Strip heredoc bodies so their content is not mistaken for top-level commands.
+        _stripped_cmd, _heredoc_scripts = _strip_heredocs(command)
+        segments = _split_shell(_stripped_cmd)
+        # Include command substitution / backtick bodies and shell -c script bodies.
+        # They execute as commands and may contain destructive/network/write actions.
+        _subst_scripts: list[str] = []
+        _subst_seen: set[str] = set()
+
+        def _collect_script(sc: str) -> None:
+            if not sc or not sc.strip() or sc == _SUBSTITUTION or sc in _subst_seen:
+                return
+            _subst_seen.add(sc)
+            _subst_scripts.append(sc)
+            _, nested = _extract_substitutions(sc)
+            for ns in nested:
+                _collect_script(ns)
+            # also descend into shell -c bodies inside the script
+            for subseg in _split_shell(sc):
+                inv = _shell_invocation(list(_tokens(subseg)))
+                if inv is not None:
+                    body = _shell_c_script(inv)
+                    if body and body != _SUBSTITUTION:
+                        _collect_script(body)
+
+        _, _top_scripts = _extract_substitutions(_stripped_cmd)
+        for _sc in _top_scripts:
+            _collect_script(_sc)
+        # heredoc scripts that are actually executed by a shell (per _strip_heredocs)
+        for _sc in _heredoc_scripts:
+            _collect_script(_sc)
+        # shell -c wrappers in top-level segments
+        for _seg in segments:
+            _inv = _shell_invocation(list(_tokens(_seg)))
+            if _inv is not None:
+                _body = _shell_c_script(_inv)
+                if _body and _body != _SUBSTITUTION:
+                    _collect_script(_body)
+
+        if _subst_scripts:
+            extra: list[str] = []
+            for _sc in _subst_scripts:
+                extra.extend(_split_shell(_sc))
+            if extra:
+                seen_seg: set[str] = set(segments)
+                merged = list(segments)
+                for s in extra:
+                    if s not in seen_seg:
+                        seen_seg.add(s)
+                        merged.append(s)
+                segments = tuple(merged)
         sensitive_in_command = _sensitive_paths_in_command(command, segments)
 
         # Bypass permission flags in any command
