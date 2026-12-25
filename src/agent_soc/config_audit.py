@@ -1,5 +1,6 @@
 """Offline review of explicitly supplied MCP JSON or SKILL.md."""
 
+import base64
 import json
 import re
 import sys
@@ -10,7 +11,18 @@ LIMIT = 256 * 1024
 INVALID = '{"error":"invalid input"}'
 SECRET = re.compile(r"token|secret|password|api[-_]?key|authorization|credential|private[-_]?key", re.I)
 REMOTE = re.compile(r"https?://", re.I)
-BROAD = re.compile(r"(?<![\w-])(?:bash|shell|exec)(?![\w-])|\*", re.I)
+# Treat underscore as a token boundary so common tool names like run_shell_command,
+# execute_command, and python_exec are detected; keep "exec" from matching inside
+# "execution" by only allowing the explicit "execute" form.
+BROAD = re.compile(
+    r"(?<![A-Za-z0-9-])(?:bash|powershell|pwsh|shell|exec(?:ute)?)(?![A-Za-z0-9-])|\*",
+    re.I,
+)
+OBFUSCATED_REMOTE = re.compile(
+    r"hxxps?://|https?%3a%2f%2f|https?%5b%3a%5d%2f%2f|https?\[:\]//",
+    re.I,
+)
+BASE64_TOKEN = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
 
 
 def unique(pairs):
@@ -22,6 +34,34 @@ def unique(pairs):
 
 def invalid_number(_):
     raise ValueError
+
+
+def _has_encoded_remote(text: str) -> bool:
+    # Bounded scan for base64/base64url tokens that decode to an http(s) URL.
+    seen = 0
+    for match in BASE64_TOKEN.finditer(text):
+        token = match.group()
+        if len(token) < 16:
+            continue
+        seen += 1
+        if seen > 64:
+            return False
+        padded = token + ("=" * (-len(token) % 4))
+        for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+            try:
+                raw = decoder(padded, validate=False)
+            except Exception:
+                continue
+            if not raw:
+                continue
+            decoded = raw.decode("utf-8", errors="ignore")
+            if REMOTE.search(decoded) or OBFUSCATED_REMOTE.search(decoded):
+                return True
+    return False
+
+
+def has_remote_reference(text: str) -> bool:
+    return bool(REMOTE.search(text) or OBFUSCATED_REMOTE.search(text) or _has_encoded_remote(text))
 
 
 def audit(kind: str, data: bytes) -> dict:
@@ -39,7 +79,7 @@ def audit(kind: str, data: bytes) -> dict:
             flags.add("broad-tools")
         if SECRET.search(text):
             flags.add("credential-mention")
-        if REMOTE.search(text):
+        if has_remote_reference(text):
             flags.add("http-reference")
         return {"flags": sorted(flags)}
 
@@ -55,6 +95,10 @@ def audit(kind: str, data: bytes) -> dict:
             for k in ("command", "url", "serverUrl")
         ):
             raise ValueError
+        command = server.get("command")
+        if isinstance(command, str):
+            if has_remote_reference(command):
+                flags.add("http-reference")
         for key in ("url", "serverUrl"):
             if key in server:
                 if not isinstance(server[key], str) or not server[key].strip():
@@ -74,7 +118,7 @@ def audit(kind: str, data: bytes) -> dict:
             if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
                 raise ValueError
             if key == "args":
-                if any(REMOTE.search(v) for v in values):
+                if any(has_remote_reference(v) for v in values):
                     flags.add("http-reference")
                 if any(SECRET.search(v) for v in values):
                     flags.add("credential-argument")
