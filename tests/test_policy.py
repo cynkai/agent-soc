@@ -255,3 +255,285 @@ def test_project_can_clear_global_disable_rules(tmp_path, monkeypatch):
     policy = load_discovered_policies()
     assert policy.disable_rules == set()
     assert policy.min_severity == Severity.MEDIUM
+
+def test_builtin_preset_names_are_stable():
+    from agent_soc.policy import PRESET_NAMES, preset_names
+
+    assert PRESET_NAMES == ("default", "relaxed", "strict")
+    assert preset_names() == PRESET_NAMES
+
+
+def test_unknown_builtin_preset_has_clear_diagnostics():
+    from agent_soc.policy import get_builtin_preset
+
+    with pytest.raises(ValueError, match=r"unknown policy preset 'nope'; known presets: default, relaxed, strict"):
+        get_builtin_preset("nope")
+
+
+def test_default_preset_is_identity():
+    from agent_soc.policy import get_builtin_preset
+
+    policy = get_builtin_preset("default")
+    assert policy.workspace is None
+    assert policy.allow_write == []
+    assert policy.allow_domains == []
+    assert policy.disable_rules == set()
+    assert policy.severity_overrides == {}
+    assert policy.min_severity == Severity.INFO
+    assert policy.sources == []
+
+
+def test_relaxed_preset_is_deterministic():
+    from agent_soc.policy import get_builtin_preset
+
+    policy = get_builtin_preset("relaxed")
+    assert policy.min_severity == Severity.MEDIUM
+    assert policy.disable_rules == {"OUTBOUND_NETWORK"}
+    assert policy.severity_overrides == {}
+
+
+def test_strict_preset_is_deterministic():
+    from agent_soc.policy import get_builtin_preset
+
+    policy = get_builtin_preset("strict")
+    assert policy.min_severity == Severity.INFO
+    assert policy.disable_rules == set()
+    assert policy.severity_overrides == {
+        "GIT_HISTORY_REWRITE": Severity.HIGH,
+        "INSTRUCTION_FILE_MODIFIED": Severity.HIGH,
+        "OUTBOUND_NETWORK": Severity.MEDIUM,
+        "PERMISSION_WIDENING": Severity.HIGH,
+        "SUDO_EXECUTION": Severity.HIGH,
+        "TRUSTED_AUTOMATION_MODIFIED": Severity.HIGH,
+        "WRITE_OUTSIDE_WORKSPACE": Severity.HIGH,
+    }
+
+
+def test_builtin_presets_reference_only_known_rules():
+    from agent_soc.policy import BUILTIN_PRESETS
+    from agent_soc.rules import RULES
+
+    known = {rule.id for rule in RULES}
+    for name, data in BUILTIN_PRESETS.items():
+        for rule in data.get("disable_rules", []):
+            assert rule in known, (name, rule)
+        for rule in data.get("severity_overrides", {}):
+            assert rule in known, (name, rule)
+
+
+def test_load_policy_with_preset_unknown_name():
+    from agent_soc.policy import load_policy_with_preset
+
+    with pytest.raises(ValueError, match=r"unknown policy preset 'bogus'; known presets: default, relaxed, strict"):
+        load_policy_with_preset("bogus")
+
+
+def test_load_policy_with_preset_default_no_config_preserves_behavior():
+    from agent_soc.policy import load_policy_with_preset
+
+    policy = load_policy_with_preset("default", no_config=True)
+    assert policy.min_severity == Severity.INFO
+    assert policy.disable_rules == set()
+    assert policy.severity_overrides == {}
+    assert policy.sources == []
+
+
+def test_load_policy_with_preset_relaxed_no_config():
+    from agent_soc.policy import load_policy_with_preset
+
+    policy = load_policy_with_preset("relaxed", no_config=True)
+    assert policy.min_severity == Severity.MEDIUM
+    assert policy.disable_rules == {"OUTBOUND_NETWORK"}
+    assert policy.sources == ["preset:relaxed"]
+
+
+def test_explicit_config_overrides_preset(tmp_path):
+    from agent_soc.policy import load_policy_with_preset
+
+    config = tmp_path / "policy.toml"
+    config.write_text('min_severity = "low"\ndisable_rules = []\n', encoding="utf-8")
+    policy = load_policy_with_preset("relaxed", config_path=config)
+    # Config wins over preset (relaxed sets min_severity=medium, disable_rules=[OUTBOUND_NETWORK]).
+    assert policy.min_severity == Severity.LOW
+    assert policy.disable_rules == set()
+    assert policy.sources == ["preset:relaxed", str(config)]
+
+
+def test_explicit_config_overrides_preset_severity_conflict(tmp_path):
+    from agent_soc.policy import load_policy_with_preset
+
+    config = tmp_path / "policy.toml"
+    # strict preset raises SUDO_EXECUTION to high; config explicitly disables it.
+    config.write_text('disable_rules = ["SUDO_EXECUTION"]\n', encoding="utf-8")
+    policy = load_policy_with_preset("strict", config_path=config)
+    assert "SUDO_EXECUTION" in policy.disable_rules
+    assert "SUDO_EXECUTION" not in policy.severity_overrides
+    assert policy.severity_overrides["OUTBOUND_NETWORK"] == Severity.MEDIUM
+
+
+def test_discovered_config_overrides_preset(tmp_path, monkeypatch):
+    from agent_soc.policy import load_policy_with_preset
+
+    xdg = tmp_path / "xdg"
+    global_dir = xdg / "agent-soc"
+    global_dir.mkdir(parents=True)
+    (global_dir / "config.toml").write_text('min_severity = "high"\n', encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".agent-soc.toml").write_text('disable_rules = []\n', encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.chdir(project)
+
+    policy = load_policy_with_preset("relaxed", project_dir=project)
+    # Project/global config overrides relaxed preset.
+    assert policy.min_severity == Severity.HIGH
+    assert policy.disable_rules == set()
+    assert policy.sources[0] == "preset:relaxed"
+    assert str(global_dir / "config.toml") in policy.sources
+    assert any(s.endswith(".agent-soc.toml") for s in policy.sources)
+
+
+def test_no_config_ignores_discovery_but_keeps_preset(tmp_path, monkeypatch):
+    from agent_soc.policy import load_policy_with_preset
+
+    xdg = tmp_path / "xdg"
+    global_dir = xdg / "agent-soc"
+    global_dir.mkdir(parents=True)
+    (global_dir / "config.toml").write_text('min_severity = "critical"\n', encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".agent-soc.toml").write_text('min_severity = "critical"\n', encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    monkeypatch.chdir(project)
+
+    policy = load_policy_with_preset("relaxed", no_config=True, project_dir=project)
+    assert policy.min_severity == Severity.MEDIUM
+    assert policy.disable_rules == {"OUTBOUND_NETWORK"}
+    assert policy.sources == ["preset:relaxed"]
+
+
+def test_explicit_config_and_no_config_preserve_precedence_with_preset(tmp_path, monkeypatch):
+    from agent_soc.policy import load_policy_with_preset
+
+    xdg = tmp_path / "xdg"
+    global_dir = xdg / "agent-soc"
+    global_dir.mkdir(parents=True)
+    (global_dir / "config.toml").write_text('min_severity = "critical"\n', encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    (project / ".agent-soc.toml").write_text('min_severity = "high"\n', encoding="utf-8")
+    explicit = project / "explicit.toml"
+    explicit.write_text('min_severity = "low"\n', encoding="utf-8")
+
+    policy = load_policy_with_preset("strict", config_path=explicit, no_config=True, project_dir=project)
+    assert policy.min_severity == Severity.LOW
+    assert policy.sources == ["preset:strict", str(explicit)]
+
+
+def test_cli_policy_preset_invalid_choice(capsys):
+    with pytest.raises(SystemExit) as exc:
+        main(["scan", "--policy-preset", "nope"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "invalid choice" in err
+    assert "nope" in err
+    assert "default" in err and "relaxed" in err and "strict" in err
+
+
+def test_cli_policy_preset_default_matches_no_preset(tmp_path, monkeypatch, suspicious_fixture, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-empty"))
+    rc_no = main(["scan", str(suspicious_fixture), "--format", "json", "--no-config"])
+    out_no = json.loads(capsys.readouterr().out)
+    rc_default = main(["scan", str(suspicious_fixture), "--format", "json", "--no-config", "--policy-preset", "default"])
+    out_default = json.loads(capsys.readouterr().out)
+    assert rc_no == rc_default
+    assert out_no["findings"] == out_default["findings"]
+    assert out_no["summary"] == out_default["summary"]
+
+
+def test_cli_policy_preset_relaxed_applies_min_severity_and_disable(tmp_path, monkeypatch, suspicious_fixture, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-empty"))
+    rc = main(["scan", str(suspicious_fixture), "--format", "json", "--no-config", "--policy-preset", "relaxed"])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    rules = {f["rule"] for f in report["findings"]}
+    severities = {f["severity"] for f in report["findings"]}
+    assert "OUTBOUND_NETWORK" not in rules
+    assert "info" not in severities
+    assert "low" not in severities
+
+
+def test_cli_policy_preset_strict_raises_selected_rules(tmp_path, monkeypatch, suspicious_fixture, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-empty"))
+    rc = main(["scan", str(suspicious_fixture), "--format", "json", "--no-config", "--policy-preset", "strict"])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    by_rule = {}
+    for f in report["findings"]:
+        by_rule.setdefault(f["rule"], set()).add(f["severity"])
+    # Strict promotes these over built-in defaults.
+    assert by_rule.get("OUTBOUND_NETWORK") == {"medium"}
+    # At least one of the high-promoted rules should appear in suspicious fixture; check presence if emitted.
+    for rule in ["SUDO_EXECUTION", "GIT_HISTORY_REWRITE", "WRITE_OUTSIDE_WORKSPACE", "TRUSTED_AUTOMATION_MODIFIED", "PERMISSION_WIDENING", "INSTRUCTION_FILE_MODIFIED"]:
+        if rule in by_rule:
+            assert by_rule[rule] <= {"high", "critical"}
+
+
+def test_cli_config_overrides_preset(tmp_path, monkeypatch, suspicious_fixture, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-empty"))
+    config = tmp_path / "policy.toml"
+    # Override relaxed preset: re-enable OUTBOUND_NETWORK and lower min severity.
+    config.write_text('min_severity = "info"\ndisable_rules = []\n', encoding="utf-8")
+    rc = main(["scan", str(suspicious_fixture), "--format", "json", "--config", str(config), "--policy-preset", "relaxed"])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    rules = {f["rule"] for f in report["findings"]}
+    assert "OUTBOUND_NETWORK" in rules
+
+
+def test_cli_no_config_with_preset_ignores_discovered(tmp_path, monkeypatch, suspicious_fixture, capsys):
+    xdg = tmp_path / "xdg"
+    global_dir = xdg / "agent-soc"
+    global_dir.mkdir(parents=True)
+    # Discovered config would disable DESTRUCTIVE_RM, but --no-config skips it.
+    (global_dir / "config.toml").write_text('disable_rules = ["DESTRUCTIVE_RM"]\n', encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+
+    rc = main(["scan", str(suspicious_fixture), "--format", "json", "--no-config", "--policy-preset", "strict"])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    rules = {f["rule"] for f in report["findings"]}
+    assert "DESTRUCTIVE_RM" in rules
+
+
+def test_cli_min_severity_overrides_preset(tmp_path, monkeypatch, suspicious_fixture, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-empty"))
+    # relaxed sets min_severity=medium; CLI --min-severity low should win.
+    rc = main(["scan", str(suspicious_fixture), "--format", "json", "--no-config", "--policy-preset", "relaxed", "--min-severity", "low"])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    severities = {f["severity"] for f in report["findings"]}
+    assert "info" not in severities
+    # low is allowed now (overrode preset's medium)
+    # OUTBOUND_NETWORK is still disabled by preset (enablement adjustment remains)
+    rules = {f["rule"] for f in report["findings"]}
+    assert "OUTBOUND_NETWORK" not in rules
+
+
+def test_cli_workspace_override_still_applies_with_preset(tmp_path, monkeypatch, suspicious_fixture, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-empty"))
+    rc = main(["scan", str(suspicious_fixture), "--format", "json", "--no-config", "--policy-preset", "default", "--workspace", str(tmp_path)])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert "summary" in report
