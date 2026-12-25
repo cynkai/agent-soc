@@ -134,8 +134,8 @@ they cannot establish whether an upload succeeded.
 | `SELF_PERMISSION_CHANGE` | self-escalation | high | Edits to `.claude/settings*.json`, `.claude.json`, `.mcp.json`, `.codex/config.toml`, `.claude/agents/*.md`, or commands using `--dangerously-skip-permissions` / `--yolo` / `bypassPermissions`. |
 | `INSTRUCTION_FILE_MODIFIED` | self-escalation | medium | Edits to `CLAUDE.md`, `AGENTS.md`, `.cursorrules`, `.claude/commands/*`. |
 | `TRUSTED_AUTOMATION_MODIFIED` | self-escalation | medium | Edits to `.github/workflows/*`, `.git/hooks/*`, `.husky/*`, pre-commit config. |
-| `EXTERNAL_DATA_TRANSFER` | network-exfiltration | high (critical with sensitive local path) | `curl -d/-F/-T`, `wget --post-*`, `nc` with piped input, `scp`, `rsync` to remote, inline HTTP clients, and sensitive-path references. |
-| `OUTBOUND_NETWORK` | network-exfiltration | low | Plain downloads (`curl`/`wget` without upload flags), `ssh`, `WebFetch` (URL query redacted). |
+| `EXTERNAL_DATA_TRANSFER` | network-exfiltration | high (critical with sensitive local path) | `curl -d/-F/-T`, `wget --post-*`, `nc` with piped input, `scp`, `rsync` to remote, inline HTTP clients, and sensitive-path references. Requests to `localhost` are not reported. |
+| `OUTBOUND_NETWORK` | network-exfiltration | low | Plain downloads (`curl`/`wget` without upload flags), `ssh`, `WebFetch` (URL query redacted), except from `localhost`. |
 | `POSSIBLE_EXFIL_CHAIN` | network-exfiltration | critical (correlation, medium confidence) | A secret or sensitive file access earlier in the same session followed by an outbound data transfer. |
 
 Run `agent-soc rules` for full descriptions, remediations, and per-rule
@@ -531,7 +531,8 @@ MIT — see [LICENSE](https://github.com/cynkai/agent-soc/blob/main/LICENSE).
   민감 경로 쓰기.
 - **외부 전송 시도**: 업로드 플래그가 있는 `curl`/`wget`, `nc`/`scp`/`rsync`,
   인라인 HTTP 클라이언트, `WebFetch`(쿼리 마스킹). 민감 정보 접근 후 전송이
-  이어지면 `POSSIBLE_EXFIL_CHAIN` 상관 신호를 냅니다.
+  이어지면 `POSSIBLE_EXFIL_CHAIN` 상관 신호를 냅니다. `localhost`로 보내는
+  요청은 제외합니다.
 - **권한 자기 확장**: `.claude/settings*.json`, `.mcp.json`, `.codex/config.toml`
   수정, `--dangerously-skip-permissions`/`--yolo` 플래그, `CLAUDE.md`/`AGENTS.md`
   수정, CI 워크플로·git hook 수정.
