@@ -123,6 +123,7 @@ def test_scan_config_autodiscovery_and_override(
         encoding="utf-8",
     )
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "no-global-config"))
     rc = main(["scan", str(suspicious_fixture), "--format", "json"])
     assert rc == EXIT_OK
     report = json.loads(capsys.readouterr().out)

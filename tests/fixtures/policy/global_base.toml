@@ -1,0 +1,6 @@
+min_severity = "low"
+allow_domains = ["global.example"]
+disable_rules = ["OUTBOUND_NETWORK"]
+
+[severity_overrides]
+DESTRUCTIVE_RM = "critical"

@@ -1,0 +1,2 @@
+[severity_overrides]
+NOT_A_REAL_RULE = "high"

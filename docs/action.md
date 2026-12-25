@@ -83,7 +83,7 @@ Use the outputs in a later step:
 | `fail-on` | `high` | Minimum finding severity that fails the job: `none`, `info`, `low`, `medium`, `high`, `critical`. |
 | `min-severity` | empty | Only report findings at or above this severity. |
 | `workspace` | empty | Allowed workspace root for scope checks. Empty uses each transcript's recorded working directory. |
-| `config` | empty | Policy TOML to apply. Empty passes `--no-config`, so a `.agent-soc.toml` in the repository is ignored. |
+| `config` | empty | Policy TOML to apply. Empty passes `--no-config`, so discovered global/project policy files are ignored. |
 | `strict-coverage` | `false` | Fail when records are partial or a session has no recognized tool calls. |
 | `python-version` | `3.12` | Python used to install and run agent-soc. |
 

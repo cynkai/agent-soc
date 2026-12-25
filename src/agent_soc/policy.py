@@ -16,6 +16,7 @@ DESTRUCTIVE_RM = "medium"
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ class Policy:
     disable_rules: set[str] = field(default_factory=set)
     severity_overrides: dict[str, Severity] = field(default_factory=dict)
     min_severity: Severity = Severity.INFO
+    sources: list[str] = field(default_factory=list)
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
@@ -57,17 +59,32 @@ def _severity(key: str, value: Any) -> Severity:
         raise ValueError(f"{key}: {exc}") from exc
 
 
-def load_policy(path: str | Path | None) -> Policy:
-    if path is None:
-        return Policy()
-    try:
-        p = Path(path).expanduser()
-    except RuntimeError as exc:
-        raise ValueError(f"cannot expand config path: {path}") from exc
-    if not p.exists():
-        raise FileNotFoundError(f"config file not found: {p}")
-    data = _load_toml(p)
+def _known_rule_ids() -> set[str]:
+    # Lazy import to avoid a circular dependency (rules imports Policy).
+    from .rules import RULES
 
+    return {rule.id for rule in RULES}
+
+
+def _validate_rule_name(kind: str, rule: str, known: set[str]) -> None:
+    if rule not in known:
+        raise ValueError(
+            f"{kind} references unknown rule {rule!r}; known rules: {', '.join(sorted(known))}"
+        )
+
+
+def _clean_string_list(key: str, value: Any) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError(f"{key} must be a list of strings")
+    cleaned: list[str] = []
+    for i, item in enumerate(value):
+        if not item.strip():
+            raise ValueError(f"{key}[{i}] must not be empty")
+        cleaned.append(item)
+    return cleaned
+
+
+def _parse_policy_data(data: dict[str, Any], *, source: str | None = None) -> Policy:
     known = {
         "workspace",
         "allow_write",
@@ -78,29 +95,144 @@ def load_policy(path: str | Path | None) -> Policy:
     }
     unknown = set(data) - known
     if unknown:
-        raise ValueError(f"unknown config keys: {', '.join(sorted(unknown))}")
+        where = f" in {source}" if source else ""
+        raise ValueError(f"unknown config keys{where}: {', '.join(sorted(unknown))}")
 
     policy = Policy()
+    if source:
+        policy.sources = [source]
     if "workspace" in data:
         ws = data["workspace"]
         if not isinstance(ws, str):
             raise ValueError("workspace must be a string")
         policy.workspace = ws or None
     for key in ("allow_write", "allow_domains", "disable_rules"):
-        value = data.get(key, [])
-        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
-            raise ValueError(f"{key} must be a list of strings")
+        if key not in data:
+            continue
+        value = _clean_string_list(key, data[key])
         if key == "allow_write":
             policy.allow_write = value
         elif key == "allow_domains":
             policy.allow_domains = value
         else:
+            seen: set[str] = set()
+            duplicates: list[str] = []
+            for rule in value:
+                if rule in seen and rule not in duplicates:
+                    duplicates.append(rule)
+                seen.add(rule)
+            if duplicates:
+                raise ValueError(
+                    f"disable_rules contains duplicate entries: {', '.join(sorted(duplicates))}"
+                )
             policy.disable_rules = set(value)
     overrides = data.get("severity_overrides", {})
     if not isinstance(overrides, dict):
         raise ValueError("severity_overrides must be a table")
+    known_rules = _known_rule_ids()
     for rule, sev in overrides.items():
-        policy.severity_overrides[rule] = _severity(f"severity override for {rule}", sev)
+        parsed = _severity(f"severity override for {rule}", sev)
+        _validate_rule_name("severity_overrides", rule, known_rules)
+        policy.severity_overrides[rule] = parsed
+    if policy.disable_rules:
+        for rule in sorted(policy.disable_rules):
+            _validate_rule_name("disable_rules", rule, known_rules)
+    conflicts = sorted(policy.disable_rules.intersection(policy.severity_overrides))
+    if conflicts:
+        raise ValueError(
+            "conflicting settings: rules are both disabled and severity-overridden: "
+            + ", ".join(conflicts)
+        )
     if "min_severity" in data:
         policy.min_severity = _severity("min_severity", data["min_severity"])
+    return policy
+
+
+def load_policy(path: str | Path | None) -> Policy:
+    if path is None:
+        return Policy()
+    try:
+        p = Path(path).expanduser()
+    except RuntimeError as exc:
+        raise ValueError(f"cannot expand config path: {path}") from exc
+    if not p.exists():
+        raise FileNotFoundError(f"config file not found: {p}")
+    data = _load_toml(p)
+    return _parse_policy_data(data, source=str(p))
+
+
+def global_config_path() -> Path:
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "agent-soc" / "config.toml"
+
+
+def discover_policy_paths(*, project_dir: str | Path | None = None) -> list[Path]:
+    """Return existing discovered policy files in precedence order (low to high)."""
+    paths: list[Path] = []
+    try:
+        global_path = global_config_path()
+    except RuntimeError:
+        global_path = None
+    if global_path is not None and global_path.is_file():
+        paths.append(global_path)
+    root = Path(project_dir) if project_dir is not None else Path(".")
+    project_path = root / ".agent-soc.toml"
+    if project_path.is_file():
+        paths.append(project_path)
+    return paths
+
+
+def _merge_policy_data(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    # Top-level keys present in the higher-precedence source replace the base.
+    # This keeps precedence deterministic and lets project config clear/replace
+    # global settings (including severity_overrides and disable_rules).
+    merged = dict(base)
+    for key, value in override.items():
+        merged[key] = value
+
+    # Resolve cross-source conflicts: when one source disables a rule and the
+    # other overrides its severity, the higher-precedence source's key wins.
+    base_disabled = set(base.get("disable_rules") or []) if isinstance(base.get("disable_rules"), list) else set()
+    base_overrides = set((base.get("severity_overrides") or {}).keys()) if isinstance(base.get("severity_overrides"), dict) else set()
+    over_disabled = set(override.get("disable_rules") or []) if isinstance(override.get("disable_rules"), list) else set()
+    over_overrides = set((override.get("severity_overrides") or {}).keys()) if isinstance(override.get("severity_overrides"), dict) else set()
+
+    merged_disabled = set(merged.get("disable_rules") or []) if isinstance(merged.get("disable_rules"), list) else set()
+    merged_overrides = merged.get("severity_overrides") if isinstance(merged.get("severity_overrides"), dict) else None
+    if merged_overrides is not None:
+        # Override source explicitly set severity_overrides for a rule that base disabled.
+        for rule in sorted(over_overrides.intersection(base_disabled) - over_disabled):
+            if rule in merged_disabled and isinstance(merged.get("disable_rules"), list):
+                merged["disable_rules"] = [r for r in merged["disable_rules"] if r != rule]
+                merged_disabled.discard(rule)
+        # Override source explicitly set disable_rules for a rule that base overrode.
+        if "disable_rules" in override:
+            for rule in sorted(over_disabled.intersection(base_overrides) - over_overrides):
+                if rule in merged_overrides:
+                    merged_overrides = dict(merged_overrides)
+                    merged_overrides.pop(rule, None)
+                    merged["severity_overrides"] = merged_overrides
+
+    return merged
+
+
+def load_discovered_policies(*, project_dir: str | Path | None = None) -> Policy:
+    """Load and merge discovered global/project policies.
+
+    Precedence: global config < project .agent-soc.toml. Missing files are
+    ignored. Malformed files raise ValueError/FileNotFoundError as config errors.
+    """
+    merged_data: dict[str, Any] = {}
+    sources: list[str] = []
+    for path in discover_policy_paths(project_dir=project_dir):
+        data = _load_toml(path)
+        # Validate each source individually for clear diagnostics.
+        _parse_policy_data(data, source=str(path))
+        merged_data = _merge_policy_data(merged_data, data)
+        sources.append(str(path))
+    if not merged_data:
+        return Policy()
+    policy = _parse_policy_data(merged_data)
+    policy.sources = sources
     return policy
