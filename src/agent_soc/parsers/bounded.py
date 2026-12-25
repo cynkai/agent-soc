@@ -2,6 +2,8 @@
 
 import re
 
+from .base import ParseError
+
 MAX_LINE_BYTES = 8 * 1024 * 1024
 MAX_FILE_BYTES = 256 * 1024 * 1024
 NEWLINE = re.compile(rb"\r\n?|\n")
@@ -55,12 +57,21 @@ def numbered_lines(stream, warnings):
     first = True
     while True:
         # Probe one extra byte to distinguish exact EOF from a partial audit.
-        chunk = stream.read(min(CHUNK, remaining + 1))
+        failure = None
+        try:
+            chunk = stream.read(min(CHUNK, remaining + 1))
+        except ParseError as exc:
+            # A truncated frame can still contain a complete final JSON value.
+            # Let the parser validate it, then propagate the coverage failure.
+            failure = exc
+            chunk = b""
         if not chunk:
             if pending:
                 decoded = _decode_line(pending, number, first, warnings)
                 if decoded is not None:
                     yield number, decoded
+            if failure is not None:
+                raise failure
             return
         overflow = len(chunk) > remaining
         if overflow:
