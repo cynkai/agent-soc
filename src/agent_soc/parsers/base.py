@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from ..models import Session, ToolCall
 
@@ -102,6 +103,62 @@ def retain_output(session: Session, sid: str | None, line: int, text: str) -> No
             session.source, session.path, line, len(session.tool_calls) + 1,
             "UnattributedResult", {}, session_id=sid, result_text=text, result_line=line,
         ))
+
+
+def parse_timestamp(value: object) -> datetime | None:
+    """Parse a timestamp from common transcript formats.
+
+    Accepts ISO-8601 strings with Z, explicit offsets, naive times, fractional
+    seconds, or a space separator, and epoch seconds/milliseconds as numbers or
+    digit strings. Returns an aware UTC datetime, or None when unparseable.
+    """
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        seconds = float(value)
+        if abs(seconds) >= 1_000_000_000_000:
+            seconds = seconds / 1000.0
+        try:
+            return datetime.fromtimestamp(seconds, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    if text.lstrip("-").isdigit():
+        try:
+            return parse_timestamp(int(text))
+        except (ValueError, OverflowError):
+            return None
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    if "T" not in normalized and " " in normalized:
+        normalized = normalized.replace(" ", "T", 1)
+    try:
+        dt = datetime.fromisoformat(normalized)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    try:
+        return dt.astimezone(timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def timestamp_sort_key(value: object) -> tuple[int, float, str]:
+    """Deterministic key for mixed timestamp formats.
+
+    Parseable timestamps sort by instant; unparseable/non-empty values sort after
+    parseable ones but before missing values, preserving a stable string tie-break.
+    """
+    dt = parse_timestamp(value)
+    if dt is not None:
+        return (0, dt.timestamp(), "")
+    if isinstance(value, str) and value.strip():
+        return (1, 0.0, value)
+    return (2, 0.0, "")
 
 
 class ParseError(Exception):

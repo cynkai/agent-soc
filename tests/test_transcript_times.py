@@ -61,3 +61,66 @@ def test_claude_replay_preserves_order_with_missing_and_invalid_times(tmp_path):
     assert "bad-time" not in html
     positions = [html.index(f"S1 / L{line}") for line in range(1, 5)]
     assert positions == sorted(positions)
+
+import sqlite3
+from contextlib import closing
+
+from agent_soc.engine import load_sessions
+from agent_soc.report import build_report
+
+
+def _opencode_db(path, sessions, parts):
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE session(id TEXT, directory TEXT)")
+        db.executemany("INSERT INTO session VALUES (?, ?)", sessions)
+        db.execute("CREATE TABLE part(session_id TEXT, data TEXT, time_created)")
+        for row in parts:
+            db.execute("INSERT INTO part VALUES (?, ?, ?)", row)
+        db.commit()
+
+
+def test_opencode_sessions_order_is_deterministic_and_timestamps_parse_mixed_formats(tmp_path, monkeypatch):
+    monkeypatch.setenv("TZ", "US/Pacific")
+    monkeypatch.setenv("LC_ALL", "en_US.UTF-8")
+    path = tmp_path / "mixed.db"
+    _opencode_db(
+        path,
+        [("z-session", "/z"), ("a-session", "/a"), ("m-session", "/m")],
+        [
+            ("z-session", json.dumps({"type": "tool", "tool": "bash", "callID": "z1",
+                                      "state": {"input": {"command": "echo z"}, "output": "ok", "status": "completed"}}),
+             "2026-01-02 00:00:00"),  # naive
+            ("a-session", json.dumps({"type": "tool", "tool": "bash", "callID": "a1",
+                                      "state": {"input": {"command": "echo a"}, "output": "ok", "status": "completed"}}),
+             "2026-01-01T23:00:00-05:00"),  # offset, same instant as 2026-01-02T04:00:00Z
+            ("m-session", json.dumps({"type": "tool", "tool": "bash", "callID": "m1",
+                                      "state": {"input": {"command": "echo m"}, "output": "ok", "status": "completed"}}),
+             "2026-01-01T12:30:00Z"),
+        ],
+    )
+    sessions, warnings = load_sessions([path])
+    assert warnings == []
+    assert [s.session_id for s in sessions] == ["m-session", "z-session", "a-session"]
+    assert sessions[0].started_at == "2026-01-01T12:30:00Z"
+    assert sessions[1].started_at == "2026-01-02T00:00:00Z"
+    assert sessions[2].started_at == "2026-01-02T04:00:00Z"
+
+    report = build_report(sessions, [])
+    assert [s["session_id"] for s in report["sessions"]] == ["m-session", "z-session", "a-session"]
+
+
+def test_session_listing_and_report_are_deterministic_under_varied_tz_locale(tmp_path, monkeypatch):
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    monkeypatch.setenv("LC_ALL", "C")
+    for name, ns in [("b.jsonl", 1_700_000_000_100_000_000), ("a.jsonl", 1_700_000_000_100_000_000)]:
+        p = tmp_path / name
+        p.write_text('{"type":"session_meta","payload":{"id":"s"}}\n')
+        os.utime(p, ns=(ns, ns))
+    rows = list_sessions(tmp_path)
+    assert [r["transcript"].rsplit("/", 1)[-1] for r in rows] == ["a.jsonl", "b.jsonl"]
+    assert all(r["modified_at"] == "2023-11-14T22:13:20Z" for r in rows)
+
+    monkeypatch.setenv("TZ", "US/Eastern")
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    rows2 = list_sessions(tmp_path)
+    assert rows2 == rows
