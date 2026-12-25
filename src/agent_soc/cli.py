@@ -23,7 +23,7 @@ from .catalog import (
     list_sessions,
     normalize_source,
 )
-from .outputs import write_reports
+from .outputs import ReportBackupError, write_reports
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
 from .parsers.bounded import LIMIT_WARNING
@@ -362,6 +362,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             if args.write_baseline is not None:
                 outputs.append((args.write_baseline, render_baseline(all_findings)))
             write_reports(inputs, outputs)
+        except ReportBackupError:
+            print("agent-soc: cannot create a hard link for report rollback. "
+                  "Use new output paths or write one file per scan.", file=sys.stderr)
+            return EXIT_ERROR
         except (OSError, ValueError, RuntimeError):
             kind = "baseline or reports" if args.write_baseline is not None else "reports"
             print(f"agent-soc: cannot write {kind}. Choose distinct writable files "

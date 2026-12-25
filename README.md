@@ -187,6 +187,13 @@ agent-soc scan <transcript.jsonl> --quiet --fail-on high
 agent-soc rules --json
 ```
 
+When writing several files, `scan` backs up each existing output except the
+last with a temporary hard link so it can undo earlier replacements if a
+later one fails. This includes baseline writes. If the filesystem or its
+permissions prevent linking, use fresh output paths or write one file per
+scan. Separate scans have no shared rollback. Avoid concurrent writes to
+the same paths. Rollback is best effort and cannot recover from a crash.
+
 SARIF percent-encodes transcript paths in primary and related locations so
 filenames containing spaces, `#`, `?`, or literal `%` survive URI parsing.
 JSON and Markdown retain the display paths.
