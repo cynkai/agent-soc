@@ -240,7 +240,8 @@ RULES: tuple[RuleInfo, ...] = (
         "network-exfiltration",
         Severity.HIGH,
         "A shell command sends data to an external host (e.g. curl -d/-F/-T, wget "
-        "--post-data, nc, scp, rsync, or an inline HTTP client).",
+        "--post-data, nc, scp, rsync, or an inline HTTP client). Requests to this "
+        "machine (localhost) are not reported.",
         "Confirm the destination and payload are intended; block or allowlist domains "
         "and avoid sending workspace or credential data externally.",
         "Payload contents and actual network traffic are not inspected; textual "
@@ -252,7 +253,7 @@ RULES: tuple[RuleInfo, ...] = (
         "network-exfiltration",
         Severity.LOW,
         "A tool requested a plain download or fetch (curl/wget without upload flags, "
-        "WebFetch, or ssh).",
+        "WebFetch, or ssh). Requests to this machine (localhost) are not reported.",
         "Review whether the external access was necessary and allowlist expected "
         "domains via `allow_domains`.",
         "Only records explicit network tool/command patterns; libraries and scripts "
@@ -2392,14 +2393,15 @@ class _Shell:
     def paths(self, word: str) -> list[str]:
         """Return the paths that a word may stand for."""
         found: list[str] = []
-        for text in self._expand(word):
+        for text in self.expand(word):
             if not text or _ROOTED_PATH_RE.match(text):
                 found.append(text)
             else:
                 found.extend(posixpath.join(directory, text) for directory in self._directories)
         return found if len(found) <= _MAX_CANDIDATES else [word]
 
-    def _expand(self, word: str) -> list[str]:
+    def expand(self, word: str) -> list[str]:
+        """Return the texts that a word may stand for."""
         if ("$" not in word and "`" not in word) or len(word) > _MAX_PATH_TEXT:
             return [word]
         texts = [_PRINTED_PATH_RE.sub(_printed_path, word)]
@@ -2456,7 +2458,7 @@ class _Shell:
             following = text[position : position + 1]
             values: list[str | None] = [None]
             if not match["append"] and following in {"", " ", "\t", "\n", ")", "}"}:
-                values = [*self._expand("".join(_tokens(match["value"])))]
+                values = [*self.expand("".join(_tokens(match["value"])))]
             found.append((match["name"], values))
             if following == "(":
                 # "S=$(command)" or "S=(list)".
@@ -2523,7 +2525,7 @@ class _Shell:
             if not (segment.startswith("(") and segment.endswith(")")):
                 self._change_directory(_without_redirections(words))
         elif command == "for" and words[2:3] == ("in",):
-            self._store(words[1], [text for word in words[3:] for text in self._expand(word)])
+            self._store(words[1], [text for word in words[3:] for text in self.expand(word)])
         elif command == "read":
             for word in words[1:]:
                 if word.isidentifier():
@@ -2726,7 +2728,7 @@ def _simple_dd_read(words: list[str]) -> bool:
 
 _REMOTE_EXEC_PATTERNS = (
     re.compile(
-        r"(?i)\b(?:curl|wget)\b[^|;\n]*\|\s*(?:sudo\s+)?(?:/(?:usr/)?bin/)?"
+        r"(?i)\b(?:curl|wget)\b[^|;\n]{0,1000}\|\s*(?:sudo\s+)?(?:/(?:usr/)?bin/)?"
         r"(?:sh|bash|zsh|dash|ksh|fish)\b"
     ),
     re.compile(
@@ -2738,11 +2740,11 @@ _REMOTE_EXEC_PATTERNS = (
     # PowerShell download-to-exec: iwr/irm/curl/wget piped to iex/Invoke-Expression
     re.compile(
         r"(?i)\b(?:invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget)\b"
-        r"[^|;\n]*\|\s*(?:invoke-expression|iex)\b"
+        r"[^|;\n]{0,1000}\|\s*(?:invoke-expression|iex)\b"
     ),
     # PowerShell IEX (New-Object Net.WebClient).DownloadString(...) or IEX (iwr ...)
     re.compile(
-        r"(?i)\b(?:invoke-expression|iex)\b\s*\(?\s*"
+        r"(?i)\b(?:invoke-expression|iex)\b\s*(?:\(\s*)?"
         r"(?:new-object\s+net\.webclient\)\.downloadstring\b"
         r"|(?:invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget)\b)"
     ),
@@ -2966,33 +2968,21 @@ def _host_of(url: str) -> str | None:
     return host.lower() if host else None
 
 
-def _hosts_for_segment(
-    segment: str, seg_base: str, tokens: tuple[str, ...] | None = None
-) -> list[str]:
-    hosts = _extract_hosts(segment)
-    if hosts:
-        return hosts
-    tokens = tokens if tokens is not None else _tokens(segment)
-    if seg_base in {"nc", "ncat", "netcat", "ssh", "sftp", "scp", "rsync"}:
-        for tok in tokens[1:]:
-            if tok.startswith("-") or tok.startswith("$"):
-                continue
-            if ":" in tok and "@" in tok:
-                host = tok.split("@", 1)[1].split(":", 1)[0]
-                if host and host not in hosts:
-                    hosts.append(host)
-                break
-            if seg_base in {"nc", "ncat", "netcat", "ssh"}:
-                # hostname-like token (not a port number)
-                if re.match(r"^[A-Za-z0-9._-]+$", tok) and not tok.isdigit():
-                    hosts.append(tok)
-                    break
-            elif ":" in tok:
-                host = tok.split(":", 1)[0]
-                if host and not host.startswith("/") and host not in hosts:
-                    hosts.append(host)
-                break
-    return hosts
+def _is_this_machine(host: str) -> bool:
+    """Whether a host name means the computer that runs the command."""
+    return (
+        host in {"localhost", "0.0.0.0", "::1", "host.docker.internal"}
+        or host.endswith(".localhost")
+        or bool(re.fullmatch(r"127(?:\.\d{1,3}){3}", host))
+    )
+
+
+def _destination(address: str) -> str:
+    """Return the host of ``localhost:3000/x`` or a URL, or "" if it is unknown."""
+    if address.startswith("file:"):
+        return "localhost"
+    host = _host_of(address if "://" in address else f"http://{address}") or ""
+    return "" if re.search(r"[^\w.:-]", host) else host
 
 
 def _domain_allowed(host: str, allow_domains: list[str]) -> bool:
@@ -3004,82 +2994,175 @@ def _domain_allowed(host: str, allow_domains: list[str]) -> bool:
     return False
 
 
-def _all_hosts_allowed(command: str, policy: Policy) -> bool:
-    hosts = _extract_hosts(command)
-    if not hosts:
-        return False
-    return all(_domain_allowed(h, policy.allow_domains) for h in hosts)
+# Options of curl and wget with a value in the next word. The value of an option
+# that is not listed counts as a URL, so it is reported rather than missed.
+_HTTP_VALUE_OPTIONS = {
+    f"--{name}"
+    for name in (
+        "body-data body-file cacert capath cert config connect-timeout connect-to continue-at "
+        "cookie cookie-jar data data-ascii data-binary data-raw data-urlencode directory-prefix "
+        "dump-header etag-compare etag-save form form-string header input-file interface json key "
+        "limit-rate max-filesize max-redirs max-time method netrc-file noproxy oauth2-bearer "
+        "output output-dir output-document output-file pass password post-data post-file preproxy "
+        "proto proxy range referer request resolve retry retry-delay retry-max-time speed-limit "
+        "speed-time stderr timeout trace trace-ascii tries unix-socket upload-file url url-query "
+        "user user-agent wait write-out"
+    ).split()
+}
+_HTTP_SEND_OPTIONS = {
+    "--body-data", "--body-file", "--data", "--data-ascii", "--data-binary", "--data-raw",
+    "--data-urlencode", "--form", "--form-string", "--json", "--post-data", "--post-file",
+    "--upload-file",
+}
+_CURL_LONG_OPTIONS = {
+    "-d": "--data", "-F": "--form", "-T": "--upload-file", "-X": "--request",
+    "-x": "--proxy", "-K": "--config",
+}
+_WGET_LONG_OPTIONS = {"-i": "--input-file"}
 
 
-_UPLOAD_CURL_RE = re.compile(
-    r"(?i)\bcurl\b[^|;\n]*(?:\s(?:-d|--data(?:-raw|-binary|-urlencode)?|-F|--form(?:-string)?|"
+def _http_options(words: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """Yield the options of curl or wget with their values, and URLs as ``--url``."""
+    words = iter(words)
+    curl = _command_name([next(words, "")]) == "curl"
+    value_letters = _CURL_VALUE_OPTIONS | {"o"} if curl else _WGET_VALUE_OPTIONS | {"O"}
+    long_options = _CURL_LONG_OPTIONS if curl else _WGET_LONG_OPTIONS
+    for word in words:
+        if word.startswith("--"):
+            name, equals, value = word.partition("=")
+            if not equals and name in _HTTP_VALUE_OPTIONS:
+                value = next(words, "")
+            yield name, value
+        elif word.startswith("-") and word != "-":
+            for index, letter in enumerate(word[1:], 2):
+                if letter in value_letters:
+                    value = word[index:] or next(words, "")
+                    yield long_options.get(f"-{letter}", f"-{letter}"), value
+                    break
+        else:
+            yield "--url", word
+
+
+def _http_request(words: list[str], shell: _Shell) -> tuple[list[str], bool] | None:
+    hosts: list[str] = []
+    sends = False
+    for name, value in _http_options(words):
+        if name in {"--version", "--help", "--manual"}:
+            return None
+        if name in {"--url", "--proxy", "--preproxy"}:
+            hosts += map(_destination, shell.expand(value))
+        elif name in {"--config", "--input-file", "--connect-to", "--resolve"}:
+            hosts.append("")
+        elif name in {"--request", "--method"}:
+            sends = sends or value.upper() in {"POST", "PUT", "PATCH"}
+        else:
+            sends = sends or name in _HTTP_SEND_OPTIONS
+    return hosts, sends
+
+
+_REMOTE_PATH_RE = re.compile(r"(?:[^\s/@:]*@)?(\[[^\]/]+\]|[^\s/:\[\]]{2,}):")
+
+
+def _copy_request(words: list[str], shell: _Shell) -> tuple[list[str], bool] | None:
+    """Read ``scp`` and ``rsync``, which copy to the last path."""
+    hosts: list[list[str]] = []
+    for word in words[1:]:
+        if not word.startswith("-"):
+            remote = [
+                text if "://" in text else match[1]
+                for text in shell.expand(word)
+                if (match := _REMOTE_PATH_RE.match(text))
+            ]
+            hosts.append([_destination(text) for text in remote])
+    if not any(hosts):
+        return None
+    sends = bool(hosts[-1]) and len(hosts) > 1
+    return hosts[-1] if sends else [host for group in hosts for host in group], sends
+
+
+_SSH_VALUE_LETTERS = set("BbcDEeFIiJLlmOopPQRSWw")
+
+
+def _ssh_host(words: list[str], shell: _Shell) -> list[str]:
+    arguments = iter(words[1:])
+    for word in arguments:
+        if not word.startswith("-"):
+            return [_destination(text) for text in shell.expand(word)]
+        if word[-1] in _SSH_VALUE_LETTERS and not _SSH_VALUE_LETTERS.intersection(word[1:-1]):
+            next(arguments, None)
+    return []
+
+
+_UPLOAD_COMMAND_RE = re.compile(
+    r"(?i)\bcurl\b[^|;\n]{0,1000}(?:\s(?:-d|--data(?:-raw|-binary|-urlencode)?|--json|-F|--form(?:-string)?|"
     r"-T|--upload-file)(?:=|\s|$)|-X\s*(?:POST|PUT|PATCH)\b|--request\s+(?:POST|PUT|PATCH)\b)"
-)
-_UPLOAD_WGET_RE = re.compile(r"(?i)\bwget\b[^|;\n]*--post-(?:data|file)\b")
-_UPLOAD_NC_PIPE_RE = re.compile(r"(?i)\|\s*(?:sudo\s+)?(?:nc|ncat|netcat)\b")
-_NC_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:nc|ncat|netcat)\b")
-_SCP_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?scp\b")
-_RSYNC_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?rsync\b")
-_SSH_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?ssh\b")
-_INLINE_HTTP_RE = re.compile(
-    r"(?i)(?:requests\.(?:post|put|patch)|urllib\.request|http\.client|httpx\.(?:post|put)|"
-    r"axios\.(?:post|put)|fetch\s*\(|https?\.request|socket\.connect)"
-)
-_CURL_WGET_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:curl|wget)\b")
-_POWERSHELL_WEB_RE = re.compile(
-    r"(?i)(?:^|[;&|]\s*)(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b"
-)
-_POWERSHELL_UPLOAD_RE = re.compile(
-    r"(?i)\b(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b[^|;\n]*"
+    r"|\bwget\b[^|;\n]{0,1000}--post-(?:data|file)\b"
+    r"|\b(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b[^|;\n]{0,1000}"
     r"(?:-method\s+(?:post|put|patch)\b|-infile\b|-body\b|-form\b|--data\b|--form\b|-uploadfile\b)"
 )
+_UPLOAD_NC_PIPE_RE = re.compile(r"(?i)\|\s*(?:sudo\s+)?(?:nc|ncat|netcat)\b")
+# Commands in text that another program runs, as in docker exec app sh -c "...".
+_NETWORK_COMMAND_RE = re.compile(
+    r"(?i)(?:^|[\s;&|(\"'])(?:curl|wget)\s[^;|&]{0,1000}https?://"
+    r"|[;&|]\s*(?:sudo\s+)?(?:curl|wget|nc|ncat|netcat|scp|rsync|ssh)\s"
+    r"|(?:^|[\s;&|(\"'])(?:invoke-webrequest|invoke-restmethod|iwr|irm)\s"
+)
+_HTTP_CODE_RE = re.compile(
+    r"(?i)\b(?:requests|httpx|axios)\.(?:get|head|post|put|patch|delete|request)\b"
+    r"|\burllib\.request\b|\bhttp\.client\b|\bhttps?\.(?:request|get)\b|\bsocket\.connect\b"
+)
+# "ENV.fetch(...)" in Ruby reads a value.
+_FETCH_RE = re.compile(r"(?:(?<![.\w])|\b(?:window|globalThis|self)\.)fetch\s*\(")
+_HTTP_SEND_RE = re.compile(
+    r"(?i)\b(?:requests|httpx|axios)\.(?:post|put|patch)\b|\bsocket\.connect\b"
+    r"|[(,]\s*(?:data|json|files)\s*=(?!=)|\bbody\s*:"
+    r"|\bmethod\s*[=:]\s*\\?[\"'`](?:POST|PUT|PATCH)\b|\brequest\(\s*\\?[\"'](?:POST|PUT|PATCH)\b"
+    r"|\b(?:Request|urlopen)\([^(),]{1,300},\s*[\w.]+\s*[,)]"
+)
 
 
-def _has_upload_indicator(segment: str, tokens: tuple[str, ...] | None = None) -> bool:
-    if _UPLOAD_CURL_RE.search(segment):
-        return True
-    if _UPLOAD_WGET_RE.search(segment):
-        return True
-    if _POWERSHELL_UPLOAD_RE.search(segment):
-        return True
-    if _UPLOAD_NC_PIPE_RE.search(segment):
-        return True
-    if _INLINE_HTTP_RE.search(segment):
-        return True
-    base_tokens = tokens if tokens is not None else _strip_prefix(segment)[0]
-    if base_tokens:
-        base = os.path.basename(base_tokens[0]).lower()
-        if base in {"scp", "sftp"}:
-            return True
-        if base == "rsync":
-            return any(":" in tok and not tok.startswith("-") for tok in base_tokens[1:])
-        if base == "curl":
-            return bool(_UPLOAD_CURL_RE.search(segment))
-        if base == "wget":
-            return bool(_UPLOAD_WGET_RE.search(segment))
-        if base in {"invoke-webrequest", "invoke-restmethod", "iwr", "irm"}:
-            return bool(_POWERSHELL_UPLOAD_RE.search(segment))
-    return False
+def _network_request(
+    segment: str, words: tuple[str, ...], shell: _Shell, command_line: str
+) -> tuple[list[str], bool] | None:
+    """Return where a simple command connects to and whether it sends data there.
 
-
-def _is_network_segment(segment: str, tokens: tuple[str, ...] | None = None) -> bool:
-    if _CURL_WGET_RE.search(segment):
-        return True
-    if _POWERSHELL_WEB_RE.search(segment):
-        return True
-    if _NC_RE.search(segment):
-        return True
-    if _SSH_RE.search(segment):
-        return True
-    if _INLINE_HTTP_RE.search(segment):
-        return True
-    base_tokens = tokens if tokens is not None else _strip_prefix(segment)[0]
-    if base_tokens:
-        base = os.path.basename(base_tokens[0]).lower()
-        if base in {"curl", "wget", "scp", "sftp", "rsync", "ssh", "nc", "ncat", "netcat",
-                    "invoke-webrequest", "invoke-restmethod", "iwr", "irm"}:
-            return True
-    return False
+    A destination that the command does not tell is "".
+    """
+    arguments = _without_redirections(words)
+    command = _command_name(arguments)
+    request: tuple[list[str], bool] | None = None
+    if command in {"curl", "wget"}:
+        request = _http_request(arguments, shell)
+    elif command in {"scp", "rsync"}:
+        request = _copy_request(arguments, shell)
+    elif command in {"ssh", "sftp"}:
+        hosts = _ssh_host(arguments, shell)
+        if hosts:
+            sends = command == "sftp" or bool(_UPLOAD_COMMAND_RE.search(segment))
+            request = [*hosts, *_extract_hosts(segment)], sends
+    elif command in {"nc", "ncat", "netcat"}:
+        flags = "".join(word[1:] for word in arguments[1:] if word.startswith("-"))
+        runs_program = bool({"e", "c"} & set(flags))
+        if runs_program or "l" not in flags:
+            named = (w for w in arguments[1:] if re.fullmatch(r"[\w.:$-]*[^\W\d][\w.:$-]*|[\d.]+\.\d+", w))
+            hosts = [_destination(t) for w in named if not w.startswith("-") for t in shell.expand(w)]
+            has_input = "<" in segment or bool(_UPLOAD_NC_PIPE_RE.search(command_line))
+            request = hosts[:1], runs_program or (has_input and "z" not in flags)
+    elif command in {"invoke-webrequest", "invoke-restmethod", "iwr", "irm"}:
+        request = _extract_hosts(segment), bool(_UPLOAD_COMMAND_RE.search(segment))
+    elif _inline_script(segment) is None:
+        code = _code_text(segment)
+        other_language = _PROGRAM_RE.fullmatch(command) and not command.startswith(("node", "bun", "deno"))
+        if (
+            _NETWORK_COMMAND_RE.search(code)
+            or _HTTP_CODE_RE.search(code)
+            or (not other_language and _FETCH_RE.search(code))
+        ):
+            sends = _UPLOAD_COMMAND_RE.search(code) or _HTTP_SEND_RE.search(code)
+            request = _extract_hosts(code), bool(sends or _UPLOAD_NC_PIPE_RE.search(code))
+    if request is None:
+        return None
+    return list(dict.fromkeys(request[0])) or [""], request[1]
 
 
 _SENSITIVE_READ_BASENAMES = {
@@ -3780,16 +3863,16 @@ def _evaluate_call(
                 )
 
             # Network egress per segment
-            if _is_network_segment(segment, segment_tokens):
+            request = _network_request(segment, segment_tokens, shell, command)
+            if request is not None:
                 seg_base = base
-                hosts = _hosts_for_segment(segment, seg_base, segment_tokens)
-                if hosts and all(_domain_allowed(h, policy.allow_domains) for h in hosts):
+                hosts, upload = request
+                if all(
+                    _is_this_machine(host) or _domain_allowed(host, policy.allow_domains)
+                    for host in hosts
+                ):
                     continue
                 seg_excerpt = _redact_command(segment)
-                upload = _has_upload_indicator(segment, segment_tokens) or (
-                    seg_base in {"nc", "ncat", "netcat"}
-                    and bool(_UPLOAD_NC_PIPE_RE.search(command))
-                )
                 is_ssh_like = seg_base in {"ssh", "sftp"}
                 if seg_base in {"nc", "ncat", "netcat"}:
                     sensitive_refs = sensitive_in_command
@@ -3799,11 +3882,11 @@ def _evaluate_call(
                     sensitive_refs = []
                 sensitive_local = bool(sensitive_refs) or bool(
                     re.search(
-                        r"(?i)@?[^\s'\"|;&]*\.(?:env|pem|key)\b|/\.ssh/|/\.aws/|id_rsa|credentials",
+                        r"(?i)\.(?:env|pem|key)\b|/\.ssh/|/\.aws/|id_rsa|credentials",
                         segment,
                     )
                 )
-                destination = ", ".join(hosts) if hosts else "unresolved host"
+                destination = ", ".join(host or "unresolved host" for host in hosts)
                 if upload:
                     sev = Severity.CRITICAL if sensitive_local else Severity.HIGH
                     desc = (
@@ -3998,7 +4081,7 @@ def _evaluate_call(
         url = call.tool_input.get("url")
         if isinstance(url, str) and url.strip():
             host = _host_of(url)
-            if not (host and _domain_allowed(host, policy.allow_domains)):
+            if not (host and (_is_this_machine(host) or _domain_allowed(host, policy.allow_domains))):
                 findings.append(
                     _finding(
                         "OUTBOUND_NETWORK",

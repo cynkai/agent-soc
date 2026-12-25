@@ -33,9 +33,17 @@ safe.
   Agents use these directories by default, and the findings hid the others.
   `/tmp` itself, `/tmp/*` and projects that are in a temporary directory are
   treated as before.
+- Do not report requests to this machine (`localhost`, `127.0.0.1`, `[::1]`,
+  `host.docker.internal`) as outbound network access or data transfer.
 
 ### Fixed
 
+- Take the destination of a network command from its URL or host arguments, also
+  through variables, instead of from any URL in the text. Copies from a remote
+  host and plain `urllib` or `fetch` downloads are no longer uploads, local
+  `rsync` and `grep 'requests.post('` are not network access, and `curl --json`,
+  `curl -sXPOST`, `wget --body-data` and `nc -e` now count as sending data.
+- Check long commands without spaces in linear time. One of 180 KB took a minute.
 - Follow `cd` and variables within a command to find the path it means.
   `D=/; rm -rf $D` and `cd ~ && rm -rf *` are critical, `cd ~/.ssh && echo ...
   >> authorized_keys` is a sensitive write, and `rm -rf "$PWD/build"` is inside
