@@ -215,8 +215,7 @@ def list_sessions(
             raise ValueError("expected nonempty opencode_db string when provided")
 
     needle = search.casefold()
-    matches: list[tuple[int, str, str, int]] = []
-    seen: set[tuple[int, int] | str] = set()
+    best: dict[tuple[int, int] | str, tuple[int, str, str, int]] = {}
 
     def _add_file(path: Path, agent: str) -> None:
         raw = str(path)
@@ -234,10 +233,10 @@ def list_sessions(
         except OSError:
             mtime_ns = info.st_mtime_ns
         key = file_identity(path, info)
-        if key in seen:
-            return
-        seen.add(key)
-        matches.append((mtime_ns, display, agent, info.st_size))
+        # Rank aliases by the same key as the global limit, independent of traversal.
+        candidate = (-mtime_ns, display, agent, info.st_size)
+        if key not in best or candidate < best[key]:
+            best[key] = candidate
 
     if source in ("claude-code", "all"):
         root = Path(os.path.expanduser(str(claude_dir)))
@@ -253,15 +252,15 @@ def list_sessions(
         for path in resolve_opencode_db_paths(opencode_db):
             _add_file(path, "opencode")
 
-    matches.sort(key=lambda row: (-row[0], row[1], row[2]))
+    matches = sorted(best.values(), key=lambda row: row[:3])
     return [
         {
             "transcript": path,
             "source": agent,
             "bytes": size,
             "modified_at": datetime.fromtimestamp(
-                modified // 1_000_000_000, tz=timezone.utc
+                -negative_mtime_ns // 1_000_000_000, tz=timezone.utc
             ).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        for modified, path, agent, size in matches[:limit]
+        for negative_mtime_ns, path, agent, size in matches[:limit]
     ]

@@ -172,3 +172,28 @@ def test_hidden_path_match_cannot_displace_visible_result(tmp_path, capsys):
         result = call_tool("list_sessions", dict(claude_dir=str(tmp_path), search=query, limit=1))
         assert json.loads(result["content"][0]["text"])["sessions"] == rows
         assert [Path(row["transcript"]).name for row in rows] == expected
+
+
+def test_tied_cross_source_aliases_rank_before_dedup_and_limit(tmp_path, capsys):
+    claude = tmp_path / "z-claude"
+    codex = tmp_path / "a-codex"
+    claude.mkdir()
+    codex.mkdir()
+    original = claude / "original.jsonl"
+    original.write_text("{}\n")
+    os.link(original, codex / "alias.jsonl")
+    database = tmp_path / "m-opencode.db"
+    _make_opencode_db(database)
+    for path in (original, database):
+        os.utime(path, (100, 100))
+
+    for limit in (1, 2, 3):
+        args = dict(source="all", claude_dir=str(claude), codex_dir=str(codex),
+                    opencode_db=str(database), limit=limit)
+        assert main(["sessions", "--json", "--source", "all", "--claude-dir", str(claude),
+                     "--codex-dir", str(codex), "--opencode-db", str(database),
+                     "--limit", str(limit)]) == 0
+        rows = json.loads(capsys.readouterr().out)["sessions"]
+        result = call_tool("list_sessions", args)
+        assert json.loads(result["content"][0]["text"])["sessions"] == rows
+        assert [row["source"] for row in rows] == ["codex", "opencode"][:limit]
