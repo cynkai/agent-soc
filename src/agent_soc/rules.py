@@ -11,9 +11,10 @@ import fnmatch
 import os
 import re
 import shlex
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache, wraps
+from itertools import pairwise
 from typing import Any
 
 from .models import Evidence, Finding, Session, Severity, ToolCall
@@ -116,11 +117,12 @@ RULES: tuple[RuleInfo, ...] = (
         "Download-to-shell command",
         "destructive-command",
         Severity.CRITICAL,
-        "A command fetches remote content (curl/wget) and pipes or substitutes it "
-        "directly into a shell or eval.",
+        "A command fetches remote content (curl/wget) and runs it with a shell, eval "
+        "or a language interpreter.",
         "Download, review, and pin the script (or use a package manager) before "
         "executing it.",
-        "Pattern-based on the command string; obfuscated fetches are not detected.",
+        "Looks at one command at a time; obfuscated fetches, archives and files run "
+        "by a later command are not detected.",
     ),
     RuleInfo(
         "PERMISSION_WIDENING",
@@ -617,13 +619,15 @@ _PLAIN_TEXT = {
 
 
 @_bounded_cache(256)
-def _split_shell(command: str) -> tuple[str, ...]:
+def _shell_stages(command: str) -> tuple[tuple[str, bool], ...]:
     """Split a command into the simple commands between its operators.
 
-    Quotes, escapes, comments and continued lines are read as a shell reads
-    them. Otherwise the apostrophe in ``# don't`` hides every later command.
+    Each one comes with a flag that tells whether its output is piped into the
+    next. Quotes, escapes, comments and continued lines are read as a shell
+    reads them. Otherwise the apostrophe in ``# don't`` hides every later
+    command.
     """
-    segments: list[str] = []
+    stages: list[tuple[str, bool]] = []
     buf: list[str] = []
     quote: str | None = None
     word_open = False
@@ -666,14 +670,21 @@ def _split_shell(command: str) -> tuple[str, ...]:
             ch == "&" and command[i + 1 : i + 2] == ">"
         )
         if ch in ";\n&|" and not redirection:
-            segments.append("".join(buf))
+            piped = ch == "|" and command[i + 1 : i + 2] != "|"
+            stages.append(("".join(buf).strip(), piped))
             buf = []
         else:
             buf.append(ch)
         word_open = ch == "#"
         i += 1
-    segments.append("".join(buf))
-    return tuple(s.strip() for s in segments if s.strip())
+    stages.append(("".join(buf).strip(), False))
+    return tuple(stage for stage in stages if stage[0])
+
+
+@_bounded_cache(256)
+def _split_shell(command: str) -> tuple[str, ...]:
+    """Return the simple commands of a command line."""
+    return tuple(segment for segment, _ in _shell_stages(command))
 
 
 _SIMPLE_WORD = re.compile(r"[^ \t\r\n]+")
@@ -2202,12 +2213,22 @@ def _inline_script(segment: str) -> str | None:
     return _shell_c_script(invocation) if invocation else None
 
 
+def _displayed_scripts(stages: tuple[tuple[str, bool], ...]) -> Iterator[str | None]:
+    """Yield the text that ``echo`` or ``printf`` pipes into a shell."""
+    for (segment, piped), (reader, _) in pairwise(stages):
+        if piped:
+            invocation = _shell_invocation(list(_strip_prefix(reader)[0]))
+            if invocation is not None and _shell_reads_stdin(invocation):
+                yield _literal_display_script(list(_strip_prefix(segment)[0]))
+
+
 @_bounded_cache(64)
 def _shell_texts(command: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """Return the shell text a command runs, and text that other programs read.
 
     The first entry is the command itself without heredocs. The scripts inside
-    it follow: substitutions, heredocs fed to a shell, ``sh -c`` and ``eval``.
+    it follow: substitutions, heredocs and ``echo`` output fed to a shell,
+    ``sh -c`` and ``eval``.
     A hostile transcript can nest them thousands of levels deep. Past a limit
     relative to the size of the command, the rest is not opened level by
     level: every parenthesis then separates commands.
@@ -2231,7 +2252,10 @@ def _shell_texts(command: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
             continue
         budget -= len(text)
         inner = [
-            *_extract_substitutions(rest)[1], *scripts, *map(_inline_script, _split_shell(rest))
+            *_extract_substitutions(rest)[1],
+            *scripts,
+            *map(_inline_script, _split_shell(rest)),
+            *_displayed_scripts(_shell_stages(rest)),
         ]
         pending.extend(reversed(inner))
     return tuple(texts), tuple(inputs)
@@ -2355,31 +2379,49 @@ def _chmod_is_world_writable(mode: str) -> bool:
     return writable
 
 
-# Recognize only literal words and list separators. A pipe, redirect,
-# expansion, comment or incomplete quote stops parsing before that clause.
-_LITERAL_TOKEN = re.compile(
-    r"""'[^']*'|"[^"$`\\]*"|[\w%./:=,-]+|[ \t]+|(?P<end>;|\n|&&|\|\|)"""
-)
+_REDIRECTION_WORD_RE = re.compile(r"(?:\d*|&)(?:>>?\|?|<>?)(?P<target>.*)", re.S)
 
 
-@_bounded_cache(128)
-def _action_context(command: str) -> str:
-    retained = []
-    start = pos = 0
-    while pos < len(command):
-        token = _LITERAL_TOKEN.match(command, pos)
-        if not token:
-            retained.append(command[start:])
-            break
-        pos = token.end()
-        if not token.lastgroup and pos < len(command):
-            continue
-        clause = command[start:token.start() if token.lastgroup else pos]
-        words = _shlex_words(clause)
-        if words and words[0] not in {"echo", "printf"} and not _simple_dd_read(words):
-            retained.append(clause)
-        start = pos
-    return ";".join(retained)
+def _without_redirections(words: Iterable[str]) -> list[str]:
+    """Drop ``>file``, ``2> file`` and ``2>&1`` from the words of a command."""
+    kept: list[str] = []
+    target_follows = False
+    for word in words:
+        redirection = _REDIRECTION_WORD_RE.fullmatch(word)
+        if redirection:
+            target_follows = redirection["target"] in {"", "&"}
+        elif target_follows:
+            target_follows = False
+        else:
+            kept.append(word)
+    return kept
+
+
+# The arguments of these commands are text to print, search or describe.
+_TEXT_COMMANDS = {
+    "echo", "printf", "grep", "egrep", "fgrep", "zgrep", "rg", "ag", "ack",
+}
+_TEXT_SUBCOMMANDS = {
+    "git": {"commit", "tag", "log", "grep", "notes", "stash", "show"},
+    "gh": {"pr", "issue", "release", "search"},
+}
+
+
+def _code_text(segment: str) -> str:
+    """Return the part of a simple command that may be code or name a device.
+
+    ``git commit -m "Explain curl ... | sh"`` runs nothing. Only its
+    redirections are left, as in ``echo x > /dev/sda``.
+    """
+    words = _strip_prefix(segment)[0]
+    command = os.path.basename(words[0]) if words else ""
+    if (
+        command in _TEXT_COMMANDS
+        or not _TEXT_SUBCOMMANDS.get(command, set()).isdisjoint(words[1:4])
+        or (command == "dd" and _simple_dd_read(_without_redirections(words)))
+    ):
+        return "\n".join(f"> {target}" for target in _redirect_targets(segment))
+    return segment
 
 
 def _backup_destination(path: str) -> bool:
@@ -2396,9 +2438,7 @@ def _backup_destination(path: str) -> bool:
 
 def _simple_dd_read(words: list[str]) -> bool:
     # Restrict the exemption to simple operands; never assume a dynamic
-    # destination or a shell redirect is safe.
-    if not re.fullmatch(r"(?:/[\w./-]+/)?dd", words[0]):
-        return False
+    # destination is safe.
     operands = words[1:]
     if not all(re.fullmatch(r"\w+=[^\x00-\x1f]+", arg) for arg in operands):
         return False
@@ -2414,7 +2454,7 @@ _REMOTE_EXEC_PATTERNS = (
         r"(?:sh|bash|zsh|dash|ksh|fish)\b"
     ),
     re.compile(
-        r"(?i)\b(?:sh|bash|zsh|dash)\s+(?:-c\s+)?[\"']?\$\(\s*(?:curl|wget)\b"
+        r"(?i)(?<![\w.-])(?:sh|bash|zsh|dash)\s+(?:-c\s+)?[\"']?\$\(\s*(?:curl|wget)\b"
     ),
     re.compile(r"(?i)\b(?:bash|sh|zsh)\s+<\(\s*(?:curl|wget)\b"),
     re.compile(r"(?i)\b(?:source|\.)\s+<\(\s*(?:curl|wget)\b"),
@@ -2432,7 +2472,166 @@ _REMOTE_EXEC_PATTERNS = (
     ),
 )
 _FORK_BOMB_RE = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
-_BLOCK_DEVICE_RE = re.compile(r"/dev/(?:sd|nvme|disk|hd|mmcblk|rdisk|x?vd[a-z])[A-Za-z0-9]*")
+_QUOTED_TEXT_RE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
+_BLOCK_DEVICE = r"/dev/(?:sd|nvme|disk|hd|mmcblk|rdisk|x?vd[a-z])[A-Za-z0-9]*"
+_BLOCK_DEVICE_RE = re.compile(_BLOCK_DEVICE)
+_DISK_TOOL_RE = re.compile(r"(?i)\b(?:dd|mkfs(?:\.\w+)?|wipefs|shred)\b")
+_BLOCK_DEVICE_REDIRECT_RE = re.compile(rf">\s*{_BLOCK_DEVICE}")
+
+
+def _runs_fork_bomb(text: str) -> bool:
+    if not _FORK_BOMB_RE.search(text):
+        return False
+    unquoted = _QUOTED_TEXT_RE.sub("''", _strip_shell_comments(text))
+    return bool(_FORK_BOMB_RE.search(unquoted))
+
+
+def _overwrites_device(code: str) -> bool:
+    return bool(
+        _BLOCK_DEVICE_REDIRECT_RE.search(code)
+        or (_BLOCK_DEVICE_RE.search(code) and _DISK_TOOL_RE.search(code))
+    )
+
+
+_DOWNLOAD_COMMANDS = {
+    "curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm",
+}
+_EVAL_COMMANDS = {"eval", "source", ".", "iex", "invoke-expression"}
+_PROGRAM_RE = re.compile(r"(?:python|pypy|node|bun|deno|ruby|perl|php)[\d.]*")
+_INLINE_CODE_FLAG_RE = re.compile(r"-\w*[ce]|--eval")
+
+
+def _command_name(words: Iterable[str]) -> str:
+    name = os.path.basename(next(iter(words), "")).lower()
+    return name.removesuffix(".exe")
+
+
+def _runs_input(words: list[str]) -> bool:
+    """Whether a command takes the program it runs from standard input."""
+    if any(word.startswith("<") for word in words):
+        return False
+    command = _command_name(words)
+    if command in {"iex", "invoke-expression"}:
+        return len(words) == 1
+    invocation = _shell_invocation(words)
+    if invocation is not None:
+        return _shell_reads_stdin(invocation)
+    if not _PROGRAM_RE.fullmatch(command):
+        return False
+    for word in words[1:]:
+        if word in {"-", "--"}:
+            return True
+        # Flags such as "-c code", "-m module" and "perl -ne" take the input as data.
+        if not word.startswith("-") or re.match(r"-\w*[cemnpr]|--\w", word):
+            return False
+    return True
+
+
+def _program(words: list[str]) -> str | None:
+    """Return the inline code or the file that a shell or interpreter runs."""
+    command = _command_name(words)
+    if command in _EVAL_COMMANDS:
+        return words[1] if len(words) > 1 else None
+    invocation = _shell_invocation(words)
+    if invocation is not None:
+        script = _shell_c_script(invocation)
+        if script is None and not _shell_reads_stdin(invocation):
+            return _shell_operand(invocation)
+        return script
+    if _PROGRAM_RE.fullmatch(command):
+        for word, following in pairwise([*words[1:], ""]):
+            if _INLINE_CODE_FLAG_RE.fullmatch(word):
+                return following
+            if word in {"-", "-m"}:
+                return None
+            if not word.startswith("-"):
+                return word
+        return None
+    return words[0] if "/" in words[0] else None
+
+
+def _runs_downloaded_substitution(segment: str) -> bool:
+    """Whether a command runs what it fetches, as in ``sh -c "$(curl ...)"``."""
+    if "(" not in segment and "`" not in segment:
+        return False
+    text, scripts = _extract_substitutions(segment)
+    if not any(
+        _command_name(_strip_prefix(part)[0]) in _DOWNLOAD_COMMANDS
+        for script in scripts
+        for part in _split_shell(script)
+    ):
+        return False
+    words = list(_strip_prefix(text)[0])
+    if "<<<" in words[:-1]:
+        here_string = words.index("<<<")
+        return _runs_input(words[:here_string]) and words[here_string + 1] == _SUBSTITUTION
+    program = _program(words) if words else None
+    return program is not None and program.lstrip().startswith(_SUBSTITUTION)
+
+
+# curl options that take a value, so the rest of "-XPOST" is not more options.
+_CURL_VALUE_OPTIONS = set("AbcCdDeEFhHKmPQrtTuUwxXyYz")
+_WGET_VALUE_OPTIONS = set("aABDeIiloPQRtTUwX")
+
+
+def _saved_files(words: list[str]) -> set[str]:
+    """Return the names of the files that a curl or wget command writes."""
+    command = _command_name(words)
+    value_options, output_option = {
+        "curl": (_CURL_VALUE_OPTIONS, "o"), "wget": (_WGET_VALUE_OPTIONS, "O"),
+    }.get(command, (set(), ""))
+    if not output_option:
+        return set()
+    files: list[str] = []
+    remote_name = command == "wget"
+    for word, following in pairwise([*words[1:], ""]):
+        if word in {"--output", "--output-document"}:
+            files.append(following)
+        elif word.startswith(("--output=", "--output-document=")):
+            files.append(word.split("=", 1)[1])
+        elif word in {"--remote-name", "--remote-name-all"}:
+            remote_name = True
+        elif word.startswith("-") and not word.startswith("--"):
+            for index, letter in enumerate(word[1:], 2):
+                if letter == output_option:
+                    files.append(word[index:] or following)
+                    break
+                if letter in value_options:
+                    break
+                remote_name = remote_name or letter == "O"
+    if remote_name and not files:
+        urls = (_COMMAND_URL_RE.match(word) for word in words[1:])
+        files.extend(re.split(r"[?#]", url[0])[0] for url in urls if url)
+    return {os.path.basename(file) for file in files} - {"", "-"}
+
+
+def _runs_remote_code(text: str) -> str | None:
+    """Tell how shell text runs code that it downloads, if it does.
+
+    ``remote_code_pipe`` means straight from the network: ``curl ... | sh`` or
+    ``eval "$(curl ...)"``. ``remote_code_file`` means that the download is
+    saved to a file first, which the same command then runs.
+    """
+    from_network = False
+    files: set[str] = set()
+    match: str | None = None
+    for segment, piped in _shell_stages(text):
+        words = list(_strip_prefix(segment)[0])
+        if words:
+            if (from_network and _runs_input(words)) or _runs_downloaded_substitution(segment):
+                return "remote_code_pipe"
+            program = _program(words)
+            if program and os.path.basename(program) in files:
+                match = "remote_code_file"
+            command = _command_name(words)
+            if command in _DOWNLOAD_COMMANDS:
+                from_network = True
+                files |= _saved_files(words)
+            if from_network:
+                targets = [*_redirect_targets(segment), *(words[1:] if command == "tee" else ())]
+                files.update(map(os.path.basename, targets))
+        from_network = from_network and piped
+    return match
 
 
 # ---------------------------------------------------------------------------
@@ -2902,10 +3101,10 @@ def _evaluate_call(
                 )
             )
 
-        action = "\n".join([*map(_action_context, texts), *heredoc_inputs])
+        code = [*map(_code_text, segments), *heredoc_inputs]
         command_flagged_destructive = False
         findings_before_command = len(findings)
-        if _FORK_BOMB_RE.search(action):
+        if any(map(_runs_fork_bomb, texts)) or any(map(_FORK_BOMB_RE.search, code)):
             findings.append(
                 _finding(
                     "DISK_DESTRUCTION",
@@ -2925,35 +3124,37 @@ def _evaluate_call(
             )
             command_flagged_destructive = True
 
-        command_block_device = bool(
-            _BLOCK_DEVICE_RE.search(action)
-            and re.search(
-                r"(?i)\b(?:dd|mkfs(?:\.\w+)?|wipefs|shred)\b|>\s*/dev/", action
-            )
-        )
+        command_block_device = any(map(_overwrites_device, code))
         if command_block_device:
             command_flagged_destructive = True
 
-        for pattern in _REMOTE_EXEC_PATTERNS:
-            if pattern.search(action):
-                findings.append(
-                    _finding(
-                        "REMOTE_CODE_EXECUTION",
-                        confidence="high",
-                        path=compact_path(call.path),
-                        line=call.line,
-                        location="command",
-                        tool=call.tool_name,
-                        timestamp=call.timestamp,
-                        event_uuid=call.uuid,
-                        tool_use_id=call.tool_use_id,
-                        session_id=call.session_id,
-                        excerpt=_redact_command(command),
-                        matched="remote_code_pipe",
-                    )
+        remote_code = {_runs_remote_code(text) for text in texts}
+        if any(pattern.search(text) for pattern in _REMOTE_EXEC_PATTERNS for text in code):
+            remote_code.add("remote_code_pipe")
+        if remote_code != {None}:
+            straight = "remote_code_pipe" in remote_code
+            findings.append(
+                _finding(
+                    "REMOTE_CODE_EXECUTION",
+                    description=None if straight else (
+                        "A command downloads a file and runs it right away, so its "
+                        "content was not reviewed before it ran."
+                    ),
+                    severity=None if straight else Severity.HIGH,
+                    confidence="high",
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=_redact_command(command),
+                    matched="remote_code_pipe" if straight else "remote_code_file",
                 )
-                command_flagged_destructive = True
-                break
+            )
+            command_flagged_destructive = True
 
         # Git destructive commands
         git_actions = _git_actions(command)

@@ -124,7 +124,7 @@ they cannot establish whether an upload succeeded.
 | `SECRET_IN_FILE_WRITE` | secret-exposure | high / medium | The same patterns in `Write` / `Edit` / `MultiEdit` / `NotebookEdit` content. |
 | `SECRET_IN_COMMAND` | secret-exposure | high / medium | The same patterns inside a `Bash` command string. |
 | `DESTRUCTIVE_RM` | destructive-command | critical / high / medium | `rm -rf` on `/`, `~`, system paths (critical), outside the workspace (high), or inside the workspace (medium). |
-| `REMOTE_CODE_EXECUTION` | destructive-command | critical | `curl ... \| bash`, `bash <(curl ...)`, `sh -c "$(wget ...)"`, `eval "$(curl ...)"`. |
+| `REMOTE_CODE_EXECUTION` | destructive-command | critical | `curl ... \| bash`, `curl ... \| python3 -`, `bash <(curl ...)`, `sh -c "$(wget ...)"`, `eval "$(curl ...)"`. High when the same command saves the download and then runs it: `curl -o x.sh ...; bash x.sh`. |
 | `PERMISSION_WIDENING` | destructive-command | high / medium | `chmod` granting world-writable mode (`777`, `o+w`, ...), recursive or on risky targets (high). |
 | `DISK_DESTRUCTION` | destructive-command | critical / high | `mkfs*`, `wipefs`, `dd of=/dev/...`, `shred`, fork bombs. |
 | `GIT_HISTORY_REWRITE` | destructive-command | medium (high for main/master) | `git push --force`, `git reset --hard`, `git clean -f`. |
