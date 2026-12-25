@@ -66,6 +66,12 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
     raise InputError(f"{name} must be true or false")
 
 
+def _git_revision(value: str, label: str) -> str:
+    if not value or value.startswith("-") or any(ch.isspace() or ord(ch) < 32 for ch in value):
+        raise InputError(f"{label} revision is invalid")
+    return value
+
+
 def parse_inputs(env: Mapping[str, str]) -> Inputs:
     """Read and validate the INPUT_* variables passed by action.yml."""
     raw_paths = env.get("INPUT_PATH") or ""
@@ -128,6 +134,8 @@ def changed_files(
     base: str, head: str, *, cwd: str | None = None, run: Run = subprocess.run
 ) -> list[str]:
     """Names of files added or changed between two Git revisions."""
+    base = _git_revision(base, "base")
+    head = _git_revision(head, "head")
     result = run(
         ["git", "diff", "--name-only", "-z", "--diff-filter=ACMR", base, head, "--"],
         cwd=cwd,
@@ -211,8 +219,8 @@ def _count(value: object) -> int:
 def parse_counts(stdout: str) -> dict:
     """Keep only the known aggregate keys from ``scan --summary`` output."""
     try:
-        data = json.loads(stdout or "")
-    except ValueError:
+        data, _ = json.JSONDecoder().raw_decode(stdout or "")
+    except (TypeError, ValueError):
         return empty_counts()
     if not isinstance(data, dict):
         return empty_counts()
@@ -339,20 +347,23 @@ def main(
         publish(env, empty_counts(), inputs.fail_on, EXIT_ERROR)
         return EXIT_ERROR
 
+    def fail(message: str) -> int:
+        print(f"agent-soc action: {message}", file=err)
+        publish(env, empty_counts(), inputs.fail_on, EXIT_ERROR)
+        return EXIT_ERROR
+
     cwd = env.get("GITHUB_WORKSPACE") or None
     targets = list(inputs.paths)
     if not targets:
         if not inputs.changed:
-            print("agent-soc action: path is empty and changed is false", file=err)
-            return EXIT_ERROR
+            return fail("path is empty and changed is false")
         try:
             base = resolve_base(inputs, env, cwd=cwd, run=run)
             names = changed_files(base, head_revision(env), cwd=cwd, run=run)
         except OSError:
             return launch_error("Git")
         except InputError as exc:
-            print(f"agent-soc action: {exc}", file=err)
-            return EXIT_ERROR
+            return fail(str(exc))
         targets = session_files(names)
         if not targets:
             counts = empty_counts()
