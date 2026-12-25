@@ -203,7 +203,10 @@ class ClaudeCodeParser:
                             if block.get("type") != "tool_use":
                                 continue
                             name = block.get("name")
-                            if not isinstance(name, str) or not name:
+                            if not isinstance(name, str) or not name.strip():
+                                session.parse_warnings.append(
+                                    f"line {line_no}: tool_use missing a valid name"
+                                )
                                 continue
                             name = pool(name)
                             tool_input = block.get("input")
