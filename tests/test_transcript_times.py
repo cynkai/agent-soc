@@ -137,3 +137,23 @@ def test_parse_timestamp_accepts_arbitrary_fractional_digits():
     assert dt1.tzinfo == timezone.utc
     assert timestamp_sort_key("2023-11-14T22:13:20.5Z") < timestamp_sort_key("2023-11-14T22:13:21Z")
     assert dt3 is not None and dt1 < dt3
+
+
+def test_opencode_tool_order_uses_instants_across_midnight(tmp_path):
+    tool = json.dumps({"type": "tool", "tool": "bash", "state": {"status": "completed"}})
+    for table in ("part", "session_part"):
+        path = tmp_path / f"{table}.db"
+        _opencode_db(path, [("s", "/s")], [
+            ("s", tool, "2025-12-31T23:30:00-05:00"),
+            ("s", tool, "2026-01-01T01:00:00+09:00"),
+            ("s", tool, "2025-12-31T16:00:00Z"),
+        ])
+        if table == "session_part":
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("ALTER TABLE part RENAME TO session_part")
+        sessions, warnings = load_sessions([path])
+        assert warnings == []
+        session, = sessions
+        assert session.started_at == "2025-12-31T16:00:00Z"
+        assert session.ended_at == "2026-01-01T04:30:00Z"
+        assert [call.line for call in session.tool_calls] == [2, 3, 1]

@@ -467,6 +467,12 @@ def _consume_opencode_part_rows(rows, sessions: dict, pool: StringPool,
         warnings.append(f"Incomplete audit: could not read remaining OpenCode part rows: {exc}")
 
 
+def _opencode_time_key(value):
+    """Compare SQLite timestamps by UTC instant, leaving ties to schema order."""
+    dt = parse_timestamp(value)
+    return dt.isoformat(timespec="microseconds") if dt is not None else None
+
+
 def opencode(path: Path) -> list[Session]:
     """Parse an OpenCode SQLite database (live local DB or standalone backup).
 
@@ -488,6 +494,7 @@ def opencode(path: Path) -> list[Session]:
     state_counts = {"total_bytes": 0, "unmatched": 0, "limit_reached": False}
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
+        db.create_function("utc_instant", 1, _opencode_time_key)
         try:
             session_cols = _opencode_table_columns(db, "session")
             v2_cols = _opencode_table_columns(db, "session_v2")
@@ -520,7 +527,7 @@ def opencode(path: Path) -> list[Session]:
         if not part_cols and not sp_cols:
             warnings.append("OpenCode database missing part table: no such table: part")
         if part_cols and not state_counts["limit_reached"]:
-            order = "time_created, rowid"
+            order = "utc_instant(time_created), rowid"
             select = "rowid, session_id, data, time_created, NULL AS part_type, NULL AS call_id"
             if "time_created" not in part_cols:
                 order = "rowid"
@@ -552,7 +559,7 @@ def opencode(path: Path) -> list[Session]:
                 warnings.append("missing session_part.time_created; using rowid order")
             order_terms = []
             if tc_expr != "NULL":
-                order_terms.append(tc_expr)
+                order_terms.append(f"utc_instant({tc_expr})")
             if join_sm and "seq" in sm_cols:
                 order_terms.append("sm.seq")
             if "ordinal" in sp_cols:
