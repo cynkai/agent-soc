@@ -606,48 +606,71 @@ def _write_contents(call: ToolCall) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+# Runs of characters without a meaning of their own, by surrounding quote.
+_PLAIN_TEXT = {
+    None: re.compile(r"""[^\\'"`#;&|<>()\n]+"""),
+    "'": re.compile(r"[^']+"),
+    "$'": re.compile(r"[^'\\]+"),
+    '"': re.compile(r'[^"\\]+'),
+    "`": re.compile(r"[^`\\]+"),
+}
+
+
 @_bounded_cache(256)
 def _split_shell(command: str) -> tuple[str, ...]:
+    """Split a command into the simple commands between its operators.
+
+    Quotes, escapes, comments and continued lines are read as a shell reads
+    them. Otherwise the apostrophe in ``# don't`` hides every later command.
+    """
     segments: list[str] = []
     buf: list[str] = []
     quote: str | None = None
+    word_open = False
     i = 0
     n = len(command)
     while i < n:
+        plain = _PLAIN_TEXT[quote].match(command, i)
+        if plain:
+            buf.append(plain[0])
+            word_open = plain[0][-1] not in " \t\r"
+            i = plain.end()
+            continue
         ch = command[i]
-        if quote:
-            buf.append(ch)
-            if ch == quote:
-                backslashes = 0
-                j = i - 1
-                while j >= 0 and command[j] == "\\":
-                    backslashes += 1
-                    j -= 1
-                if quote == "'" or backslashes % 2 == 0:
-                    quote = None
-            i += 1
-            continue
-        if ch in ("'", '"', "`"):
-            quote = ch
-            buf.append(ch)
-            i += 1
-            continue
-        if ch in ";\n":
-            segments.append("".join(buf))
-            buf = []
-            i += 1
-            continue
-        if command[i : i + 2] in ("&&", "||"):
-            segments.append("".join(buf))
-            buf = []
+        if ch == "\\" and quote != "'":
+            if command.startswith(("\n", "\r\n"), i + 1):
+                i = command.index("\n", i) + 1
+                continue
+            buf.append(command[i : i + 2])
+            word_open = True
             i += 2
             continue
-        if ch == "|":
-            segments.append("".join(buf))
-            buf = []
+        if quote:
+            # Only the closing quote stops both patterns above.
+            buf.append(ch)
+            quote = None
             i += 1
             continue
-        buf.append(ch)
+        if ch in "'\"`":
+            quote = "$'" if ch == "'" and buf and buf[-1].endswith("$") else ch
+            buf.append(ch)
+            word_open = True
+            i += 1
+            continue
+        if ch == "#" and not word_open:
+            newline = command.find("\n", i)
+            i = n if newline < 0 else newline
+            continue
+        # An "&" or "|" that touches an angle bracket is part of a redirection.
+        redirection = (ch in "&|" and command[i - 1 : i] in {"<", ">"}) or (
+            ch == "&" and command[i + 1 : i + 2] == ">"
+        )
+        if ch in ";\n&|" and not redirection:
+            segments.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+        word_open = ch == "#"
         i += 1
     segments.append("".join(buf))
     return tuple(s.strip() for s in segments if s.strip())
@@ -686,24 +709,46 @@ def _tokens(segment: str) -> tuple[str, ...]:
     return tuple(_shlex_words(segment))
 
 
-def _strip_leading_grouping(tokens: list[str]) -> list[str]:
-    # Drop shell grouping openers that tokenize as standalone words, e.g.
-    # "( rm -rf /tmp )" -> ["(", "rm", ...] or "{ rm -rf /tmp; }".
-    i = 0
-    while i < len(tokens):
+# Grouping and reserved words that are followed by a command.
+_LEADING_SYNTAX = {
+    "(", ")", "((", "))", "{", "}", "!",
+    "if", "then", "elif", "else", "while", "until", "do",
+}
+_FUNCTION_HEAD_RE = re.compile(r"[\w.:-]+\(\)\{?")
+_CASE_LABEL_RE = re.compile(r"[^()]+\)")
+
+
+def _skip_leading_syntax(tokens: list[str], i: int) -> int:
+    """Return where the command itself starts, at or after token ``i``.
+
+    ``( rm -rf x )``, ``then rm -rf x``, ``f() { rm -rf x`` and
+    ``start) rm -rf x`` all run ``rm``.
+    """
+    n = len(tokens)
+    while i < n:
         t = tokens[i]
-        if t in {"(", "{", "!", "}", ")", "((", "))"}:
+        following = tokens[i + 1] if i + 1 < n else None
+        if t in _LEADING_SYNTAX:
             i += 1
-            continue
-        # Some shlex splits leave a leading paren attached: "(rm" "((".
-        stripped = t.lstrip("({")
-        if stripped != t and stripped:
-            tokens = tokens[:i] + [stripped] + tokens[i + 1 :]
-        elif stripped != t and not stripped:
+        elif t == "function" or following == "()":
+            i += 2
+        elif t == "case" and tokens[i + 2 : i + 3] == ["in"]:
+            i += 3
+        elif _FUNCTION_HEAD_RE.fullmatch(t) or (
+            following is not None and _CASE_LABEL_RE.fullmatch(t)
+        ):
             i += 1
-            continue
-        break
-    return tokens[i:]
+        else:
+            # Some splits leave a leading paren attached: "(rm" or "((".
+            command = t.lstrip("({")
+            if command == t:
+                break
+            tokens[i] = command
+            if not command:
+                i += 1
+            elif command not in _LEADING_SYNTAX:
+                break
+    return i
 
 
 def _strip_prefix(segment: str) -> tuple[tuple[str, ...], bool]:
@@ -711,12 +756,9 @@ def _strip_prefix(segment: str) -> tuple[tuple[str, ...], bool]:
     has_sudo = False
     i = 0
     while i < len(tokens):
-        # skip leading grouping tokens that may appear at segment start
-        remaining = _strip_leading_grouping(tokens[i:])
-        if len(remaining) != len(tokens[i:]):
-            tokens = tokens[:i] + remaining
-            if i >= len(tokens):
-                break
+        i = _skip_leading_syntax(tokens, i)
+        if i >= len(tokens):
+            break
         t = tokens[i]
         base = os.path.basename(t)
         if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
@@ -897,10 +939,12 @@ def _strip_prefix(segment: str) -> tuple[tuple[str, ...], bool]:
             continue
         break
     # final pass: strip grouping tokens left at the front (e.g. after env unwrapping)
-    rest = _strip_leading_grouping(tokens[i:])
-    # Also strip trailing grouping closers that break target parsing (e.g. "(rm -rf /tmp)")
-    while rest and rest[-1] in {")", "}", ";;", "esac", "fi", "done"}:
-        rest = rest[:-1]
+    rest = tokens[_skip_leading_syntax(tokens, i) :]
+    # Also strip closing parens that break target parsing (e.g. "(rm -rf /tmp)")
+    # and the words that close a compound command.
+    rest = [t if "(" in t else t.rstrip(")") for t in rest if not t or t.strip(")")]
+    while rest and rest[-1] in {"}", "esac", "fi", "done"}:
+        rest.pop()
     return tuple(rest), has_sudo
 
 
@@ -1512,7 +1556,9 @@ def _extract_substitutions(command: str) -> tuple[str, list[str]]:
             out.append(_SUBSTITUTION)
             i = end + 1 if end is not None else n
             continue
-        if ch == "$" and command.startswith("$(", i):
+        if command.startswith("$(", i) or (
+            quote is None and command.startswith(("<(", ">("), i)
+        ):
             end = _find_paren_end(command, i + 2)
             if end is None:
                 scripts.append(command[i + 2 :])
@@ -2030,6 +2076,46 @@ def _shell_invocation(words: list[str]) -> list[str] | None:
             continue
         return None
     return None
+
+
+def _inline_script(segment: str) -> str | None:
+    """Return the script that ``eval`` or ``sh -c`` runs in this segment."""
+    words = _strip_prefix(segment)[0]
+    start = next((i for i, word in enumerate(words) if word != "eval"), 0)
+    if start:
+        return " ".join(words[start:])
+    invocation = _shell_invocation(list(words))
+    return _shell_c_script(invocation) if invocation else None
+
+
+def _nested_scripts(
+    command: str, segments: tuple[str, ...], heredocs: list[str]
+) -> list[str]:
+    """Return the scripts that run as part of a command, outer ones first.
+
+    They come from substitutions, heredocs fed to a shell, ``sh -c`` and
+    ``eval``. A hostile transcript can nest them thousands of levels deep.
+    Past a limit relative to the size of the command, the rest is not opened
+    level by level: every parenthesis then separates commands.
+    """
+    found: dict[str, None] = {}
+    budget = 8 * len(command) + 100_000
+    pending = [
+        *_extract_substitutions(command)[1], *heredocs, *map(_inline_script, segments)
+    ][::-1]
+    while pending:
+        script = pending.pop()
+        if script and budget <= 0:
+            script = re.sub(r"[()`]", "\n", script)
+        if not script or script.isspace() or script == _SUBSTITUTION or script in found:
+            continue
+        found[script] = None
+        if budget <= 0:
+            continue
+        budget -= len(script)
+        inner = [*_extract_substitutions(script)[1], *map(_inline_script, _split_shell(script))]
+        pending.extend(reversed(inner))
+    return list(found)
 
 
 @_bounded_cache(128)
@@ -2669,53 +2755,15 @@ def _evaluate_call(
         # Strip heredoc bodies so their content is not mistaken for top-level commands.
         _stripped_cmd, _heredoc_scripts = _strip_heredocs(command)
         segments = _split_shell(_stripped_cmd)
-        # Include command substitution / backtick bodies and shell -c script bodies.
-        # They execute as commands and may contain destructive/network/write actions.
-        _subst_scripts: list[str] = []
-        _subst_seen: set[str] = set()
-
-        def _collect_script(sc: str) -> None:
-            if not sc or not sc.strip() or sc == _SUBSTITUTION or sc in _subst_seen:
-                return
-            _subst_seen.add(sc)
-            _subst_scripts.append(sc)
-            _, nested = _extract_substitutions(sc)
-            for ns in nested:
-                _collect_script(ns)
-            # also descend into shell -c bodies inside the script
-            for subseg in _split_shell(sc):
-                inv = _shell_invocation(list(_tokens(subseg)))
-                if inv is not None:
-                    body = _shell_c_script(inv)
-                    if body and body != _SUBSTITUTION:
-                        _collect_script(body)
-
-        _, _top_scripts = _extract_substitutions(_stripped_cmd)
-        for _sc in _top_scripts:
-            _collect_script(_sc)
-        # heredoc scripts that are actually executed by a shell (per _strip_heredocs)
-        for _sc in _heredoc_scripts:
-            _collect_script(_sc)
-        # shell -c wrappers in top-level segments
-        for _seg in segments:
-            _inv = _shell_invocation(list(_tokens(_seg)))
-            if _inv is not None:
-                _body = _shell_c_script(_inv)
-                if _body and _body != _SUBSTITUTION:
-                    _collect_script(_body)
-
-        if _subst_scripts:
-            extra: list[str] = []
-            for _sc in _subst_scripts:
-                extra.extend(_split_shell(_sc))
-            if extra:
-                seen_seg: set[str] = set(segments)
-                merged = list(segments)
-                for s in extra:
-                    if s not in seen_seg:
-                        seen_seg.add(s)
-                        merged.append(s)
-                segments = tuple(merged)
+        # Scripts inside the command may contain destructive, network or write
+        # actions as well.
+        nested = [
+            segment
+            for script in _nested_scripts(_stripped_cmd, segments, _heredoc_scripts)
+            for segment in _split_shell(script)
+        ]
+        if nested:
+            segments = tuple(dict.fromkeys((*segments, *nested)))
         sensitive_in_command = _sensitive_paths_in_command(command, segments)
 
         # Bypass permission flags in any command
