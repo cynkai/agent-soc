@@ -1139,30 +1139,52 @@ def _heredoc_word(line: str, i: int) -> tuple[str, bool, int]:
     return "".join(out), quoted, i
 
 
-def _heredoc_specs(line: str) -> list[tuple[str, bool, int, bool]]:
+def _heredoc_specs(
+    line: str, quotes: list[str | None] | None = None
+) -> list[tuple[str, bool, int, bool]]:
+    """Find the heredocs that start on a line.
+
+    ``quotes`` holds the quote around each open parenthesis and, last, the
+    current one. It is updated so that the next line continues from there.
+    """
     specs: list[tuple[str, bool, int, bool]] = []
-    quote: str | None = None
+    quotes = [None] if quotes is None else quotes
+    last_close = line.rfind("))")
     i = 0
     n = len(line)
     while i < n:
         ch = line[i]
-        if quote:
-            if ch == "\\" and quote != "'" and i + 1 < n:
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
+        quote = quotes[-1]
+        if ch == "\\" and quote != "'" and i + 1 < n:
             i += 2
             continue
+        if i < last_close and (
+            (quote is None and line.startswith("((", i))
+            or (quote in {None, '"'} and line.startswith("$((", i))
+        ):
+            # "$((1 << 4))" shifts bits.
+            i = line.index("))", i) + 2
+            continue
+        if quote:
+            if quote == '"' and line.startswith("$(", i):
+                # "$(cat <<EOF" starts a new, unquoted command.
+                quotes.append(None)
+                i += 2
+                continue
+            if ch == quote[-1]:
+                quotes[-1] = None
+            i += 1
+            continue
         if ch in "'\"`":
-            quote = ch
+            quotes[-1] = "$'" if ch == "'" and line[i - 1 : i] == "$" else ch
             i += 1
             continue
         if ch == "#" and (i == 0 or line[i - 1] in " \t\r\n;&|()<>"):
             break
+        if ch == "(":
+            quotes.append(None)
+        elif ch == ")" and len(quotes) > 1:
+            quotes.pop()
         if line.startswith("<<<", i):
             i += 3
             continue
@@ -1357,6 +1379,30 @@ def _stage_reads_heredoc_to_shell(line: str, start: int, end: int) -> bool:
     return False
 
 
+# Commands that only store or print the text they are given.
+_DOCUMENT_COMMANDS = {"cat", "tee", "read", "git", "gh"}
+# "$(cat <<EOF" makes the text an argument: code after "sh -c" or "python -c",
+# and a document otherwise, such as a commit message.
+_PRINTED_HEREDOC_RE = re.compile(
+    r"""(?:(?P<shell>\b(?:(?:ba|da|z|k|fi)?sh(?:\s+-\S+)*?\s+-[a-z]*c|eval)\s+"?)"""
+    r"""|(?P<program>\s-(?:\w*[ce]|-eval)\s+"?))?\$\(\s*cat\s*$"""
+)
+_PRINTED_HEREDOC_WINDOW = 80
+
+
+def _files_storing_input(segment: str) -> set[str] | None:
+    """Return the names of the files a command copies its input to.
+
+    ``None`` means that the command reads the input and may act on it.
+    """
+    words = _strip_prefix(segment)[0]
+    command = os.path.basename(words[0]) if words else ""
+    if command not in _DOCUMENT_COMMANDS:
+        return None
+    targets = [*_redirect_targets(segment), *(words[1:] if command == "tee" else ())]
+    return set(map(os.path.basename, targets))
+
+
 class _LineStages:
     """Per-line command stages with their pipe-chain stdin analysis.
 
@@ -1368,37 +1414,87 @@ class _LineStages:
     def __init__(self, line: str) -> None:
         self.stages = _shell_line_stages(line)
         self._starts = [start for start, _, _ in self.stages]
-        reads = [
-            _stage_reads_heredoc_to_shell(line, start, end)
-            for start, end, _ in self.stages
-        ]
-        self._chain = [False] * len(reads)
-        for index in range(len(reads) - 1, -1, -1):
-            after = self.stages[index][2]
-            self._chain[index] = reads[index] or (
-                after in {"|", "|&"}
-                and index + 1 < len(reads)
-                and self._chain[index + 1]
+        count = len(self.stages)
+        self._shell = [False] * count
+        self._files: list[set[str] | None] = [None] * count
+        for index in range(count - 1, -1, -1):
+            start, end, after = self.stages[index]
+            piped = after in {"|", "|&"} and index + 1 < count
+            self._shell[index] = _stage_reads_heredoc_to_shell(line, start, end) or (
+                piped and self._shell[index + 1]
             )
+            files = _files_storing_input(line[start:end])
+            if piped and files is not None:
+                # "cat <<EOF | tee file": the next command gets the same text.
+                following = self._files[index + 1]
+                files = None if following is None else files or following
+            self._files[index] = files
+
+    def _owner(self, offset: int) -> int | None:
+        owner = bisect.bisect_right(self._starts, offset) - 1
+        if owner < 0 or not self.stages[owner][0] <= offset < self.stages[owner][1]:
+            return None
+        return owner
 
     def feeds_shell(self, offset: int) -> bool:
-        owner = bisect.bisect_right(self._starts, offset) - 1
-        if owner < 0:
-            return False
-        start, end, _ = self.stages[owner]
-        if not (start <= offset < end):
-            return False
-        return self._chain[owner]
+        owner = self._owner(offset)
+        return owner is not None and self._shell[owner]
+
+    def stored_in(self, offset: int) -> set[str] | None:
+        """Return the files that store this heredoc, or None if it is acted on."""
+        owner = self._owner(offset)
+        return None if owner is None else self._files[owner]
 
 
-def _strip_heredocs(command: str) -> tuple[str, list[str]]:
+_INTERPRETER_RE = re.compile(
+    r"(?:python|pypy|node|bun|deno|tsx|ts-node|ruby|perl|php|pwsh|powershell|uv|npx)[\d.]*"
+)
+
+
+def _files_run(segments: tuple[str, ...]) -> tuple[set[str], set[str]]:
+    """Return the names of files run by a shell and by another interpreter."""
+    by_shell: set[str] = set()
+    by_interpreter: set[str] = set()
+    for segment in segments:
+        words = [word.lstrip("<") for word in _strip_prefix(segment)[0] if word != "<"]
+        if not words:
+            continue
+        base = os.path.basename(words[0])
+        if base in _GIT_SHELLS:
+            if _shell_c_script(words) is None:
+                by_shell.add(os.path.basename(_shell_operand(words) or ""))
+        elif base in {"source", "."}:
+            by_shell.update(map(os.path.basename, words[1:2]))
+        elif _INTERPRETER_RE.fullmatch(base):
+            by_interpreter.update(map(os.path.basename, words[1:]))
+        elif "/" in words[0]:
+            by_shell.add(base)
+    return by_shell - {""}, by_interpreter - {""}
+
+
+_OTHER_SHEBANG_RE = re.compile(r"#!(?![^\n]*\b(?:ba|da|z|k|fi)?sh\b)")
+
+
+@_bounded_cache(64)
+def _strip_heredocs(command: str) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """Take the heredoc bodies out of a command.
+
+    Returns the remaining command, the bodies that a shell runs, and the
+    bodies that another program reads. Text that is only stored or printed is
+    a document and is left out, unless the same command runs the file.
+    """
+    if "<<" not in command:
+        return command, (), ()
     lines = command.splitlines(keepends=True)
     kept: list[str] = []
     scripts: list[str] = []
+    inputs: list[str] = []
+    documents: list[tuple[set[str], str]] = []
+    quotes: list[str | None] = [None]
     i = 0
     while i < len(lines):
         line = lines[i]
-        specs = _heredoc_specs(line)
+        specs = _heredoc_specs(line, quotes)
         kept.append(line)
         i += 1
         if not specs:
@@ -1416,14 +1512,33 @@ def _strip_heredocs(command: str) -> tuple[str, list[str]]:
                     break
                 body.append(candidate)
             text = "".join(body)
-            if executed:
+            printed = _PRINTED_HEREDOC_RE.search(
+                line[max(0, offset - _PRINTED_HEREDOC_WINDOW) : offset]
+            )
+            if executed or (printed and printed["shell"]):
                 scripts.append(text)
-            elif not quoted:
+                continue
+            files = stages.stored_in(offset)
+            if printed:
+                files = None if printed["program"] else set()
+            if files is None:
+                inputs.append(text)
+            elif files:
+                documents.append((files, text))
+            if not quoted:
                 # An unquoted heredoc expands substitutions even when its
                 # output is only printed, so those scripts still execute.
                 _, expansions = _extract_substitutions(text)
                 scripts.extend(expansions)
-    return "".join(kept), scripts
+    rest = "".join(kept)
+    if documents:
+        by_shell, by_interpreter = _files_run(_split_shell(rest))
+        for files, text in documents:
+            if files & by_shell and not _OTHER_SHEBANG_RE.match(text):
+                scripts.append(text)
+            elif files & (by_shell | by_interpreter):
+                inputs.append(text)
+    return rest, tuple(scripts), tuple(inputs)
 
 
 def _normalize_shell_newlines(command: str) -> str:
@@ -1622,27 +1737,26 @@ def _shell_c_script(words: list[str]) -> str | None:
     return words[i]
 
 
-def _shell_reads_stdin(words: list[str]) -> bool:
-    if _shell_c_script(words) is not None:
-        return False
-    if any(ch == "s" for token in words[1:] if token.startswith("-") and not token.startswith("--") for ch in token[1:]):
-        return True
+def _shell_operand(words: list[str]) -> str | None:
+    """Return the first operand of a shell invocation, usually a script file."""
     i = 1
     while i < len(words):
         token = words[i]
         if token == "--":
             i += 1
             break
-        if token.startswith("-"):
-            if token in {"-o", "-O"} and i + 1 < len(words):
-                i += 2
-            else:
-                i += 1
-            continue
-        break
-    if i >= len(words):
+        if not token.startswith("-"):
+            break
+        i += 2 if token in {"-o", "-O"} and i + 1 < len(words) else 1
+    return words[i] if i < len(words) else None
+
+
+def _shell_reads_stdin(words: list[str]) -> bool:
+    if _shell_c_script(words) is not None:
+        return False
+    if any(ch == "s" for token in words[1:] if token.startswith("-") and not token.startswith("--") for ch in token[1:]):
         return True
-    return words[i] == "-"
+    return _shell_operand(words) in {None, "-"}
 
 
 def _env_command_words(words: list[str]) -> list[str]:
@@ -2088,34 +2202,39 @@ def _inline_script(segment: str) -> str | None:
     return _shell_c_script(invocation) if invocation else None
 
 
-def _nested_scripts(
-    command: str, segments: tuple[str, ...], heredocs: list[str]
-) -> list[str]:
-    """Return the scripts that run as part of a command, outer ones first.
+@_bounded_cache(64)
+def _shell_texts(command: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Return the shell text a command runs, and text that other programs read.
 
-    They come from substitutions, heredocs fed to a shell, ``sh -c`` and
-    ``eval``. A hostile transcript can nest them thousands of levels deep.
-    Past a limit relative to the size of the command, the rest is not opened
-    level by level: every parenthesis then separates commands.
+    The first entry is the command itself without heredocs. The scripts inside
+    it follow: substitutions, heredocs fed to a shell, ``sh -c`` and ``eval``.
+    A hostile transcript can nest them thousands of levels deep. Past a limit
+    relative to the size of the command, the rest is not opened level by
+    level: every parenthesis then separates commands.
     """
-    found: dict[str, None] = {}
+    texts: dict[str, None] = {}
+    inputs: dict[str, None] = {}
+    seen: set[str] = set()
     budget = 8 * len(command) + 100_000
-    pending = [
-        *_extract_substitutions(command)[1], *heredocs, *map(_inline_script, segments)
-    ][::-1]
+    pending: list[str | None] = [command]
     while pending:
-        script = pending.pop()
-        if script and budget <= 0:
-            script = re.sub(r"[()`]", "\n", script)
-        if not script or script.isspace() or script == _SUBSTITUTION or script in found:
+        text = pending.pop()
+        if text and budget <= 0:
+            text = re.sub(r"[()`]", "\n", text)
+        if not text or text.isspace() or text == _SUBSTITUTION or text in seen:
             continue
-        found[script] = None
+        seen.add(text)
+        rest, scripts, read = _strip_heredocs(text)
+        texts[rest] = None
+        inputs.update(dict.fromkeys(read))
         if budget <= 0:
             continue
-        budget -= len(script)
-        inner = [*_extract_substitutions(script)[1], *map(_inline_script, _split_shell(script))]
+        budget -= len(text)
+        inner = [
+            *_extract_substitutions(rest)[1], *scripts, *map(_inline_script, _split_shell(rest))
+        ]
         pending.extend(reversed(inner))
-    return list(found)
+    return tuple(texts), tuple(inputs)
 
 
 @_bounded_cache(128)
@@ -2128,7 +2247,7 @@ def _git_actions(command: str, depth: int = 0) -> frozenset[str]:
     if "git" not in command and "\\" not in command and "$'" not in command:
         return frozenset()
     command = _normalize_ansi_c(command)
-    command, heredoc_scripts = _strip_heredocs(command)
+    command, heredoc_scripts, _ = _strip_heredocs(command)
     command = _strip_shell_comments(command)
     command = _normalize_shell_newlines(command)
     command, substitutions = _extract_substitutions(command)
@@ -2564,11 +2683,6 @@ def _sensitive_paths_in_command(
 # Bash write target heuristics
 # ---------------------------------------------------------------------------
 
-_DATA_HEREDOC = re.compile(
-    r"""^(?P<header>[ \t]*(?:python[\d.]*|cat|node|ruby)\b[^\n]*?<<[ \t]*(['"])(\w+)\2[^\n]*\n)"""
-    r"""(?:.*\n)*?^\3$""", re.M
-)
-_SHELL_SCRIPT_RE = re.compile(r"""(?:^|[\s;&|/])(?:ba|z|da)?sh\s+-[a-z]*c\s+(['"])(.*?)\1""", re.S)
 
 # Consume quoted words and escapes before matching shell operators.
 _REDIRECT_RE = re.compile(
@@ -2581,11 +2695,8 @@ _TEE_RE = re.compile(
 _SED_INPLACE_RE = re.compile(r"\bsed\b[^|;&]*\s(?:-[a-zA-Z]*i\b|--in-place)\S*\s+.*?([^\s;&|]+)\s*$")
 
 
-def _bash_write_targets(command: str) -> list[str]:
+def _redirect_targets(command: str) -> list[str]:
     targets: list[str] = []
-    command = _DATA_HEREDOC.sub(r"\g<header>", command)
-    for script in _SHELL_SCRIPT_RE.finditer(command):
-        targets.extend(_bash_write_targets(script.group(2)))
     for m in _REDIRECT_RE.finditer(command):
         raw = m.group(1) or m.group(2) or m.group(3) or ""
         raw = raw.strip()
@@ -2598,7 +2709,15 @@ def _bash_write_targets(command: str) -> list[str]:
         raw = (m.group(1) or m.group(2) or m.group(3) or "").strip()
         if raw and raw != "/dev/null":
             targets.append(raw)
-    for seg in _split_shell(command):
+    return targets
+
+
+def _bash_write_targets(command: str) -> list[str]:
+    targets: list[str] = []
+    texts = _shell_texts(command)[0]
+    for text in texts:
+        targets.extend(_redirect_targets(text))
+    for seg in (segment for text in texts for segment in _split_shell(text)):
         m = _SED_INPLACE_RE.search(seg)
         if m:
             raw = m.group(1).strip("\"'")
@@ -2752,18 +2871,12 @@ def _evaluate_call(
     if command:
         # Tokenizing and splitting a command is comparatively expensive, so the
         # per-segment analysis below reuses these results instead of redoing it.
-        # Strip heredoc bodies so their content is not mistaken for top-level commands.
-        _stripped_cmd, _heredoc_scripts = _strip_heredocs(command)
-        segments = _split_shell(_stripped_cmd)
         # Scripts inside the command may contain destructive, network or write
         # actions as well.
-        nested = [
-            segment
-            for script in _nested_scripts(_stripped_cmd, segments, _heredoc_scripts)
-            for segment in _split_shell(script)
-        ]
-        if nested:
-            segments = tuple(dict.fromkeys((*segments, *nested)))
+        texts, heredoc_inputs = _shell_texts(command)
+        segments = tuple(
+            dict.fromkeys(segment for text in texts for segment in _split_shell(text))
+        )
         sensitive_in_command = _sensitive_paths_in_command(command, segments)
 
         # Bypass permission flags in any command
@@ -2789,7 +2902,7 @@ def _evaluate_call(
                 )
             )
 
-        action = _action_context(command)
+        action = "\n".join([*map(_action_context, texts), *heredoc_inputs])
         command_flagged_destructive = False
         findings_before_command = len(findings)
         if _FORK_BOMB_RE.search(action):
