@@ -19,6 +19,19 @@ def staged(destination: Path):
         temporary.unlink(missing_ok=True)
 
 
+def _restore(path, published, backup):
+    # Leave a subsequent writer's replacement alone.
+    try:
+        current = path.lstat()
+    except FileNotFoundError:
+        return
+    if os.path.samestat(current, published):
+        if backup is None:
+            path.unlink()
+        else:
+            os.replace(backup, path)
+
+
 def write_reports(files, reports):
     """Validate the whole request and finish all writes before replacing any report."""
     targets = {}
@@ -47,5 +60,16 @@ def write_reports(files, reports):
             stream.write(content)
             stream.close()
             pending.append((temporary, path))
-        for temporary, path in pending:
-            os.replace(temporary, path)
+        # Only earlier destinations need undo information for a later failure.
+        with ExitStack() as rollback:
+            for temporary, path in pending[:-1]:
+                backup = None
+                if path.exists():
+                    directory = stack.enter_context(tempfile.TemporaryDirectory(dir=path.parent))
+                    backup = Path(directory) / "previous"
+                    backup.hardlink_to(path)
+                rollback.callback(_restore, path, temporary.stat(), backup)
+                os.replace(temporary, path)
+            if pending:
+                os.replace(*pending[-1])
+            rollback.pop_all()

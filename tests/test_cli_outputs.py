@@ -1,6 +1,7 @@
 """File publication tests using only disposable synthetic transcripts."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -171,3 +172,43 @@ def test_published_replay_keeps_private_permissions(source):
     assert cli.main(["replay", "--demo", "-o", str(dest)]) == 0
     assert dest.stat().st_mode & 0o077 == 0
     assert dest.stat().st_nlink == 1
+
+
+@pytest.mark.parametrize("error,code", [(OSError, 1), (KeyboardInterrupt, 130)])
+def test_scan_rolls_back_late_publication_failure(source, monkeypatch, capsys, error, code):
+    first = source.parent / "existing"
+    first.write_bytes(b"old json")
+    last = source.parent / "private.sarif"
+    last.write_bytes(b"old sarif")
+    replace = os.replace
+
+    def fail_last(src, dst):
+        if dst == last:
+            raise error("private failure")
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", fail_last)
+    assert scan(source, "--json", first, "--md", "new", "--sarif", last) == code
+    assert first.read_bytes() == b"old json"
+    assert last.read_bytes() == b"old sarif"
+    assert set(source.parent.iterdir()) == {source, first, last}
+    assert "private" not in capsys.readouterr().err
+
+
+def test_scan_rollback_preserves_concurrent_replacement(source, monkeypatch):
+    first = source.parent / "existing"
+    first.write_text("original")
+    replace = os.replace
+
+    def race(src, dst):
+        if dst.name == "last":
+            other = source.parent / "other"
+            other.write_text("other writer")
+            replace(other, first)
+            raise OSError
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", race)
+    assert scan(source, "--json", first, "--md", "last") == 1
+    assert first.read_text() == "other writer"
+    assert set(source.parent.iterdir()) == {source, first}
