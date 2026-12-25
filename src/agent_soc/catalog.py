@@ -55,6 +55,43 @@ def _has_type(path: Path, kind: int) -> bool:
         return False
 
 
+
+def _iter_files(root: Path, *, suffixes: tuple[str, ...] | None = None, names: tuple[str, ...] | None = None) -> list[Path]:
+    """Return regular files under root, skipping symlink escapes and unreadable entries."""
+    if not _has_type(root, stat.S_IFDIR):
+        return []
+    # A symlinked root directory can redirect discovery outside the allowed root.
+    if root.is_symlink():
+        return []
+    try:
+        root_resolved = root.resolve()
+    except OSError:
+        return []
+    found: list[Path] = []
+    # os.walk does not follow symlinked dirs; we still validate each file target.
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dirnames[:] = sorted(dirnames)
+        for name in sorted(filenames):
+            if suffixes is not None and not name.endswith(suffixes):
+                continue
+            if names is not None and name not in names:
+                continue
+            path = Path(dirpath) / name
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            try:
+                resolved = path.resolve()
+                resolved.relative_to(root_resolved)
+            except (OSError, ValueError):
+                continue
+            found.append(path)
+    return found
+
+
 def file_identity(path: Path, info: os.stat_result) -> tuple[int, int] | str:
     """Match hard links too, falling back to resolved paths without inode support."""
     return (info.st_dev, info.st_ino) if info.st_ino else str(path.resolve())
@@ -70,9 +107,7 @@ def _mtime_ns(path: Path) -> int:
 def discover_claude_sessions(claude_dir: str | Path | None = None) -> list[Path]:
     """Return Claude Code transcript paths, newest first. Metadata only."""
     root = Path(os.path.expanduser(str(claude_dir or DEFAULT_CLAUDE_DIR)))
-    if not _has_type(root, stat.S_IFDIR):
-        return []
-    files = [p for p in root.rglob("*.jsonl") if _has_type(p, stat.S_IFREG)]
+    files = _iter_files(root, suffixes=(".jsonl",))
     files.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
     return files
 
@@ -80,12 +115,7 @@ def discover_claude_sessions(claude_dir: str | Path | None = None) -> list[Path]
 def discover_codex_sessions(codex_dir: str | Path | None = None) -> list[Path]:
     """Return Codex rollout paths (JSONL / JSONL.zst), newest first."""
     root = Path(os.path.expanduser(str(codex_dir or DEFAULT_CODEX_DIR)))
-    if not _has_type(root, stat.S_IFDIR):
-        return []
-    files = [
-        p for p in root.rglob("*")
-        if _has_type(p, stat.S_IFREG) and p.name.endswith((".jsonl", ".jsonl.zst"))
-    ]
+    files = _iter_files(root, suffixes=(".jsonl", ".jsonl.zst"))
     files.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
     return files
 
@@ -105,8 +135,8 @@ def resolve_opencode_db_paths(opencode_db: str | Path | None = None) -> list[Pat
         return [raw]
     if _has_type(raw, stat.S_IFDIR):
         found = [
-            p for p in raw.rglob("*")
-            if _has_type(p, stat.S_IFREG) and p.name.lower().endswith(OPENCODE_DB_SUFFIXES)
+            p for p in _iter_files(raw)
+            if p.name.lower().endswith(OPENCODE_DB_SUFFIXES)
         ]
         found.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
         return found
@@ -196,29 +226,30 @@ def list_sessions(
         if needle and needle not in search_text.casefold() and needle not in display.casefold():
             return
         try:
-            info = path.lstat()
+            info = path.stat()
         except OSError:
             return
         if not stat.S_ISREG(info.st_mode):
             return
+        try:
+            mtime_ns = path.lstat().st_mtime_ns
+        except OSError:
+            mtime_ns = info.st_mtime_ns
         key = file_identity(path, info)
         if key in seen:
             return
         seen.add(key)
-        matches.append((info.st_mtime_ns, display, agent, info.st_size))
+        matches.append((mtime_ns, display, agent, info.st_size))
 
     if source in ("claude-code", "all"):
         root = Path(os.path.expanduser(str(claude_dir)))
-        if _has_type(root, stat.S_IFDIR):
-            for path in root.rglob("*.jsonl"):
-                _add_file(path, "claude-code")
+        for path in _iter_files(root, suffixes=(".jsonl",)):
+            _add_file(path, "claude-code")
 
     if source in ("codex", "all"):
         root = Path(os.path.expanduser(str(codex_dir)))
-        if _has_type(root, stat.S_IFDIR):
-            for path in root.rglob("*"):
-                if path.name.endswith((".jsonl", ".jsonl.zst")):
-                    _add_file(path, "codex")
+        for path in _iter_files(root, suffixes=(".jsonl", ".jsonl.zst")):
+            _add_file(path, "codex")
 
     if source in ("opencode", "all"):
         for path in resolve_opencode_db_paths(opencode_db):
