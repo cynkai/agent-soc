@@ -13,7 +13,7 @@ from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 
 
 def _object(value):
-    if isinstance(value, str):
+    if isinstance(value, (str, bytes, bytearray, memoryview)):
         try:
             value = json.loads(value)
         except (ValueError, RecursionError):
@@ -25,6 +25,14 @@ def _object(value):
 
 def _text(value):
     return value if isinstance(value, str) else None
+
+
+def _id(value):
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return None
 
 
 def _add(session, line, name, args, call_id, timestamp=None, pool=None):
@@ -178,25 +186,56 @@ def opencode(path: Path) -> list[Session]:
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         try:
-            rows = list(db.execute("SELECT id, directory FROM session"))
+            columns = {r[1].lower() for r in db.execute("PRAGMA table_info(session)")}
+            directory = "directory" if "directory" in columns else "NULL"
+            rows = list(db.execute(f"SELECT id, {directory} FROM session"))
         except sqlite3.Error as exc:
             raise ParseError(f"OpenCode database missing session table: {exc}") from exc
-        for index, (sid, cwd) in enumerate(rows):
-            session = Session("opencode", str(path), _text(sid), _text(cwd))
-            if live and index == 0:
-                session.parse_warnings.append(
-                    "read live OpenCode SQLite with WAL/journal; snapshot may race a concurrent writer"
-                )
+        warnings = []
+        if directory == "NULL":
+            warnings.append("missing session.directory; workspace unknown")
+        duplicate_ids = set()
+        invalid = 0
+        for raw_sid, cwd in rows:
+            sid = _id(raw_sid)
+            if sid is None:
+                invalid += 1
+                continue
+            if sid in sessions or sid in duplicate_ids:
+                duplicate_ids.add(sid)
+                sessions.pop(sid, None)
+                continue
+            session = Session("opencode", str(path), sid, _text(cwd))
             sessions[sid] = session
-        try:
-            parts = db.execute(
-                "SELECT rowid, session_id, data FROM part ORDER BY time_created, rowid"
+        if invalid:
+            warnings.append(f"skipped {invalid} OpenCode sessions with missing or invalid id")
+        if duplicate_ids:
+            warnings.append(f"skipped {len(duplicate_ids)} duplicate OpenCode session ids")
+        if live:
+            warnings.append(
+                "read live OpenCode SQLite with WAL/journal; snapshot may race a concurrent writer"
             )
+        parts = []
+        try:
+            columns = {r[1].lower() for r in db.execute("PRAGMA table_info(part)")}
         except sqlite3.Error as exc:
             raise ParseError(f"OpenCode database missing part table: {exc}") from exc
-        for line, sid, data in parts:
-            session = sessions.get(sid)
+        if not columns:
+            warnings.append("OpenCode database missing part table: no such table: part")
+        else:
+            order = "time_created, rowid"
+            if "time_created" not in columns:
+                order = "rowid"
+                warnings.append("missing part.time_created; using rowid order")
+            try:
+                parts = list(db.execute(f"SELECT rowid, session_id, data FROM part ORDER BY {order}"))
+            except sqlite3.Error as exc:
+                raise ParseError(f"OpenCode database missing part table: {exc}") from exc
+        unmatched = 0
+        for line, raw_sid, data in parts:
+            session = sessions.get(_id(raw_sid))
             if not session:
+                unmatched += 1
                 continue
             session.event_count += 1
             part = _object(data)
@@ -210,4 +249,11 @@ def opencode(path: Path) -> list[Session]:
             call.record_status(state.get("status"), _object(state.get("metadata")).get("exit"))
             if call.result_text or call.outcome in ("completed", "failed", "denied"):
                 call.result_line = line
+    if unmatched:
+        warnings.append(f"skipped {unmatched} OpenCode parts with unmatched session_id")
+    if warnings:
+        if sessions:
+            next(iter(sessions.values())).parse_warnings[:0] = warnings
+        elif invalid or duplicate_ids:
+            raise ParseError("; ".join(warnings))
     return list(sessions.values())
