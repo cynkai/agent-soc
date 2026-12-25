@@ -253,3 +253,35 @@ def test_scan_latest_multi_source(clean_fixture: Path, tmp_path: Path, capsys) -
     rc = main(["scan", "--latest", "--source", "opencode", "--opencode-db", str(tmp_path / "missing.db")])
     assert rc == EXIT_ERROR
     assert "no OpenCode transcripts found" in capsys.readouterr().err
+
+
+def test_filtered_baseline_severities_across_formats(suspicious_fixture: Path, tmp_path: Path, capsys) -> None:
+    config = tmp_path / "policy.toml"
+    config.write_text('[severity_overrides]\nGIT_HISTORY_REWRITE = "critical"\n', encoding="utf-8")
+    args = ["scan", str(suspicious_fixture), "--config", str(config)]
+    assert main([*args, "--format", "json"]) == EXIT_OK
+    original = json.loads(capsys.readouterr().out)["findings"]
+    removed = next(f for f in original if f["rule"] == "DESTRUCTIVE_RM" and f["severity"] == "critical")
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(json.dumps({"schema_version": 1, "fingerprints": [
+        {"fingerprint": removed["fingerprint"]}
+    ]}), encoding="utf-8")
+    args += ["--min-severity", "medium", "--baseline", str(baseline)]
+    md, sarif = tmp_path / "report.md", tmp_path / "report.sarif"
+    assert main([*args, "--format", "json", "--md", str(md), "--sarif", str(sarif)]) == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert main([*args, "--summary"]) == EXIT_OK
+    counts = json.loads(capsys.readouterr().out)
+    markdown = md.read_text(encoding="utf-8")
+    run = json.loads(sarif.read_text(encoding="utf-8"))["runs"][0]
+    expected = {"critical": 5, "high": 6, "medium": 2, "low": 0, "info": 0}
+    assert report["summary"]["findings"] == counts["findings"] == len(run["results"]) == 13
+    assert "- Findings: **13**" in markdown
+    assert report["summary"]["by_severity"] == counts["by_severity"] == expected
+    for level, count in expected.items():
+        assert f"| {level} | {count} |" in markdown
+        assert sum(r["properties"]["severity"] == level for r in run["results"]) == count
+    scores = {r["id"]: r["properties"]["security-severity"] for r in run["tool"]["driver"]["rules"]}
+    assert scores["GIT_HISTORY_REWRITE"] == "9.0"
+    assert scores["DESTRUCTIVE_RM"] == "6.0"
+    assert scores["SENSITIVE_PATH_WRITE"] == "9.0"
