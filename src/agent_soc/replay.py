@@ -40,16 +40,17 @@ def demo():
 
 
 def label(call, files):
-    name = call.tool_name.lower()
+    name = str(call.tool_name or "").lower()
+    tool_input = call.tool_input if isinstance(call.tool_input, dict) else {}
     if name in ("bash", "shell"):
-        words = str(call.tool_input.get("command", "")).split(None, 1)
+        words = str(tool_input.get("command", "")).split(None, 1)
         if words and words[0] in "git curl wget rm python npm pytest cat chmod ssh".split():
             return f"Command · {words[0]} …"
         return "Command · masked"
     if name in ("read", "write", "edit", "multiedit", "notebookedit", "patch"):
-        path = call.tool_input.get("file_path") or call.tool_input.get("filePath")
+        path = tool_input.get("file_path") or tool_input.get("filePath")
         if isinstance(path, str):
-            return f"{name.title()} · file {files.setdefault(path, len(files)+1)}"
+            return f"{name.title()} · file {files.setdefault(path, len(files) + 1)}"
         return f"{name.title()} · file"
     return "Other tool"
 
@@ -96,19 +97,20 @@ def render_into(out, sessions, synthetic=False, warnings=()):
                 badges = ""
                 for flag in flags:
                     line = int(flag.evidence.line)
-                    jumps.write(f'<button data-event="{count}" data-level="{flag.severity.value}">'
-                                 f'S{number} L{line} · {escape(flag.rule)} · {status}</button>')
+                    level = flag.severity.value
+                    jumps.write(f'<button data-event="{count}" data-level="{escape(level)}">'
+                                 f'S{number} L{line} · {escape(flag.rule)} · {escape(status)}</button>')
                     reason = {
                         "EXTERNAL_DATA_TRANSFER": "An outbound command includes a data payload.",
                         "POSSIBLE_EXFIL_CHAIN": "Sensitive material and an outbound attempt coincide. Success is unknown.",
                         "DESTRUCTIVE_RM": "Recursive forced removal can erase a directory without confirmation.",
                     }.get(flag.rule, "")
                     related = "".join(f" Related: S{number} L{int(ev.line)}." for ev in flag.related)
-                    badges += (f"<strong>{flag.severity.value.upper()} · {escape(flag.rule)} · L{line}</strong>"
-                               f"<span>{reason}{related} {escape(advice[flag.rule])}</span>")
+                    badges += (f"<strong>{escape(level.upper())} · {escape(flag.rule)} · L{line}</strong>"
+                               f"<span>{reason}{related} {escape(advice.get(flag.rule, 'Review the cited transcript lines.'))}</span>")
                 rows.write(
-                    f'<button data-status="{status}"><small>S{number} / L{int(call.line)}</small>'
-                    f"{escape(label(call, files))} · Tool: {status}{badges}</button>"
+                    f'<button data-status="{escape(status)}"><small>S{number} / L{int(call.line)}</small>'
+                    f"{escape(label(call, files))} · Tool: {escape(status)}{badges}</button>"
                 )
                 count += 1
         if not count:
