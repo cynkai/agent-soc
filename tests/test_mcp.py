@@ -386,6 +386,34 @@ def test_mcp_scan_reports_include_coverage_and_synthesized_warnings(tmp_path: Pa
     assert latest["warnings"] == []
     assert list(latest["summary"]["by_severity"].keys()) == ["critical", "high", "medium", "low", "info"]
 
+def test_scan_input_errors_omit_local_paths(tmp_path: Path, monkeypatch) -> None:
+    link = tmp_path / "private-link"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    for path, reason in [
+        (tmp_path / "private-project.jsonl", "path not found"),
+        (tmp_path, "no supported transcripts"),
+        (link, "symlinked directory"),
+    ]:
+        resp = handle_message(
+            _call(1, "tools/call", {"name": "scan_transcript", "arguments": {"path": str(path)}})
+        )
+        assert resp["result"]["isError"] is True
+        assert reason in resp["result"]["content"][0]["text"]
+        assert str(tmp_path) not in str(resp)
+        assert path.name not in str(resp)
+
+    def denied(paths):
+        raise PermissionError(13, "Permission denied", paths[0])
+
+    monkeypatch.setattr("agent_soc.mcp_server.expand_inputs", denied)
+    resp = handle_message(
+        _call(2, "tools/call", {"name": "scan_transcript", "arguments": {"path": str(tmp_path)}})
+    )
+    assert resp["result"]["isError"] is True
+    assert "permissions" in resp["result"]["content"][0]["text"]
+    assert str(tmp_path) not in str(resp)
+
+
 def test_mcp_errors_do_not_leak_secret_paths(tmp_path: Path) -> None:
     secret = "sk-proj-AbCdEf1234567890XyZ9876543210"
     # Existing but empty dir whose name contains a secret-like token.
@@ -397,7 +425,8 @@ def test_mcp_errors_do_not_leak_secret_paths(tmp_path: Path) -> None:
     text = resp["result"]["content"][0]["text"]
     assert resp["result"]["isError"] is True
     assert secret not in text
-    assert "[REDACTED:" in text
+    assert str(tmp_path) not in text
+    assert "no supported transcripts" in text
 
     # A supported file name containing a secret but unparsable content should not leak the path.
     bad = tmp_path / f"session-{secret}.jsonl"
@@ -453,8 +482,8 @@ def test_mcp_rejects_invalid_argument_types() -> None:
 def test_mcp_error_text_is_capped() -> None:
     from agent_soc.mcp_server import MAX_ERROR_CHARS
 
-    huge_path = "/tmp/" + ("a" * (MAX_ERROR_CHARS + 5000)) + ".jsonl"
-    resp = handle_message(_call(1, "tools/call", {"name": "scan_transcript", "arguments": {"path": huge_path}}))
+    huge_name = "/tmp/" + ("a" * (MAX_ERROR_CHARS + 5000)) + ".jsonl"
+    resp = handle_message(_call(1, "tools/call", {"name": huge_name, "arguments": {}}))
     text = resp["result"]["content"][0]["text"]
     assert resp["result"]["isError"] is True
     assert len(text) < MAX_ERROR_CHARS + 200

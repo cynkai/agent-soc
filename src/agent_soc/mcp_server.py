@@ -19,6 +19,7 @@ from typing import Any, IO
 from . import TOOL_NAME, __version__
 from .catalog import DEFAULT_CODEX_DIR, SOURCES, list_sessions, normalize_source
 from .engine import (
+    InputDiscoveryError,
     ScanDiagnostics,
     analyze,
     default_claude_dir,
@@ -169,10 +170,12 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             path = args.get("path")
             if not isinstance(path, str) or not path:
                 raise ValueError("path is required")
-            expanded = os.path.expanduser(path)
-            if not os.path.exists(expanded):
-                raise ValueError(f"path not found: {mask_credentials(path)}")
-            paths = [str(p) for p in expand_inputs([expanded])]
+            try:
+                paths = [str(p) for p in expand_inputs([path])]
+            except InputDiscoveryError:
+                raise
+            except OSError as exc:
+                raise ValueError("cannot read transcript input. Check the path and permissions.") from exc
             if len(paths) > MAX_EXPANDED_PATHS:
                 raise ValueError(f"too many transcript files ({len(paths)}); max {MAX_EXPANDED_PATHS}")
             return _text_result(_scan_paths(paths, args))
