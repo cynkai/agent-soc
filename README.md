@@ -191,21 +191,22 @@ Example report excerpt (generated from the synthetic fixture
 `tests/fixtures/claude_code_suspicious.jsonl`):
 
 ```markdown
-### [CRITICAL] ASOC-0002 · DESTRUCTIVE_RM — Recursive forced deletion
+### [CRITICAL] ASOC-0002 · DESTRUCTIVE_RM — Recursive forced deletion \[tool: unknown\]
 
 - **Category:** destructive-command
 - **Confidence:** high
 - **Evidence location:** `tests/fixtures/claude_code_suspicious.jsonl:7` (command, tool `Bash`)
 - **Transcript timestamp:** 2026-01-15T10:00:07.000Z
+- **Session ID:** `sess-suspicious-0001`
 - **Match:** `root_or_system_target`
 
-A shell command ran `rm` with recursive and force flags. Severity is critical
-for root/home/system targets, high outside the workspace, and medium for
-targets inside the workspace.
+A shell command specifies \`rm\` with recursive and force flags. Severity is critical for root/home/system targets, high outside the workspace, and medium for targets inside the workspace. Tool status: unknown. Side effects are unverified.
 
 ```text
 rm -rf /
 ```
+
+**Remediation:** Verify which paths, if any, were deleted and check backups.
 ```
 
 Tool output quotes are centered near the match, truncated, and passed through

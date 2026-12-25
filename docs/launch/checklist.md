@@ -114,9 +114,10 @@ If a draft adds a claim that is not in this table, verify it first or cut it.
 
 ## Known funnel gaps (accept or fix before launch)
 
-- **No published package.** `pip install agent-soc` does not work yet; the
-  quickstart is a long pinned-archive `uvx` command. This is the largest
-  conversion gap between "interested" and "ran it".
+- **Keep install paths current.** `agent-soc` 0.3.0 is published on PyPI, so
+  `pip install agent-soc` and `uvx --from agent-soc agent-soc demo` work.
+  Keep versioned quickstart, action, and release references in sync when
+  cutting a new release.
 - **No benchmark.** Detection quality is demonstrated by synthetic fixtures,
   not a measured corpus, so posts should not imply coverage numbers.
 - **Name collision.** Search results for "agent-soc" include unrelated
