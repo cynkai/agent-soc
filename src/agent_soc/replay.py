@@ -71,7 +71,6 @@ def render_into(out, sessions, synthetic=False, warnings=()):
     is alive at a time.
     """
     advice = {r.id: r.remediation for r in RULES}
-    advice["DESTRUCTIVE_RM"] = "Check whether any paths were deleted and verify backups."
     total = 0
     count = 0
 

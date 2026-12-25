@@ -451,6 +451,9 @@ def report_to_sarif(report: dict[str, Any]) -> str:
         excerpt = evidence.get("excerpt")
         if excerpt:
             message_parts.append(f"Excerpt: {excerpt}")
+        remediation = finding.get("remediation")
+        if remediation:
+            message_parts.append(f"Remediation: {remediation}")
         start_line = int(evidence["line"])
         if start_line < 1:
             start_line = 1
@@ -475,6 +478,8 @@ def report_to_sarif(report: dict[str, Any]) -> str:
                 "locationKind": evidence["location"],
             },
         }
+        if remediation:
+            result["properties"]["remediation"] = remediation
         fingerprint = finding.get("fingerprint")
         if fingerprint:
             result["properties"]["fingerprint"] = fingerprint

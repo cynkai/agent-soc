@@ -428,6 +428,58 @@ def test_report_to_sarif_no_findings_consistency() -> None:
     assert sarif["version"] == "2.1.0"
     assert run["tool"]["driver"]["informationUri"] == "https://github.com/cynkai/agent-soc"
     assert run["results"] == []
+
+    assert run["tool"]["driver"]["rules"] == []
+
+
+def test_remediation_guidance_is_rule_specific_and_surfaces_in_outputs(suspicious_fixture: Path) -> None:
+    sessions, findings, warnings = analyze([suspicious_fixture])
+    report = build_report(sessions, findings, warnings=warnings, generated_at="2026-01-01T00:00:00Z")
+    rule_remediation = {r.id: r.remediation for r in RULES}
+
+    # Every rule has deterministic static remediation guidance.
+    assert len(rule_remediation) == len(RULES)
+    for rule in RULES:
+        assert rule.remediation == rule_remediation[rule.id]
+        assert isinstance(rule.remediation, str)
+        assert rule.remediation.strip()
+        assert len(rule.remediation) <= 240
+        assert "\n" not in rule.remediation
+
+    # JSON findings carry additive rule-specific remediation guidance.
+    for finding in report["findings"]:
+        assert "remediation" in finding
+        assert finding["remediation"].strip()
+        static = rule_remediation[finding["rule"]]
+        # Guidance is deterministic: either the static rule guidance or a known
+        # rule-specific deterministic override.
+        assert finding["remediation"] in {static, "Verify which paths, if any, were deleted and check backups."}
+
+    md = report_to_markdown(report)
+    for finding in report["findings"]:
+        assert f"**Remediation:** {_md_line_for_test(finding['remediation'])}" in md
+
+    sarif = json.loads(report_to_sarif(report))
+    run = sarif["runs"][0]
+    rules_by_id = {r["id"]: r for r in run["tool"]["driver"]["rules"]}
+    for rule_id, rule in rules_by_id.items():
+        assert rule_remediation[rule_id] in rule["help"]["text"]
+        assert "Limitation:" in rule["help"]["text"]
+
+    for result, finding in zip(run["results"], report["findings"], strict=True):
+        assert result["properties"]["remediation"] == finding["remediation"]
+        assert f"Remediation: {finding['remediation']}" in result["message"]["text"]
+
+    # list_rules / catalog exposure is backward-compatible and includes guidance.
+    catalog = {r["id"]: r for r in rules_as_dicts()}
+    assert set(catalog) == set(rule_remediation)
+    for rule_id, entry in catalog.items():
+        assert entry["remediation"] == rule_remediation[rule_id]
+
+
+def _md_line_for_test(text: str) -> str:
+    from agent_soc.report import _md_line
+    return _md_line(text)
     assert run["tool"]["driver"]["rules"] == []
     assert run["invocations"][0]["executionSuccessful"] is True
     assert run["properties"]["coverage"]["sessions"] == 1
