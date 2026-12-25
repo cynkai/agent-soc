@@ -358,6 +358,7 @@ def test_opencode_corrupted_part_row_iteration_preserves_partial_rows(tmp_path, 
     class _Conn:
         def __init__(self, conn):
             self._conn = conn
+            self.create_function = conn.create_function
 
         def execute(self, sql, *args):
             cur = self._conn.execute(sql, *args)
@@ -630,6 +631,7 @@ def test_opencode_v2_corrupted_row_iteration_and_byte_limits(tmp_path, monkeypat
     class _Conn:
         def __init__(self, conn):
             self._conn = conn
+            self.create_function = conn.create_function
 
         def execute(self, sql, *args):
             cur = self._conn.execute(sql, *args)
