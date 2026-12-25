@@ -8,6 +8,7 @@ from pathlib import Path
 import zstandard
 
 from ..models import Session
+from . import bounded
 from .bounded import LIMIT_WARNING, lines
 from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 
@@ -33,6 +34,20 @@ def _id(value):
     if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     return None
+
+
+def _payload_len(data: object) -> int:
+    if isinstance(data, memoryview):
+        return data.nbytes
+    if isinstance(data, (bytes, bytearray)):
+        return len(data)
+    if isinstance(data, str):
+        # UTF-8 byte length is always >= len(data) (code points), so a char
+        # count over the limit is already over the byte limit without copying.
+        if data.isascii() or len(data) > bounded.MAX_LINE_BYTES:
+            return len(data)
+        return len(data.encode("utf-8"))
+    return 0
 
 
 def _add(session, line, name, args, call_id, timestamp=None, pool=None):
@@ -215,11 +230,11 @@ def opencode(path: Path) -> list[Session]:
             warnings.append(
                 "read live OpenCode SQLite with WAL/journal; snapshot may race a concurrent writer"
             )
-        parts = []
         try:
             columns = {r[1].lower() for r in db.execute("PRAGMA table_info(part)")}
         except sqlite3.Error as exc:
             raise ParseError(f"OpenCode database missing part table: {exc}") from exc
+        unmatched = 0
         if not columns:
             warnings.append("OpenCode database missing part table: no such table: part")
         else:
@@ -228,32 +243,45 @@ def opencode(path: Path) -> list[Session]:
                 order = "rowid"
                 warnings.append("missing part.time_created; using rowid order")
             try:
-                parts = list(db.execute(f"SELECT rowid, session_id, data FROM part ORDER BY {order}"))
+                rows = db.execute(f"SELECT rowid, session_id, data FROM part ORDER BY {order}")
             except sqlite3.Error as exc:
                 raise ParseError(f"OpenCode database missing part table: {exc}") from exc
-        unmatched = 0
-        for line, raw_sid, data in parts:
-            session = sessions.get(_id(raw_sid))
-            if not session:
-                unmatched += 1
-                continue
-            session.event_count += 1
-            part = _object(data)
-            if not part:
-                session.parse_warnings.append(f"invalid part at row {line}")
-            if part.get("type") != "tool" or not _text(part.get("tool")):
-                continue
-            state = _object(part.get("state"))
-            call = _add(session, line, part["tool"], state.get("input"), part.get("callID"), pool=pool)
-            call.result_text = _text(state.get("output")) or ""
-            call.record_status(state.get("status"), _object(state.get("metadata")).get("exit"))
-            if call.result_text or call.outcome in ("completed", "failed", "denied"):
-                call.result_line = line
+            total_bytes = 0
+            for line, raw_sid, data in rows:
+                size = _payload_len(data)
+                total_bytes += size
+                if total_bytes > bounded.MAX_FILE_BYTES:
+                    warnings.insert(
+                        0,
+                        f"{LIMIT_WARNING} exceeded after {bounded.MAX_FILE_BYTES} bytes of OpenCode part data",
+                    )
+                    break
+                session = sessions.get(_id(raw_sid))
+                if not session:
+                    unmatched += 1
+                    continue
+                if size > bounded.MAX_LINE_BYTES:
+                    session.parse_warnings.append(
+                        f"{LIMIT_WARNING} exceeded at row {line} (part bytes)"
+                    )
+                    continue
+                session.event_count += 1
+                part = _object(data)
+                if not part:
+                    session.parse_warnings.append(f"invalid part at row {line}")
+                if part.get("type") != "tool" or not _text(part.get("tool")):
+                    continue
+                state = _object(part.get("state"))
+                call = _add(session, line, part["tool"], state.get("input"), part.get("callID"), pool=pool)
+                call.result_text = _text(state.get("output")) or ""
+                call.record_status(state.get("status"), _object(state.get("metadata")).get("exit"))
+                if call.result_text or call.outcome in ("completed", "failed", "denied"):
+                    call.result_line = line
     if unmatched:
         warnings.append(f"skipped {unmatched} OpenCode parts with unmatched session_id")
     if warnings:
         if sessions:
             next(iter(sessions.values())).parse_warnings[:0] = warnings
-        elif invalid or duplicate_ids:
+        elif invalid or duplicate_ids or any(w.startswith(LIMIT_WARNING) for w in warnings):
             raise ParseError("; ".join(warnings))
     return list(sessions.values())
