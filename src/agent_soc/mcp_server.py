@@ -39,6 +39,10 @@ from .report import (
 )
 
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
+MAX_MESSAGE_BYTES = 2 * 1024 * 1024
+MAX_BATCH_ITEMS = 100
+MAX_ERROR_CHARS = 8 * 1024
+MAX_EXPANDED_PATHS = 256
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -134,7 +138,10 @@ def _scan_paths(paths: list[str], args: dict[str, Any]) -> str:
     diagnostics = ScanDiagnostics()
     sessions, findings, load_warnings = analyze(paths, policy, diagnostics=diagnostics)
     if not sessions:
-        detail = "; ".join(load_warnings) if load_warnings else "no supported transcripts"
+        if load_warnings:
+            detail = f"{len(load_warnings)} file(s) could not be parsed"
+        else:
+            detail = "no supported transcripts"
         raise ValueError(f"no supported transcripts could be parsed: {detail}")
     coverage = build_coverage(
         sessions,
@@ -165,7 +172,10 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             expanded = os.path.expanduser(path)
             if not os.path.exists(expanded):
                 raise ValueError(f"path not found: {mask_credentials(path)}")
-            return _text_result(_scan_paths([str(p) for p in expand_inputs([expanded])], args))
+            paths = [str(p) for p in expand_inputs([expanded])]
+            if len(paths) > MAX_EXPANDED_PATHS:
+                raise ValueError(f"too many transcript files ({len(paths)}); max {MAX_EXPANDED_PATHS}")
+            return _text_result(_scan_paths(paths, args))
         if name == "scan_latest":
             raw_count = args.get("count", 1)
             if isinstance(raw_count, bool) or not isinstance(raw_count, int):
@@ -184,7 +194,11 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             opencode_db = args.get("opencode_db")
             if opencode_db is not None and not isinstance(opencode_db, str):
                 raise ValueError("opencode_db must be a string")
-            claude_dir = args.get("claude_dir") or claude_dir_default
+            claude_dir = args.get("claude_dir")
+            if claude_dir is not None and not isinstance(claude_dir, str):
+                raise ValueError("claude_dir must be a string")
+            if not claude_dir:
+                claude_dir = claude_dir_default
             sessions = discover_latest(
                 source=source,
                 claude_dir=claude_dir,
@@ -201,22 +215,31 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             limit = raw_limit
             if limit < 1 or limit > 200:
                 raise ValueError("limit must be between 1 and 200")
+            raw_claude_dir = args.get("claude_dir")
+            if raw_claude_dir is not None and not isinstance(raw_claude_dir, str):
+                raise ValueError("claude_dir must be a string")
             claude_dir = (
-                os.path.expanduser(args["claude_dir"])
-                if isinstance(args.get("claude_dir"), str) and args["claude_dir"]
+                os.path.expanduser(raw_claude_dir)
+                if isinstance(raw_claude_dir, str) and raw_claude_dir
                 else str(claude_dir_default or default_claude_dir())
             )
             codex_dir = args.get("codex_dir")
             if codex_dir is None:
                 codex_dir = DEFAULT_CODEX_DIR
+            elif not isinstance(codex_dir, str):
+                raise ValueError("codex_dir must be a string")
             opencode_db = args.get("opencode_db")
             if opencode_db is not None and not isinstance(opencode_db, str):
                 raise ValueError("opencode_db must be a string")
             search = args.get("search")
             if search is None:
                 search = args.get("query")
+            if search is not None and not isinstance(search, str):
+                raise ValueError("search must be a string")
             search = "" if search is None else search
             source = args.get("source", args.get("provider", "claude-code"))
+            if not isinstance(source, str):
+                raise ValueError("invalid session source")
             records = list_sessions(
                 claude_dir,
                 source=source,
@@ -230,7 +253,10 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             return _text_result(json.dumps(rules_as_dicts(), indent=2))
         raise ValueError(f"unknown tool: {name}")
     except Exception as exc:  # return tool errors in-band per MCP convention
-        return _text_result(f"agent-soc error: {exc}", is_error=True)
+        msg = mask_credentials(str(exc))
+        if len(msg) > MAX_ERROR_CHARS:
+            msg = msg[:MAX_ERROR_CHARS] + "... [truncated]"
+        return _text_result(f"agent-soc error: {msg}", is_error=True)
 
 
 def _error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
@@ -252,6 +278,8 @@ def handle_message(
     if isinstance(message, list):
         if not message:
             return _error(None, -32600, "Invalid Request")
+        if len(message) > MAX_BATCH_ITEMS:
+            return _error(None, -32600, f"Invalid Request: batch too large (max {MAX_BATCH_ITEMS})")
         responses = [r for item in message for r in (_as_response(item, claude_dir_default),) if r is not None]
         return responses or None
     return _as_response(message, claude_dir_default)
@@ -322,26 +350,57 @@ def _as_response(
     return _error(msg_id, -32601, f"Method not found: {method}")
 
 
+def _read_lines(in_stream: IO[str]):
+    """Yield lines, enforcing MAX_MESSAGE_BYTES per message."""
+    while True:
+        line = in_stream.readline(MAX_MESSAGE_BYTES + 2)
+        if not line:
+            return
+        oversized = len(line.encode("utf-8", errors="replace")) > MAX_MESSAGE_BYTES
+        if oversized and not line.endswith("\n"):
+            # Drain the rest of the oversized line.
+            while True:
+                rest = in_stream.readline(MAX_MESSAGE_BYTES + 2)
+                if not rest or rest.endswith("\n"):
+                    break
+        if oversized:
+            yield "__AGENT_SOC_OVERSIZED_LINE__"
+            continue
+        yield line
+
+
 def serve(
     stdin: IO[str] | None = None, stdout: IO[str] | None = None
 ) -> None:
     """Run the stdio JSON-RPC loop until EOF."""
     in_stream = stdin or sys.stdin
     out_stream = stdout or sys.stdout
-    for line in in_stream:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            message = json.loads(line)
-        except json.JSONDecodeError:
-            response = {
-                "jsonrpc": "2.0",
-                "id": None,
-                "error": {"code": -32700, "message": "Parse error"},
-            }
-        else:
-            response = handle_message(message)
-        if response is not None:
-            out_stream.write(json.dumps(response) + "\n")
-            out_stream.flush()
+    try:
+        for line in _read_lines(in_stream):
+            if line == "__AGENT_SOC_OVERSIZED_LINE__":
+                response = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Invalid Request: message too large"},
+                }
+                out_stream.write(json.dumps(response) + "\n")
+                out_stream.flush()
+                continue
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                message = json.loads(line)
+            except json.JSONDecodeError:
+                response = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "Parse error"},
+                }
+            else:
+                response = handle_message(message)
+            if response is not None:
+                out_stream.write(json.dumps(response) + "\n")
+                out_stream.flush()
+    except (BrokenPipeError, KeyboardInterrupt):
+        return
