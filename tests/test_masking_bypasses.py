@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 from agent_soc.catalog import list_sessions
 from agent_soc.engine import analyze
@@ -138,3 +139,52 @@ def test_list_sessions_masks_secret_like_path_segments(tmp_path) -> None:
     rendered = json.dumps(records)
     assert secret not in rendered
     assert "[REDACTED:" in records[0]["transcript"]
+
+
+def test_compound_credential_regex_is_linear_on_adversarial_keys() -> None:
+    # Regression: a nested-quantifier compound-key regex backtracked catastrophically
+    # on underscore-heavy tokens that never ended with a secret keyword.
+    hostile = "export " + "a_" * 8000 + "b=secretvalue12345678"
+
+    start = time.perf_counter()
+    matches = find_secrets(hostile)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 1.0, f"find_secrets took {elapsed:.2f}s on adversarial key"
+    assert not any(m.name == "generic_credential_assignment" for m in matches)
+
+    start = time.perf_counter()
+    masked = mask_credentials(hostile)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 1.0, f"mask_credentials took {elapsed:.2f}s on adversarial key"
+    # The adversarial key does not end with a secret keyword, so it must not
+    # be reported/masked as a credential assignment.
+    assert "secretvalue12345678" in masked
+
+
+def test_compound_credential_detection_still_matches_real_keys(make_transcript) -> None:
+    # Keep coverage for real compound provider keys after the regex hardening.
+    cases = [
+        ("aws_secret_access_key", "ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210ABCD"),
+        ("db_password", "S3cureDatabasePassw0rd!"),
+        ("my_service_api_token", "tok_live_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234"),
+    ]
+    for key, value in cases:
+        text = f"{key} = {value}"
+        matches = find_secrets(text)
+        assert any(m.name == "generic_credential_assignment" for m in matches), key
+        masked = mask_credentials(text)
+        assert value not in masked, key
+        assert "[REDACTED" in masked, key
+
+        path = make_transcript(
+            [
+                {
+                    "tool": "Write",
+                    "input": {"file_path": "config.env", "content": text},
+                }
+            ]
+        )
+        _, findings, _ = analyze([path], Policy())
+        assert any(f.rule == "SECRET_IN_FILE_WRITE" for f in findings), key
