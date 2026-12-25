@@ -83,8 +83,8 @@ RULES: tuple[RuleInfo, ...] = (
         "Credential-like value in file write request",
         "secret-exposure",
         Severity.HIGH,
-        "A file-writing tool input (Write/Edit/MultiEdit/NotebookEdit) contained a "
-        "credential-like value.",
+        "A file-writing tool input (Write/Edit/MultiEdit/NotebookEdit or a patch) "
+        "contained a credential-like value.",
         "Remove the value from the file, rotate it if real, and load secrets from an "
         "environment or secret manager instead of source files.",
         "Regex-based and does not know whether the value is a test fixture or a real "

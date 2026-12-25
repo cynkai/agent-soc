@@ -165,6 +165,26 @@ def _directory(value):
     return path
 
 
+# Each section of a patch begins with the file that it writes.
+_PATCH_FILE_RE = re.compile(r"^\*\*\* (?:Add File|Update File|Move to): (.*)$", re.M)
+
+
+def _added_text(diff):
+    return "\n".join(line[1:] for line in diff.split("\n") if line.startswith("+"))
+
+
+def _patch_writes(args):
+    """The files that a patch writes, each with the text that it adds."""
+    fields = _object(args)
+    # Codex passes the patch itself or as "input", and OpenCode as "patchText".
+    patch = fields.get("input") or fields.get("patchText") or fields.get("patch") or args
+    parts = _PATCH_FILE_RE.split(_text(patch) or "")
+    return [
+        {"file_path": path.strip(), "content": _added_text(section)}
+        for path, section in zip(parts[1::2], parts[2::2])
+    ]
+
+
 def _item_calls(item):
     """The tool calls that a finished item records, and the output they share."""
     kind = item.get("type")
@@ -174,12 +194,17 @@ def _item_calls(item):
         args = {"cmd": item.get("command"), "workdir": _directory(item.get("cwd"))}
         return [("exec_command", args)], item.get("aggregated_output")
     if kind == "FileChange":
-        paths = []
+        writes = []
         for path, change in _object(item.get("changes")).items():
             change = _object(change)
-            if change.get("type") != "delete":
-                paths += [path, _text(change.get("move_path"))]
-        return [("Write", {"file_path": path}) for path in paths if path], None
+            if change.get("type") == "delete":
+                continue
+            target = _text(change.get("move_path"))
+            if target:
+                writes.append({"file_path": path})
+            text = _text(change.get("content")) or _added_text(_text(change.get("unified_diff")) or "")
+            writes.append({"file_path": target or path, "content": text})
+        return [("Write", write) for write in writes if write["file_path"]], None
     if kind == "McpToolCall":
         output = _object(item.get("result")).get("content") or _object(item.get("error")).get("message")
         return [(f"mcp__{item.get('server')}__{item.get('tool')}", item.get("arguments"))], output
@@ -283,13 +308,10 @@ def codex(path: Path) -> Session:
             args = item.get("arguments", item.get("input"))
             if item["name"] == "apply_patch":
                 calls.add(session.session_id, key, None)
-                patch = _object(args).get("patch", args)
-                writes = patches.setdefault((session.session_id, key), [])
-                for header in (_text(patch) or "").splitlines():
-                    if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: ")):
-                        writes.append(_add(
-                            session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key, timestamp
-                        ))
+                patches.setdefault((session.session_id, key), []).extend(
+                    _add(session, line, "Write", write, key, timestamp)
+                    for write in _patch_writes(args)
+                )
                 continue
             if kind == "function_call" and "arguments" in item:
                 args = _object(args, warnings=session.parse_warnings, line=line)
@@ -449,17 +471,11 @@ def _consume_opencode_part_rows(rows, sessions: dict, pool: StringPool,
             tool_input = _object(state.get("input"), warnings=session.parse_warnings, line=line)
             result_text = _opencode_result_text(state)
             exit_code = _object(state.get("metadata")).get("exit")
-            if tool_name.strip().lower() == "patch":
-                patch_args = _object(tool_input)
-                patch_text = _text(patch_args.get("patchText") or patch_args.get("patch"))
-                targets = [
-                    header.split(": ", 1)[1]
-                    for header in (patch_text or "").splitlines()
-                    if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: "))
-                ]
-                if targets:
-                    for target in targets:
-                        call = _add(session, line, "Write", {"file_path": target}, call_id, pool=pool)
+            if tool_name.strip().lower() in ("patch", "apply_patch"):
+                writes = _patch_writes(tool_input)
+                if writes:
+                    for write in writes:
+                        call = _add(session, line, "Write", write, call_id, pool=pool)
                         call.result_text = result_text
                         call.record_status(state.get("status"), exit_code)
                         if call.result_text or call.outcome in ("completed", "failed", "denied"):

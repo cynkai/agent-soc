@@ -28,6 +28,10 @@ safe.
   ([#157]).
 - Text that repeats a field such as `a_token=` thousands of times no longer takes
   quadratic time ([#157]).
+- `SECRET_IN_FILE_WRITE` covers the text that Codex and OpenCode patches add. Only
+  the paths of the patched files were checked before ([#160]).
+- Files patched with OpenCode's `apply_patch` tool, or with the function form of
+  Codex's `apply_patch`, are checked like other written files ([#160]).
 
 ## 0.4.0 - 2026-12-26
 
@@ -523,3 +527,4 @@ evidence for risky tool calls.
 [#146]: https://github.com/cynkai/agent-soc/pull/146
 [#147]: https://github.com/cynkai/agent-soc/pull/147
 [#157]: https://github.com/cynkai/agent-soc/pull/157
+[#160]: https://github.com/cynkai/agent-soc/pull/160
