@@ -99,8 +99,8 @@ for 3,000 randomized shell commands.
    evaluation and the result is shared by the per-segment, network and write
    checks instead of each helper redoing it; Git analysis exits early for
    commands that cannot name Git; evidence excerpts are only redacted when a
-   finding is emitted; and the pure text helpers (`_split_shell`, `_tokens`,
-   `_git_actions`, `_action_context`, `_is_sensitive_read_path`) are memoized
+   finding is emitted; and the pure text helpers (`_shell_texts`,
+   `_split_shell`, `_tokens`, `_git_actions`, `_is_sensitive_read_path`) are memoized
    with fixed-size LRU caches that skip inputs over 1 KB. Quotes and escapes
    still go through `shlex`; unquoted text uses an equivalent C-level split.
 

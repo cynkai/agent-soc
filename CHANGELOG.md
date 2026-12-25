@@ -19,6 +19,8 @@ safe.
   `relaxed`, or `strict`) as the lowest-precedence policy layer; explicit and
   discovered config still override preset values and CLI overrides still apply.
 
+- Report a file that is downloaded and run by the same command as
+  `REMOTE_CODE_EXECUTION` with high severity.
 - Audit what Codex runs from `exec` scripts: commands with their directory,
   status and output, file changes and MCP calls, as recorded in the rollout.
   These sessions were reported as clean before because no rule looked inside a
@@ -32,6 +34,13 @@ safe.
 - Check the commands after a comment that contains a quote (`# don't ...`), an
   escaped quote or a continued line. They were read as quoted text.
 - Finish the scan when a command nests thousands of `$(...)`.
+- Follow pipes to find downloaded code that is run. `curl ... | sudo -E bash -`,
+  `... | jq -r .x | sh`, `... | python3 -` and ``eval `curl ...` `` were missed,
+  while a commit message or a `grep` pattern with `curl ... | sh` in it was
+  reported as critical.
+- Check text that `echo` or `printf` pipes into a shell.
+- Report a block device only when a command writes to it, not for
+  `diskutil info /dev/disk0 2>/dev/null`.
 - Check scripts that a command writes with a heredoc and then runs.
 - Stop reading documents in a heredoc as commands. Installation notes such as
   `curl ... | sh` in a README, and shell lines in a commit message passed with
