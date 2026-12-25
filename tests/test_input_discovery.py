@@ -63,3 +63,142 @@ def test_loop_and_unrelated_files_do_not_hide_valid_input(tmp_path):
     valid = tmp_path / "valid.jsonl.zst"
     valid.touch()
     assert expand_inputs([str(tmp_path)]) == [valid]
+
+from agent_soc.catalog import (
+    discover_claude_sessions,
+    discover_codex_sessions,
+    resolve_opencode_db_paths,
+    list_sessions,
+)
+from agent_soc.engine import load_sessions
+
+
+def test_expand_inputs_skips_symlinked_file_outside_root(tmp_path):
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    secret = outside / "secret.jsonl"
+    secret.write_text('{"type":"session_meta","payload":{"id":"SECRET"},"secret":"TOPSECRET"}\n')
+    ok = root / "ok.jsonl"
+    ok.write_text('{"type":"session_meta","payload":{"id":"ok"}}\n')
+    (root / "leak.jsonl").symlink_to(secret)
+
+    paths = expand_inputs([str(root)])
+    assert paths == [ok]
+
+    sessions, warnings = load_sessions(paths)
+    assert [s.session_id for s in sessions] == ["ok"]
+    assert not any("SECRET" in w or "TOPSECRET" in w for w in warnings)
+
+
+def test_expand_inputs_skips_symlinked_dir_outside_root(tmp_path):
+    root = tmp_path / "root"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "secret.jsonl").write_text('{"type":"session_meta","payload":{"id":"SECRET"}}\n')
+    ok = root / "ok.jsonl"
+    ok.write_text('{"type":"session_meta","payload":{"id":"ok"}}\n')
+    (root / "linked").symlink_to(outside)
+    nested = root / "nested"
+    nested.mkdir()
+    (nested / "deep").symlink_to(outside)
+
+    assert expand_inputs([str(root)]) == [ok]
+
+
+def test_expand_inputs_skips_broken_symlink_in_dir(tmp_path):
+    (tmp_path / "broken.jsonl").symlink_to(tmp_path / "missing.jsonl")
+    ok = tmp_path / "ok.jsonl"
+    ok.write_text('{"type":"session_meta","payload":{"id":"ok"}}\n')
+    assert expand_inputs([str(tmp_path)]) == [ok]
+
+
+def test_expand_inputs_skips_unreadable_entry(tmp_path, monkeypatch):
+    denied = tmp_path / "denied.jsonl"
+    ok = tmp_path / "ok.jsonl"
+    denied.write_text("{}\n")
+    ok.write_text("{}\n")
+    original = Path.stat
+
+    def fake_stat(self, *a, **k):
+        if self.name == "denied.jsonl":
+            raise PermissionError("denied")
+        return original(self, *a, **k)
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    assert expand_inputs([str(tmp_path)]) == [ok]
+
+
+def test_discover_claude_skips_symlink_outside_root(tmp_path):
+    root = tmp_path / "claude"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "secret.jsonl").write_text('{"secret":"TOPSECRET"}\n')
+    ok = root / "ok.jsonl"
+    ok.write_text("{}\n")
+    (root / "leak.jsonl").symlink_to(outside / "secret.jsonl")
+    (root / "leakdir").symlink_to(outside)
+    assert discover_claude_sessions(root) == [ok]
+
+
+def test_discover_codex_skips_symlink_outside_root(tmp_path):
+    root = tmp_path / "codex"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    (outside / "secret.jsonl").write_text('{"secret":"TOPSECRET"}\n')
+    ok = root / "ok.jsonl"
+    ok.write_text("{}\n")
+    (root / "leak.jsonl").symlink_to(outside / "secret.jsonl")
+    (root / "leakdir").symlink_to(outside)
+    assert discover_codex_sessions(root) == [ok]
+
+
+def test_resolve_opencode_db_skips_symlink_outside_root(tmp_path):
+    root = tmp_path / "opencode"
+    outside = tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    ok = root / "ok.db"
+    ok.write_text("ok")
+    (outside / "secret.db").write_text("secret")
+    (root / "leak.db").symlink_to(outside / "secret.db")
+    (root / "leakdir").symlink_to(outside)
+    assert resolve_opencode_db_paths(root) == [ok]
+
+
+def test_list_sessions_skips_symlink_outside_root(tmp_path):
+    claude = tmp_path / "claude"
+    outside = tmp_path / "outside"
+    claude.mkdir()
+    outside.mkdir()
+    (outside / "secret.jsonl").write_text("{}\n")
+    (claude / "ok.jsonl").write_text("{}\n")
+    (claude / "leak.jsonl").symlink_to(outside / "secret.jsonl")
+    rows = list_sessions(str(claude), source="claude-code")
+    assert len(rows) == 1
+    assert rows[0]["transcript"].endswith("ok.jsonl")
+
+
+def test_expand_inputs_rejects_symlinked_dir_root_outside(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.jsonl").write_text('{"type":"session_meta","payload":{"id":"SECRET"}}\n')
+    root_link = tmp_path / "rootlink"
+    root_link.symlink_to(outside)
+    with pytest.raises(FileNotFoundError):
+        expand_inputs([str(root_link)])
+
+
+def test_discover_skips_symlinked_root_dir(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.jsonl").write_text('{"secret":"TOPSECRET"}\n')
+    root_link = tmp_path / "rootlink"
+    root_link.symlink_to(outside)
+    assert discover_claude_sessions(root_link) == []
+    assert discover_codex_sessions(root_link) == []
+    assert resolve_opencode_db_paths(root_link) == []

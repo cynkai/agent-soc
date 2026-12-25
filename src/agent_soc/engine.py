@@ -46,6 +46,14 @@ __all__ = [
 ]
 
 
+def _inside_root(root: Path, path: Path) -> bool:
+    try:
+        path.resolve().relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def expand_inputs(paths: list[str]) -> list[Path]:
     """Expand files and directories into transcript paths (deduplicated)."""
     result: list[Path] = []
@@ -54,25 +62,40 @@ def expand_inputs(paths: list[str]) -> list[Path]:
         p = Path(os.path.expanduser(raw))
         if not p.exists():
             raise FileNotFoundError(f"path not found: {raw}")
-        directory = p.is_dir()
-        candidates = (
-            sorted(
-                f
-                for f in p.rglob("*")
-                if f.name.endswith((".jsonl", ".jsonl.zst")) or f.name == "opencode.db"
-            )
-            if directory
-            else [p]
-        )
+        is_link = p.is_symlink()
+        is_dir = p.is_dir()
+        if is_link and is_dir:
+            raise FileNotFoundError(f"refusing to scan symlinked directory: {raw}")
+        directory = is_dir
+        if directory:
+            try:
+                root = p.resolve()
+            except OSError as exc:
+                raise FileNotFoundError(f"path not found: {raw}") from exc
+            candidates = []
+            for dirpath, dirnames, filenames in os.walk(p, followlinks=False, onerror=lambda e: None):
+                dirnames[:] = sorted(dirnames)
+                for name in sorted(filenames):
+                    if name.endswith((".jsonl", ".jsonl.zst")) or name == "opencode.db":
+                        candidates.append(Path(dirpath) / name)
+            candidates.sort()
+        else:
+            root = None
+            candidates = [p]
         found = False
         for child in candidates:
             try:
                 info = child.stat()
             except OSError as exc:
-                if directory and exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+                if directory and (
+                    isinstance(exc, PermissionError)
+                    or exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES, errno.EPERM)
+                ):
                     continue
                 raise
             if not stat.S_ISREG(info.st_mode):
+                continue
+            if directory and not _inside_root(root, child):
                 continue
             found = True
             key = file_identity(child, info)
