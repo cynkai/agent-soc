@@ -54,6 +54,10 @@ def _inside_root(root: Path, path: Path) -> bool:
     return True
 
 
+class InputDiscoveryError(FileNotFoundError):
+    """A path-free discovery diagnostic safe to display to MCP clients."""
+
+
 def expand_inputs(paths: list[str]) -> list[Path]:
     """Expand files and directories into transcript paths (deduplicated)."""
     result: list[Path] = []
@@ -61,17 +65,17 @@ def expand_inputs(paths: list[str]) -> list[Path]:
     for raw in paths:
         p = Path(os.path.expanduser(raw))
         if not p.exists():
-            raise FileNotFoundError(f"path not found: {raw}")
+            raise InputDiscoveryError("path not found. Check the transcript path.")
         is_link = p.is_symlink()
         is_dir = p.is_dir()
         if is_link and is_dir:
-            raise FileNotFoundError(f"refusing to scan symlinked directory: {raw}")
+            raise InputDiscoveryError("refusing to scan symlinked directory. Use the real directory.")
         directory = is_dir
         if directory:
             try:
                 root = p.resolve()
             except OSError as exc:
-                raise FileNotFoundError(f"path not found: {raw}") from exc
+                raise InputDiscoveryError("path not found. Check the transcript path.") from exc
             candidates = []
             for dirpath, dirnames, filenames in os.walk(p, followlinks=False, onerror=lambda e: None):
                 dirnames[:] = sorted(dirnames)
@@ -104,7 +108,9 @@ def expand_inputs(paths: list[str]) -> list[Path]:
             seen.add(key)
             result.append(child)
         if directory and not found:
-            raise FileNotFoundError(f"no supported transcripts under directory: {raw}")
+            raise InputDiscoveryError(
+                "no supported transcripts under directory. Check for .jsonl, .jsonl.zst or opencode.db files."
+            )
     return result
 
 
