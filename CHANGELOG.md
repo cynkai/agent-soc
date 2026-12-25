@@ -27,6 +27,8 @@ safe.
 - Keep evidence line numbers correct after records that cannot be decoded.
 - Report input over the read limit as a skipped file instead of crashing when
   no record fits within the limit.
+- Release each session's tool outputs as soon as `scan` has checked them, so
+  scanning a directory no longer holds every output in memory.
 
 ## 0.3.0 - 2026-12-24
 

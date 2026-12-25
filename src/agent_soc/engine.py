@@ -174,9 +174,24 @@ def analyze(
     policy: Policy | None = None,
     warnings: list[str] | None = None,
     *, diagnostics: ScanDiagnostics | None = None,
+    keep_outputs: bool = True,
 ) -> tuple[list[Session], list[Finding], list[str]]:
-    policy = policy or Policy()
-    sessions, load_warnings = load_sessions(paths, diagnostics=diagnostics)
-    all_warnings = list(warnings or []) + load_warnings
-    findings = run_rules(sessions, policy)
+    """Parse and check sessions one at a time.
+
+    Tool outputs usually outweigh everything else in a transcript. A caller
+    that only reports on the sessions can pass ``keep_outputs=False`` to drop
+    each session's outputs as soon as the rules have seen them.
+    """
+    sessions: list[Session] = []
+    all_warnings = list(warnings or [])
+
+    def parsed() -> Iterator[Session]:
+        for session in iter_sessions(paths, all_warnings, diagnostics=diagnostics):
+            yield session
+            if not keep_outputs:
+                for call in session.tool_calls:
+                    call.result_text = ""
+            sessions.append(session)
+
+    findings = run_rules(parsed(), policy or Policy())
     return sessions, findings, all_warnings

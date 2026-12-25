@@ -329,7 +329,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     diagnostics = ScanDiagnostics()
-    sessions, findings, _ = analyze(files, policy, diagnostics=diagnostics)
+    sessions, findings, _ = analyze(
+        files, policy, diagnostics=diagnostics, keep_outputs=False
+    )
     all_findings = list(findings)
     suppressed_findings = []
     if baseline_fingerprints is not None:
