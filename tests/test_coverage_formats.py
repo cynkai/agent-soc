@@ -48,3 +48,30 @@ def test_filename_cannot_trigger_read_limit(tmp_path, capsys):
     output = capsys.readouterr()
     assert LIMIT_WARNING not in output.err
     assert not any(LIMIT_WARNING in w for w in json.loads(output.out)["warnings"])
+
+
+@pytest.mark.parametrize("command,has_findings", [("pwd", False), ("sudo whoami", True)])
+def test_saved_reports_warn_about_unnamed_claude_call(tmp_path, monkeypatch, command, has_findings):
+    monkeypatch.chdir(tmp_path)
+    blocks = [
+        {"type": "tool_use", "input": {"command": "private-marker"}},
+        {"type": "tool_use", "name": "Bash", "input": {"command": command}},
+    ]
+    (tmp_path / "session.jsonl").write_text(json.dumps({
+        "type": "assistant", "message": {"content": blocks},
+    }))
+    status = main(["scan", "--no-config", "--strict-coverage", "--quiet", "session.jsonl",
+                   "--json", "audit.json", "--md", "audit.md", "--sarif", "audit.sarif"])
+    raw, md, sarif = [(tmp_path / name).read_text() for name in
+                      ("audit.json", "audit.md", "audit.sarif")]
+    report = json.loads(raw)
+    run = json.loads(sarif)["runs"][0]
+    assert bool(report["findings"]) == bool(run["results"]) == has_findings
+    assert report["coverage"]["tool_calls"] == 1
+    assert report["coverage"]["partial_records"] is True
+    assert status == 1
+    assert run["properties"]["coverage"] == report["coverage"]
+    assert run["properties"]["warnings"] == report["warnings"]
+    assert "Incomplete audit: some records could not be parsed" in report["warnings"][0]
+    assert report["warnings"][0] in md
+    assert "private-marker" not in raw + md + sarif
