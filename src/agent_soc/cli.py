@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import sys
 import unicodedata
@@ -77,8 +78,23 @@ def _load_policy(args: argparse.Namespace) -> Policy:
     return policy
 
 
+_TERMINAL_UNSAFE = re.compile(
+    r"\x1b\[[0-?]*[ -/]*[@-~]"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?"
+    r"|\x1b[@-Z\\-_]"
+    r"|[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff"
+    r"\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]"
+)
+
+
+def _terminal_safe(text: object) -> str:
+    """Neutralize terminal/markup control chars in untrusted CLI text."""
+    return _TERMINAL_UNSAFE.sub("\ufffd", str(text))
+
+
 def _display(text: str) -> str:
-    """Keep human output readable on streams with a limited character set."""
+    """Keep human output readable and safe on a terminal/limited stream."""
+    text = _terminal_safe(text)
     encoding = getattr(sys.stdout, "encoding", None)
     if not encoding or text.isascii():
         return text
@@ -259,7 +275,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     try:
         policy = _load_policy(args)
     except (FileNotFoundError, ValueError, OSError) as exc:
-        print(f"agent-soc: config error: {exc}", file=sys.stderr)
+        print(f"agent-soc: config error: {_terminal_safe(exc)}", file=sys.stderr)
         return EXIT_ERROR
 
     baseline_fingerprints: set[str] | None = None
@@ -267,7 +283,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         try:
             baseline_fingerprints = load_baseline(args.baseline)
         except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError) as exc:
-            print(f"agent-soc: baseline error: {exc}", file=sys.stderr)
+            print(f"agent-soc: baseline error: {_terminal_safe(exc)}", file=sys.stderr)
             return EXIT_ERROR
 
     input_paths: list[str] = list(args.paths or [])
@@ -471,8 +487,13 @@ def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.exit(2, f"{self.format_usage()}{self.prog}: error: {_terminal_safe(message)}\n")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog=TOOL_NAME,
         description=(
             "Local-first security audit for AI coding agent transcripts. "
