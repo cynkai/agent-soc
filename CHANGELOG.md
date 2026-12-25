@@ -11,75 +11,158 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
-## Unreleased
+## 0.4.0 - 2026-12-26
 
 ### Added
 
-- `scan --policy-preset` selects a scoped built-in policy preset (`default`,
-  `relaxed`, or `strict`) as the lowest-precedence policy layer; explicit and
-  discovered config still override preset values and CLI overrides still apply.
-
-- Report a file that is downloaded and run by the same command as
-  `REMOTE_CODE_EXECUTION` with high severity.
+- SARIF 2.1.0 reports for code scanning and other viewers: `scan --sarif FILE`,
+  `scan --format sarif`, and `format: "sarif"` in the MCP scan tools ([#97],
+  [#112], [#116], [#131], [#136]).
+- Baselines: `scan --write-baseline FILE` records the current findings, and
+  `scan --baseline FILE` reports only new ones. The file holds fingerprints and
+  locations, never excerpts or secret values. Findings in JSON reports carry the
+  same `fingerprint` ([#102], [#108], [#130], [#137]).
+- `scan --policy-preset` selects a built-in policy (`default`, `relaxed` or
+  `strict`). Policy files and command line options override it ([#111]).
+- A global policy file, `$XDG_CONFIG_HOME/agent-soc/config.toml` or
+  `~/.config/agent-soc/config.toml`. The project's `.agent-soc.toml` overrides it
+  by key ([#88]).
+- `agent-soc completion bash|zsh|fish` prints a shell completion script
+  ([#106]).
 - Audit what Codex runs from `exec` scripts: commands with their directory,
   status and output, file changes and MCP calls, as recorded in the rollout.
   These sessions were reported as clean before because no rule looked inside a
-  script.
+  script ([#125]).
+- Read the newer OpenCode tables `session_v2`, `session_message` and
+  `session_part` ([#120]).
+- Read compressed Claude Code transcripts (`.jsonl.zst`) ([#92]).
+- Detect PowerShell and `cmd` commands and Windows paths, such as
+  `Remove-Item -Recurse -Force`, `rmdir /s /q`, `iwr ... | iex`, uploads with
+  `Invoke-WebRequest` and writes to another drive ([#84]).
+- Report a file that is downloaded and run by the same command as
+  `REMOTE_CODE_EXECUTION` with high severity ([#128]).
+- Accept `claude`, `claude_code`, `open-code` and `open_code` as `--source`
+  ([#93]).
 
 ### Changed
 
+- Stop with exit code 1 when a policy file names an unknown rule, has an empty
+  list entry, lists a rule twice in `disable_rules`, or both disables a rule and
+  sets its severity. These mistakes were ignored before ([#88]).
 - Do not report writes to files in temporary directories (`/tmp`, `$TMPDIR`)
   as `WRITE_OUTSIDE_WORKSPACE`, and report `rm -rf` there with low severity.
   Agents use these directories by default, and the findings hid the others.
   `/tmp` itself, `/tmp/*` and projects that are in a temporary directory are
-  treated as before.
+  treated as before ([#129]).
 - Do not report requests to this machine (`localhost`, `127.0.0.1`, `[::1]`,
-  `host.docker.internal`) as outbound network access or data transfer.
+  `host.docker.internal`) as outbound network access or data transfer ([#132]).
+- Stay inside the scanned directory: skip symlinks that lead out of it, and
+  refuse a directory that is itself a symlink. If `~/.claude/projects` or
+  `~/.codex/sessions` is a symlink on your machine, pass its real path with
+  `--claude-dir` or `--codex-dir` ([#101]).
+- Treat a tool call without a usable name, or with arguments that cannot be
+  decoded, as partial coverage. `--strict-coverage` exits with 1 for it ([#142],
+  [#143], [#144]).
+- Reject `sessions --limit 0` and negative limits, which listed everything
+  ([#85]).
+- MCP server: require `"jsonrpc": "2.0"` and valid argument types, and reject
+  oversized messages and batches ([#82], [#100]).
 
 ### Fixed
 
+Commands:
+
+- Check shell commands after `then`, `do`, `else`, a `case` label or `&`, in
+  function bodies, `$(...)`, `<(...)` and `eval`, and behind wrappers such as
+  `timeout`, `env` and `xargs`. The delete, permission, disk, sudo and network
+  rules skipped them ([#105], [#126]).
+- Check the commands after a comment that contains a quote (`# don't ...`), an
+  escaped quote or a continued line. They were read as quoted text ([#126]).
+- Follow `cd` and variables within a command to find the path it means.
+  `D=/; rm -rf $D` is critical, `cd ~/.ssh && echo ... >> authorized_keys` is a
+  sensitive write, and `rm -rf "$PWD/build"` is inside the workspace ([#129]).
+- Report `rm -rf` on any home directory, or on a parent directory such as
+  `../..` that contains it, as critical ([#129]).
+- Stop reporting `rm -rf *` as critical in every directory, and do not take
+  the redirection in `rm -rf build > /dev/null` for a path to delete ([#129]).
+- Follow pipes to find downloaded code that is run. `curl ... | sudo -E bash -`,
+  `... | jq -r .x | sh`, `... | python3 -` and ``eval `curl ...` `` were missed,
+  while a commit message or a `grep` pattern with `curl ... | sh` in it was
+  reported as critical ([#128]).
+- Check text that `echo` or `printf` pipes into a shell ([#128]).
+- Read the text of a heredoc as commands only when the command runs it.
+  Installation notes such as `curl ... | sh` in a README were reported as
+  critical ([#127]).
+- Report a block device only when a command writes to it, not for
+  `diskutil info /dev/disk0 2>/dev/null` ([#128]).
 - Take the destination of a network command from its URL or host arguments, also
   through variables, instead of from any URL in the text. Copies from a remote
   host and plain `urllib` or `fetch` downloads are no longer uploads, local
   `rsync` and `grep 'requests.post('` are not network access, and `curl --json`,
-  `curl -sXPOST`, `wget --body-data` and `nc -e` now count as sending data.
-- Check long commands without spaces in linear time. One of 180 KB took a minute.
-- Follow `cd` and variables within a command to find the path it means.
-  `D=/; rm -rf $D` and `cd ~ && rm -rf *` are critical, `cd ~/.ssh && echo ...
-  >> authorized_keys` is a sensitive write, and `rm -rf "$PWD/build"` is inside
-  the workspace.
-- Report `rm -rf` on any home directory, or on a parent directory such as
-  `../..` that contains it, as critical.
-- Stop reporting `rm -rf *` as critical in every directory, and do not take
-  the redirection in `rm -rf build > /dev/null` for a path to delete.
-- Check shell commands after `then`, `do`, `else`, a `case` label or `&`, in
-  function bodies, and in `eval` and `<(...)`. The delete, permission, disk,
-  sudo and network rules skipped them.
-- Check the commands after a comment that contains a quote (`# don't ...`), an
-  escaped quote or a continued line. They were read as quoted text.
-- Finish the scan when a command nests thousands of `$(...)`.
-- Follow pipes to find downloaded code that is run. `curl ... | sudo -E bash -`,
-  `... | jq -r .x | sh`, `... | python3 -` and ``eval `curl ...` `` were missed,
-  while a commit message or a `grep` pattern with `curl ... | sh` in it was
-  reported as critical.
-- Check text that `echo` or `printf` pipes into a shell.
-- Report a block device only when a command writes to it, not for
-  `diskutil info /dev/disk0 2>/dev/null`.
-- Check scripts that a command writes with a heredoc and then runs.
-- Stop reading documents in a heredoc as commands. Installation notes such as
-  `curl ... | sh` in a README, and shell lines in a commit message passed with
-  `git commit -m "$(cat <<'EOF' ...)"`, were reported as critical.
-- Check Codex outputs that are stored as a list of text blocks.
-- Report a command or patch that was declined in Codex as `denied` instead of
-  `unknown`.
+  `curl -sXPOST`, `wget --body-data` and `nc -e` now count as sending data
+  ([#132]).
+- Check long commands without spaces in linear time. One of 180 KB took a minute
+  ([#132]).
+- Report a command that destroys a disk once, without a second finding for
+  `sudo`, and keep equal findings of different sessions apart ([#96]).
+
+Transcripts and sessions:
+
 - Attribute the calls of a forked Codex subagent to that subagent instead of
   its parent, and report the parent history copied into its file only once when
-  the parent's own file is part of the scan.
-- Keep evidence line numbers correct after records that cannot be decoded.
-- Report input over the read limit as a skipped file instead of crashing when
-  no record fits within the limit.
+  the parent's own file is part of the scan ([#123]).
+- Check Codex outputs that are stored as a list of text blocks, and report a
+  command or patch that was declined as `denied` instead of `unknown` ([#125]).
+- Keep the rest of a transcript when it has a byte order mark, invalid UTF-8, a
+  damaged compressed frame or an integer with thousands of digits, and report the
+  audit as incomplete where records were lost ([#92], [#104], [#141]).
+- OpenCode: keep sessions with missing columns or unreadable rows, apply the
+  record and file size limits, and order sessions and calls by time across time
+  zones ([#83], [#89], [#92], [#107], [#145]).
 - Release each session's tool outputs as soon as `scan` has checked them, so
-  scanning a directory no longer holds every output in memory.
+  scanning a directory no longer holds every output in memory ([#124]).
+- `scan --latest` scans the paths given with it even when no latest session
+  exists ([#85]).
+- Give the same report for the same inputs in any order ([#118]).
+- List a transcript with several hard links once, and apply `--limit` after that
+  ([#93], [#146], [#147]).
+- Match `sessions --search` with the paths that are shown, so a match in a masked
+  part no longer takes the place of a visible one ([#135]).
+
+Secrets and output:
+
+- Detect and mask `*_password`, `*_token` and `*_secret_access_key` style names,
+  JSON Web Tokens, PGP private keys, and user names and passwords in URLs of any
+  scheme, such as `postgres://user:password@host` ([#86], [#98], [#119]).
+- Mask excerpts and secret-like parts of paths in every report, session list and
+  MCP error ([#86], [#100], [#108], [#140]).
+- Print terminal control characters in error messages as text ([#114]).
+- Restore the reports that a scan has already replaced when it cannot write a
+  later one ([#138], [#139]).
+- Include `coverage` and its warnings in reports from the MCP server ([#94]).
+- Answer JSON-RPC batches in the MCP server ([#82]).
+
+Replay, `config-audit` and the GitHub Action:
+
+- Replay: number sessions without gaps, explain empty results, label the controls
+  for screen readers, keep the selected finding when filters change, and load
+  faster when one event has many findings ([#99], [#110], [#117], [#134]).
+- `config-audit`: flag wildcards such as `Read*`, tools such as
+  `execute_command` or `pwsh`, and remote URLs that are in an MCP `command` or
+  encoded ([#90], [#109], [#133]).
+- `config-audit`: print the JSON error for a missing or unknown kind, and read
+  bundled examples only from the package ([#95], [#103]).
+- GitHub Action: work on Windows runners, and still publish the summary and
+  outputs when the audit cannot start ([#91], [#113]).
+
+### Docs
+
+- Describe the installation from PyPI and correct the examples ([#81], [#95]).
+
+### Tests
+
+- Check the built packages and the installed command, and lint for undefined
+  names in CI ([#115], [#121]).
 
 ## 0.3.0 - 2026-12-24
 
@@ -356,3 +439,68 @@ evidence for risky tool calls.
 [#77]: https://github.com/cynkai/agent-soc/pull/77
 [#78]: https://github.com/cynkai/agent-soc/pull/78
 [#79]: https://github.com/cynkai/agent-soc/pull/79
+[#81]: https://github.com/cynkai/agent-soc/pull/81
+[#82]: https://github.com/cynkai/agent-soc/pull/82
+[#83]: https://github.com/cynkai/agent-soc/pull/83
+[#84]: https://github.com/cynkai/agent-soc/pull/84
+[#85]: https://github.com/cynkai/agent-soc/pull/85
+[#86]: https://github.com/cynkai/agent-soc/pull/86
+[#88]: https://github.com/cynkai/agent-soc/pull/88
+[#89]: https://github.com/cynkai/agent-soc/pull/89
+[#90]: https://github.com/cynkai/agent-soc/pull/90
+[#91]: https://github.com/cynkai/agent-soc/pull/91
+[#92]: https://github.com/cynkai/agent-soc/pull/92
+[#93]: https://github.com/cynkai/agent-soc/pull/93
+[#94]: https://github.com/cynkai/agent-soc/pull/94
+[#95]: https://github.com/cynkai/agent-soc/pull/95
+[#96]: https://github.com/cynkai/agent-soc/pull/96
+[#97]: https://github.com/cynkai/agent-soc/pull/97
+[#98]: https://github.com/cynkai/agent-soc/pull/98
+[#99]: https://github.com/cynkai/agent-soc/pull/99
+[#100]: https://github.com/cynkai/agent-soc/pull/100
+[#101]: https://github.com/cynkai/agent-soc/pull/101
+[#102]: https://github.com/cynkai/agent-soc/pull/102
+[#103]: https://github.com/cynkai/agent-soc/pull/103
+[#104]: https://github.com/cynkai/agent-soc/pull/104
+[#105]: https://github.com/cynkai/agent-soc/pull/105
+[#106]: https://github.com/cynkai/agent-soc/pull/106
+[#107]: https://github.com/cynkai/agent-soc/pull/107
+[#108]: https://github.com/cynkai/agent-soc/pull/108
+[#109]: https://github.com/cynkai/agent-soc/pull/109
+[#110]: https://github.com/cynkai/agent-soc/pull/110
+[#111]: https://github.com/cynkai/agent-soc/pull/111
+[#112]: https://github.com/cynkai/agent-soc/pull/112
+[#113]: https://github.com/cynkai/agent-soc/pull/113
+[#114]: https://github.com/cynkai/agent-soc/pull/114
+[#115]: https://github.com/cynkai/agent-soc/pull/115
+[#116]: https://github.com/cynkai/agent-soc/pull/116
+[#117]: https://github.com/cynkai/agent-soc/pull/117
+[#118]: https://github.com/cynkai/agent-soc/pull/118
+[#119]: https://github.com/cynkai/agent-soc/pull/119
+[#120]: https://github.com/cynkai/agent-soc/pull/120
+[#121]: https://github.com/cynkai/agent-soc/pull/121
+[#123]: https://github.com/cynkai/agent-soc/pull/123
+[#124]: https://github.com/cynkai/agent-soc/pull/124
+[#125]: https://github.com/cynkai/agent-soc/pull/125
+[#126]: https://github.com/cynkai/agent-soc/pull/126
+[#127]: https://github.com/cynkai/agent-soc/pull/127
+[#128]: https://github.com/cynkai/agent-soc/pull/128
+[#129]: https://github.com/cynkai/agent-soc/pull/129
+[#130]: https://github.com/cynkai/agent-soc/pull/130
+[#131]: https://github.com/cynkai/agent-soc/pull/131
+[#132]: https://github.com/cynkai/agent-soc/pull/132
+[#133]: https://github.com/cynkai/agent-soc/pull/133
+[#134]: https://github.com/cynkai/agent-soc/pull/134
+[#135]: https://github.com/cynkai/agent-soc/pull/135
+[#136]: https://github.com/cynkai/agent-soc/pull/136
+[#137]: https://github.com/cynkai/agent-soc/pull/137
+[#138]: https://github.com/cynkai/agent-soc/pull/138
+[#139]: https://github.com/cynkai/agent-soc/pull/139
+[#140]: https://github.com/cynkai/agent-soc/pull/140
+[#141]: https://github.com/cynkai/agent-soc/pull/141
+[#142]: https://github.com/cynkai/agent-soc/pull/142
+[#143]: https://github.com/cynkai/agent-soc/pull/143
+[#144]: https://github.com/cynkai/agent-soc/pull/144
+[#145]: https://github.com/cynkai/agent-soc/pull/145
+[#146]: https://github.com/cynkai/agent-soc/pull/146
+[#147]: https://github.com/cynkai/agent-soc/pull/147
