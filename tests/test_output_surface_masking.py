@@ -215,13 +215,14 @@ def test_github_action_summary_and_outputs_do_not_leak_secrets(tmp_path: Path) -
             "findings": 1,
             "by_severity": {"critical": 1, "high": 0, "medium": 0, "low": 0, "info": 0},
             "transcript": f"/tmp/{SECRET}.jsonl",
-            "excerpt": SECRET,
+            "excerpt": SECRET + " postgres://u:ActionCanary99@[::1]/db",
             "matched": URL_WITH_CREDS,
         }
     )
     counts = parse_counts(malicious)
     summary = render_summary(counts, "high", 2)
     outputs = output_values(counts, 2)
+    assert "ActionCanary99" not in summary + json.dumps(outputs)
     _assert_no_secrets(summary)
     _assert_no_secrets(json.dumps(outputs))
     assert outputs["exit-code"] == "2"
