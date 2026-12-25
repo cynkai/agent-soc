@@ -354,6 +354,22 @@ with exit code 1, even for fields overridden on the command line. Normal scans
 report config errors on stderr. `--summary` suppresses diagnostics and returns
 zero counts.
 
+## Baseline suppression
+
+Use a baseline to suppress known findings while keeping new findings visible:
+
+```bash
+# Generate a secret-free baseline from a scan
+agent-soc scan <transcript> --write-baseline baseline.json
+
+# Suppress only matching baseline findings (new findings still fail --fail-on)
+agent-soc scan <transcript> --baseline baseline.json --fail-on high
+```
+
+The baseline stores deterministic fingerprints and non-secret scope metadata
+(rule, transcript, line, location, matched label). It never stores excerpts or
+raw secret values.
+
 ## How it works
 
 1. **Parse** — `src/agent_soc/parsers/claude_code.py` reads Claude Code JSONL:

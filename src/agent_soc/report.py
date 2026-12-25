@@ -59,7 +59,10 @@ def _mask_metadata(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def _finding_to_dict(finding: Finding) -> dict[str, Any]:
+    from .baseline import finding_fingerprint
+
     record = _mask_metadata(finding.to_dict())
+    record["fingerprint"] = finding_fingerprint(finding)
     _mask_metadata(record["evidence"])
     for related in record["related_evidence"]:
         _mask_metadata(related)
@@ -463,6 +466,9 @@ def report_to_sarif(report: dict[str, Any]) -> str:
                 "locationKind": evidence["location"],
             },
         }
+        fingerprint = finding.get("fingerprint")
+        if fingerprint:
+            result["properties"]["fingerprint"] = fingerprint
         tool = evidence.get("tool")
         if tool:
             result["properties"]["tool"] = tool
