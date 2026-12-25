@@ -495,3 +495,130 @@ assert.equal(visible.length, 0);
 reset.onclick();
 assert.equal(visible.length, 301);
 """], check=True)
+
+
+def test_replay_accessibility_landmarks_and_filter_controls():
+    from agent_soc.replay import render
+    from agent_soc.models import Session, ToolCall
+
+    # no-findings synthetic session (empty-state case introduced by newer filtering/empty-state work)
+    s = Session("s", "s.jsonl")
+    s.tool_calls.append(ToolCall("claude-code", "s.jsonl", 1, 1, "Bash",
+                                 {"command": "echo hi"}, outcome="completed"))
+    page = render([s])
+
+    # filter controls are named and grouped
+    assert '<section aria-label="Finding controls">' in page
+    assert '<label>Search findings <input id="query"' in page
+    assert 'aria-describedby="hint"' in page
+    assert '<label>Severity <select>' in page
+    assert '<label>Tool status <select id="outcome">' in page
+
+    # live status and findings region are present with stable names
+    assert 'role="status"' in page
+    assert 'aria-live="polite"' in page
+    assert 'aria-atomic="true"' in page
+    assert '<aside aria-label="Findings"></aside>' in page
+    assert 'aria-label="Nearby findings"' not in page
+
+    # playback and timeline are named controls/regions
+    assert '<nav aria-label="Playback">' in page
+    assert 'aria-label="Event"' in page
+    assert '<div id="events" role="region" aria-label="Event timeline" tabindex="0"></div>' in page
+
+    # no-findings empty state text remains present
+    assert "No findings. All events remain available." in page
+    assert "No matching findings. Reset filter to see all." in page
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="optional JS runtime")
+def test_no_findings_controls_are_accessible_and_stable():
+    from agent_soc.replay import render
+    from agent_soc.models import Session, ToolCall
+
+    s = Session("s", "s.jsonl")
+    s.tool_calls.append(ToolCall("claude-code", "s.jsonl", 1, 1, "Bash",
+                                 {"command": "echo hi"}, outcome="completed"))
+    page = render([s])
+    script = page.split("<script>")[1].split("</script>")[0]
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert');
+let tick;
+const setTimeout = (fn,ms) => { tick=fn; return 1; };
+const clearTimeout = () => { tick=null; };
+const mk = (extra={}) => Object.assign({
+  dataset:{}, style:{}, attrs:{}, textContent:'', disabled:false, value:'', options:[],
+  setAttribute(k,v){ this.attrs[k]=v; this[k]=v; },
+  removeAttribute(k){ delete this.attrs[k]; delete this[k]; },
+  focus(){ document.activeElement=this; },
+  replaceChildren(...nodes){ this.nodes=nodes; },
+  after(){},
+  querySelectorAll(){ return []; },
+  querySelector(){ return null; },
+  getBoundingClientRect(){ return {top:0}; },
+}, extra);
+const eventRow = mk({
+  dataset:{status:'completed'},
+  querySelector(sel){ return sel==='small' ? {nextSibling:{textContent:'echo hi'}} : null; },
+  querySelectorAll(){ return []; },
+  offsetTop:0,
+  parentElement:{getBoundingClientRect(){return {top:0};}},
+});
+const elements = {
+  '#events': mk({scrollTop:0, after(){}}),
+  'aside': mk(),
+  '#query': mk({value:''}),
+  'select': mk({value:'', options:[{value:'',textContent:'All'},{value:'critical',textContent:'Critical'}]}),
+  '#outcome': mk({value:'', options:[{value:'',textContent:'All'},{value:'completed',textContent:'Completed'}]}),
+  '#prev': mk(), '#next': mk(), '#reset': mk(),
+  '[role=status]': mk(),
+  'nav button': mk(),
+  'input[type=range]': mk({value:'0'}),
+  'output': mk(),
+};
+const document = {
+  activeElement:null,
+  createElement:() => mk(),
+  querySelector(sel){ return elements[sel] || mk(); },
+  querySelectorAll(sel){
+    if (sel === 'template') return [{content:{children:[]}}, {content:{children:[eventRow]}}];
+    if (sel === 'details button') return [];
+    return [];
+  },
+};
+""" + script + r"""
+// No-findings synthetic session: controls remain stable and usable.
+assert.equal(summary.textContent, 'No findings. All events remain available.');
+assert.equal(prev.disabled, true);
+assert.equal(next.disabled, true);
+assert.equal(reset.disabled, true);
+assert.equal(play.disabled, true); // single event
+assert.equal(aside.nodes.length, 1);
+assert.equal(aside.nodes[0].textContent, 'No findings. All events remain available.');
+
+// Filtering controls don't invent findings or break the empty state.
+query.value = '   ';
+query.oninput();
+assert.equal(reset.disabled, true);
+assert.equal(summary.textContent, 'No findings. All events remain available.');
+
+query.value = 'curl';
+query.oninput();
+assert.equal(reset.disabled, false);
+assert.equal(visible.length, 0);
+assert.equal(summary.textContent, 'No findings. All events remain available.');
+assert.equal(aside.nodes[0].textContent, 'No findings. All events remain available.');
+
+filter.value = 'critical';
+filter.onchange();
+assert.equal(summary.textContent, 'No findings. All events remain available.');
+assert.equal(prev.disabled, true);
+assert.equal(next.disabled, true);
+
+reset.onclick();
+assert.equal(query.value, '');
+assert.equal(filter.value, '');
+assert.equal(outcome.value, '');
+assert.equal(reset.disabled, true);
+assert.equal(summary.textContent, 'No findings. All events remain available.');
+"""], check=True)

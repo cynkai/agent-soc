@@ -79,12 +79,14 @@ def test_demo_accessibility():
     assert "maximum-scale" not in viewport and "user-scalable=no" not in viewport.replace(" ", "")
     assert page.count("<h1>") == page.count("<main>") == 1
     assert page.index("<header>") < page.index("<main>") < page.index("<h1>")
-    for marker in ('<details>', '<section>', '<aside aria-label="Nearby findings">',
-                   '<nav>', '<div id="events">'):
+    for marker in ('<details>', '<section aria-label="Finding controls">', '<aside aria-label="Findings">',
+                   '<nav aria-label="Playback">', '<div id="events" role="region" aria-label="Event timeline"'):
         assert page.index("<main>") < page.index(marker) < page.index("</main>")
     assert page.index("</main>") < page.index("<footer>")
     assert "<footer><p>S = session" in page
-    assert '<div role="status" aria-atomic="true">' in page
+    assert 'role="status"' in page
+    assert 'aria-live="polite"' in page
+    assert 'aria-atomic="true"' in page
     assert 'aria-label="Event"' in page
     assert "@media(prefers-reduced-motion:reduce)" in page
     assert len(re.findall(r"<label>[^<]*<select", page)) == 2
