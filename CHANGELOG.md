@@ -11,6 +11,14 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
+## Unreleased
+
+### Added
+
+- `scan --policy-preset` selects a scoped built-in policy preset (`default`,
+  `relaxed`, or `strict`) as the lowest-precedence policy layer; explicit and
+  discovered config still override preset values and CLI overrides still apply.
+
 ## 0.3.0 - 2026-12-24
 
 ### Fixed

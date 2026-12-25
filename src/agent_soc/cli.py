@@ -51,16 +51,25 @@ _SOURCE_LABEL = {
 
 
 def _load_policy(args: argparse.Namespace) -> Policy:
+    preset_name = getattr(args, "policy_preset", None)
     config_path = getattr(args, "config", None)
-    if config_path is not None:
-        # Explicit config is a single source; do not merge with discovered files.
-        policy = load_policy(config_path)
-    elif getattr(args, "no_config", False):
-        policy = Policy()
-    else:
-        from .policy import load_discovered_policies
+    no_config = bool(getattr(args, "no_config", False))
+    if preset_name is None:
+        if config_path is not None:
+            # Explicit config is a single source; do not merge with discovered files.
+            policy = load_policy(config_path)
+        elif no_config:
+            policy = Policy()
+        else:
+            from .policy import load_discovered_policies
 
-        policy = load_discovered_policies()
+            policy = load_discovered_policies()
+    else:
+        from .policy import load_policy_with_preset
+
+        policy = load_policy_with_preset(
+            preset_name, config_path=config_path, no_config=no_config
+        )
     if getattr(args, "workspace", None):
         policy.workspace = args.workspace
     if getattr(args, "min_severity", None):
@@ -531,6 +540,12 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument(
         "--no-config", action="store_true",
         help="skip global/project policy discovery (explicit --config still applies)"
+    )
+    scan.add_argument(
+        "--policy-preset",
+        choices=["default", "relaxed", "strict"],
+        default=None,
+        help="built-in policy preset (default, relaxed, strict). Applies as the lowest-precedence policy layer; config and CLI overrides still win",
     )
     scan.add_argument(
         "--min-severity",

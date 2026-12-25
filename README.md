@@ -364,6 +364,20 @@ explicit `--config` still applies in either argument order. After the file
 passes validation, a nonempty `--workspace` and an explicit `--min-severity`
 override their respective fields.
 
+Built-in policy presets can be selected with `--policy-preset`:
+
+- `default` — identity preset (no rule or severity adjustments; same as no preset)
+- `relaxed` — raises `min_severity` to `medium` and disables `OUTBOUND_NETWORK`
+- `strict` — keeps `min_severity` at `info` and raises selected rules:
+  `OUTBOUND_NETWORK` to `medium`; `GIT_HISTORY_REWRITE`,
+  `INSTRUCTION_FILE_MODIFIED`, `PERMISSION_WIDENING`, `SUDO_EXECUTION`,
+  `TRUSTED_AUTOMATION_MODIFIED`, and `WRITE_OUTSIDE_WORKSPACE` to `high`
+
+Presets are scoped policy baselines (rule enablement/severity adjustments only)
+and are the lowest-precedence layer. Discovered or explicit config overrides
+preset values, and CLI `--workspace` / `--min-severity` still apply after policy
+loading. When no preset is selected, behavior is unchanged.
+
 An empty workspace string uses the transcript cwd. Severity values are
 `info`, `low`, `medium`, `high`, or `critical`. Invalid TOML, unknown top-level
 keys, unknown rule IDs, empty list entries, duplicate `disable_rules`, conflicting

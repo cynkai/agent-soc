@@ -35,6 +35,51 @@ class Policy:
     sources: list[str] = field(default_factory=list)
 
 
+# Built-in policy presets. Presets are the lowest-precedence policy layer:
+# explicit/discovered config overrides preset values, and CLI overrides still
+# apply after policy loading. "default" is the identity preset (no changes).
+BUILTIN_PRESETS: dict[str, dict[str, Any]] = {
+    "default": {},
+    "relaxed": {
+        "min_severity": "medium",
+        "disable_rules": ["OUTBOUND_NETWORK"],
+    },
+    "strict": {
+        "min_severity": "info",
+        "severity_overrides": {
+            "GIT_HISTORY_REWRITE": "high",
+            "INSTRUCTION_FILE_MODIFIED": "high",
+            "OUTBOUND_NETWORK": "medium",
+            "PERMISSION_WIDENING": "high",
+            "SUDO_EXECUTION": "high",
+            "TRUSTED_AUTOMATION_MODIFIED": "high",
+            "WRITE_OUTSIDE_WORKSPACE": "high",
+        },
+    },
+}
+
+PRESET_NAMES = tuple(BUILTIN_PRESETS)
+
+
+def preset_names() -> tuple[str, ...]:
+    return PRESET_NAMES
+
+
+def get_builtin_preset(name: str) -> Policy:
+    """Return a Policy for a built-in preset name.
+
+    Raises ValueError for unknown names. The returned policy has no sources;
+    callers add a synthetic source label when composing with config.
+    """
+    if name not in BUILTIN_PRESETS:
+        known = ", ".join(PRESET_NAMES)
+        raise ValueError(f"unknown policy preset {name!r}; known presets: {known}")
+    data = BUILTIN_PRESETS[name]
+    if not data:
+        return Policy()
+    return _parse_policy_data(data)
+
+
 def _load_toml(path: Path) -> dict[str, Any]:
     try:
         import tomllib  # Python 3.11+
@@ -235,4 +280,62 @@ def load_discovered_policies(*, project_dir: str | Path | None = None) -> Policy
         return Policy()
     policy = _parse_policy_data(merged_data)
     policy.sources = sources
+    return policy
+
+
+def load_policy_with_preset(
+    preset: str,
+    *,
+    config_path: str | Path | None = None,
+    no_config: bool = False,
+    project_dir: str | Path | None = None,
+) -> Policy:
+    """Load a built-in preset as the base, then apply config over it.
+
+    Precedence (low to high): preset < discovered global < discovered project.
+    An explicit config_path is used as a single config source (no discovery),
+    still above the preset. no_config skips discovery only (same as --no-config).
+    """
+    if preset not in BUILTIN_PRESETS:
+        known = ", ".join(PRESET_NAMES)
+        raise ValueError(f"unknown policy preset {preset!r}; known presets: {known}")
+
+    base = dict(BUILTIN_PRESETS[preset])
+    merged = dict(base)
+
+    config_data: dict[str, Any] | None = None
+    config_sources: list[str] = []
+    if config_path is not None:
+        try:
+            p = Path(config_path).expanduser()
+        except RuntimeError as exc:
+            raise ValueError(f"cannot expand config path: {config_path}") from exc
+        if not p.exists():
+            raise FileNotFoundError(f"config file not found: {p}")
+        data = _load_toml(p)
+        _parse_policy_data(data, source=str(p))
+        config_data = data
+        config_sources = [str(p)]
+    elif not no_config:
+        discovered_merged: dict[str, Any] = {}
+        for path in discover_policy_paths(project_dir=project_dir):
+            data = _load_toml(path)
+            _parse_policy_data(data, source=str(path))
+            discovered_merged = _merge_policy_data(discovered_merged, data)
+            config_sources.append(str(path))
+        if discovered_merged:
+            config_data = discovered_merged
+
+    if config_data is not None:
+        merged = _merge_policy_data(merged, config_data)
+        policy = _parse_policy_data(merged) if merged else Policy()
+        policy.sources = [f"preset:{preset}", *config_sources]
+        return policy
+
+    # No config layer.
+    if preset == "default":
+        # Identity preset, no config: preserve existing empty-policy behavior.
+        return Policy()
+    policy = _parse_policy_data(merged) if merged else Policy()
+    policy.sources = [f"preset:{preset}"]
     return policy
