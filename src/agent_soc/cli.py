@@ -286,7 +286,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             print(f"agent-soc: baseline error: {_terminal_safe(exc)}", file=sys.stderr)
             return EXIT_ERROR
 
-    input_paths: list[str] = list(args.paths or [])
+    # Stabilize explicit roots before deduplication, preserving newest-first --latest.
+    input_paths: list[str] = sorted(args.paths or [])
     pre_scan_warnings: list[str] = []
     if args.latest is not None:
         count = args.latest
