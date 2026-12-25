@@ -226,7 +226,7 @@ def test_scan_without_hard_links(source, monkeypatch, capsys, reason):
     def reject_link(*args, **kwargs):
         raise OSError(reason, "private failure")
 
-    monkeypatch.setattr(os, "link", reject_link)
+    monkeypatch.setattr(Path, "hardlink_to", reject_link)
     assert scan(source, "--json", first, "--md", existing, "--sarif", "last") == 1
     assert existing.read_bytes() == b"original"
     assert os.path.samestat(before, existing.stat())
