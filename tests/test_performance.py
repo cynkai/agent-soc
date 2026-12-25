@@ -11,7 +11,7 @@ import io
 import tempfile
 import tracemalloc
 
-from agent_soc.engine import load_sessions
+from agent_soc.engine import analyze, load_sessions
 from agent_soc.models import Session, ToolCall
 from agent_soc.policy import Policy
 from agent_soc import replay, rules
@@ -53,6 +53,22 @@ def test_parser_retention_scales_linearly(make_transcript):
     small_peak, _ = _peak(lambda: load_sessions([small]))
     large_peak, _ = _peak(lambda: load_sessions([large]))
     assert large_peak < small_peak * 4.5
+
+
+def test_scan_memory_does_not_grow_with_the_number_of_outputs(make_transcript):
+    output = "plain output\n" * 40_000  # about 0.5 MB
+    call = {"tool": "Bash", "input": {"command": "chmod 777 x"}, "result": output}
+    paths = [make_transcript([call], name=f"s{i}.jsonl") for i in range(24)]
+    kept_peak, kept = _peak(lambda: analyze(paths))
+    peak, dropped = _peak(lambda: analyze(paths, keep_outputs=False))
+    assert kept_peak > 24 * len(output)
+    # One transcript line, its decoded record and its output are alive at once.
+    assert peak < 8 * len(output)
+    assert [f.to_dict() for f in dropped[1]] == [f.to_dict() for f in kept[1]]
+    assert len(dropped[1]) == 24
+    assert [len(s.tool_calls) for s in dropped[0]] == [1] * 24
+    assert {c.result_text for s in kept[0] for c in s.tool_calls} == {output}
+    assert {c.result_text for s in dropped[0] for c in s.tool_calls} == {""}
 
 
 def test_replay_writes_page_in_bounded_chunks(monkeypatch, tmp_path):

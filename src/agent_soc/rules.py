@@ -11,6 +11,7 @@ import fnmatch
 import os
 import re
 import shlex
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache, wraps
 from typing import Any
@@ -3532,11 +3533,14 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
     return out
 
 
-def run_rules(sessions: list[Session], policy: Policy) -> list[Finding]:
-    """Run every enabled rule across the parsed sessions."""
+def run_rules(sessions: Iterable[Session], policy: Policy) -> list[Finding]:
+    """Run every enabled rule across the parsed sessions, reading each one once."""
     findings: list[Finding] = []
-    originals = {s.session_id for s in sessions if s.session_id and not s.parse_warnings}
+    copies: list[tuple[str | None, list[Finding]]] = []
+    originals: set[str | None] = set()
     for session in sessions:
+        if session.session_id and not session.parse_warnings:
+            originals.add(session.session_id)
         workspace = _workspace_for(session, policy)
         prior_sensitive: list[Evidence] = []
         # One chain for the session's own calls and one for inherited history.
@@ -3547,10 +3551,15 @@ def run_rules(sessions: list[Session], policy: Policy) -> list[Finding]:
             found = _evaluate_call(
                 call, session, policy, workspace, prior_sensitive, states[call.inherited]
             )
-            # Inherited history always counts as context for later calls, but is
-            # reported from the original session when this scan fully read it.
-            if not (call.inherited and call.session_id in originals):
+            if call.inherited and found:
+                copies.append((call.session_id, found))
+            else:
                 findings.extend(found)
+    # Inherited history always counts as context for later calls, but is
+    # reported from the original session when this scan fully read it.
+    for session_id, found in copies:
+        if session_id not in originals:
+            findings.extend(found)
     findings = _dedupe(findings)
 
     filtered: list[Finding] = []
