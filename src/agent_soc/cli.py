@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Sequence
 
 from . import TOOL_NAME, __version__
+from .baseline import apply_baseline, load_baseline, render_baseline
 from .catalog import (
     DEFAULT_CODEX_DIR,
     DEFAULT_OPENCODE_DB,
@@ -211,7 +212,7 @@ def _summary(parser, argv):
     with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
         try:
             args = parser.parse_args(argv)
-            if args.summary and not (args.json_out or args.md_out or getattr(args, "sarif_out", None) or args.quiet):
+            if args.summary and not (args.json_out or args.md_out or getattr(args, "sarif_out", None) or getattr(args, "write_baseline", None) or args.quiet):
                 code = _cmd_scan(args)
                 counts = getattr(args, "counts", counts)
         except (SystemExit, Exception):
@@ -220,12 +221,45 @@ def _summary(parser, argv):
     return code
 
 
+def _write_baseline_file(path: str, content: str, *, inputs: list[Path], other_outputs: list[str | None]) -> None:
+    destination = Path(path).expanduser().resolve()
+    for raw in other_outputs:
+        if raw is None:
+            continue
+        other = Path(raw).expanduser().resolve()
+        if destination == other:
+            raise ValueError("duplicate report")
+    if destination.exists() and not destination.is_file():
+        raise ValueError("invalid destination")
+    for inp in inputs:
+        try:
+            if destination.exists() and destination.samefile(inp):
+                raise ValueError("output collision")
+        except OSError:
+            continue
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    from .outputs import staged
+
+    with staged(destination) as (stream, temporary):
+        stream.write(content)
+        stream.close()
+        os.replace(temporary, destination)
+
+
 def _cmd_scan(args: argparse.Namespace) -> int:
     try:
         policy = _load_policy(args)
     except (FileNotFoundError, ValueError, OSError) as exc:
         print(f"agent-soc: config error: {exc}", file=sys.stderr)
         return EXIT_ERROR
+
+    baseline_fingerprints: set[str] | None = None
+    if getattr(args, "baseline", None):
+        try:
+            baseline_fingerprints = load_baseline(args.baseline)
+        except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError) as exc:
+            print(f"agent-soc: baseline error: {exc}", file=sys.stderr)
+            return EXIT_ERROR
 
     input_paths: list[str] = list(args.paths or [])
     pre_scan_warnings: list[str] = []
@@ -270,6 +304,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
 
     diagnostics = ScanDiagnostics()
     sessions, findings, _ = analyze(files, policy, diagnostics=diagnostics)
+    all_findings = list(findings)
+    suppressed_findings = []
+    if baseline_fingerprints is not None:
+        findings, suppressed_findings = apply_baseline(findings, baseline_fingerprints)
     coverage = _coverage(sessions, diagnostics.skipped_files, diagnostics.partial_records)
     if args.summary:
         args.counts = _counts(coverage, findings)
@@ -293,7 +331,30 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         read_limit=diagnostics.read_limit,
         sessions_without_tool_calls=coverage["sessions_without_tool_calls"],
     )
+    if suppressed_findings:
+        warnings.append(
+            f"Suppressed {len(suppressed_findings)} finding(s) matched the baseline."
+        )
     report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
+
+    if args.write_baseline:
+        try:
+            baseline_inputs = list(files)
+            if args.config:
+                baseline_inputs.append(Path(args.config).expanduser())
+            elif not args.no_config:
+                from .policy import discover_policy_paths
+                baseline_inputs.extend(discover_policy_paths())
+            _write_baseline_file(
+                args.write_baseline,
+                render_baseline(all_findings),
+                inputs=baseline_inputs,
+                other_outputs=[args.json_out, args.md_out, args.sarif_out],
+            )
+        except (OSError, ValueError, RuntimeError):
+            print("agent-soc: cannot write baseline. Choose a writable file "
+                  "separate from inputs and reports.", file=sys.stderr)
+            return EXIT_ERROR
     md = report_to_markdown(report)
     js = report_to_json(report)
     sarif = report_to_sarif(report) if (args.format == "sarif" or args.sarif_out is not None) else None
@@ -481,10 +542,20 @@ def build_parser() -> argparse.ArgumentParser:
                            "calls. A triggered --fail-on still exits 2.")
     scan.add_argument("--summary", action="store_true",
                       help="Only JSON counts and coverage status; incompatible with --json, "
-                           "--md, --sarif and --quiet. Counts do not guarantee anonymity.")
+                           "--md, --sarif, --write-baseline and --quiet. Counts do not guarantee anonymity.")
     scan.add_argument("--json", dest="json_out", default=None, help="write JSON report to file")
     scan.add_argument("--md", dest="md_out", default=None, help="write Markdown report to file")
     scan.add_argument("--sarif", dest="sarif_out", default=None, help="write SARIF 2.1.0 report to file")
+    scan.add_argument(
+        "--baseline",
+        default=None,
+        help="load a JSON baseline file; findings with matching fingerprints are suppressed",
+    )
+    scan.add_argument(
+        "--write-baseline",
+        default=None,
+        help="write a JSON baseline of this scan's fingerprints (secret-free) to file",
+    )
     scan.add_argument("--quiet", action="store_true", help="suppress stdout report")
     scan.add_argument(
         "--fail-on",
