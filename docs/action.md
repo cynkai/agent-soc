@@ -7,9 +7,8 @@ transcripts and sends no telemetry; Python setup and package installation may
 require network access.
 
 Copy [session-audit.yml](../examples/session-audit.yml) into `.github/workflows/`
-in the repository that contains your transcripts. The example uses `v0.2.0`.
-To pin that action revision by SHA, use
-`cynkai/agent-soc@fb3220f24024500e0ca0d69a388fa6f912407671`.
+in the repository that contains your transcripts. The example uses `v0.3.0`.
+Pin the action by the release tag or commit SHA you have reviewed.
 The older `v0.1.0` tag predates the action.
 
 ## Usage
@@ -32,7 +31,7 @@ jobs:
           # Changed-session discovery diffs against the event base.
           fetch-depth: 0
           persist-credentials: false
-      - uses: cynkai/agent-soc@v0.2.0
+      - uses: cynkai/agent-soc@v0.3.0
         id: audit
         with:
           fail-on: high
@@ -46,7 +45,7 @@ jobs:
 Audit one known file or directory instead of changed files:
 
 ```yaml
-      - uses: cynkai/agent-soc@v0.2.0
+      - uses: cynkai/agent-soc@v0.3.0
         with:
           path: transcripts/session.jsonl
           fail-on: critical

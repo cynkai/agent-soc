@@ -152,6 +152,21 @@ def test_changed_files_reports_unusable_history(tmp_path: Path) -> None:
         action.changed_files("missing", "HEAD", run=run)
 
 
+@pytest.mark.parametrize("value", ["--output=/tmp/pwned", "-bad", "HEAD^ HEAD", "HEAD\n", ""])
+def test_changed_files_rejects_invalid_revision(value: str) -> None:
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return completed(cmd, 0, b"")
+
+    with pytest.raises(action.InputError, match="revision is invalid"):
+        action.changed_files(value, "HEAD", run=run)
+    with pytest.raises(action.InputError, match="revision is invalid"):
+        action.changed_files("HEAD", value, run=run)
+    assert calls == []
+
+
 def test_event_base_prefers_pull_request(tmp_path: Path) -> None:
     event = {
         "pull_request": {"base": {"sha": "b" * 40}},
@@ -254,6 +269,16 @@ def test_parse_counts_invalid_output_is_incomplete() -> None:
     counts = action.parse_counts("not json")
     assert counts == action.empty_counts()
     assert counts["incomplete"] is True
+
+
+def test_parse_counts_ignores_trailing_non_json() -> None:
+    payload = counts_json(sessions=3, tool_calls=9, findings=1, by_severity={"high": 1})
+    counts = action.parse_counts(payload + "\n" + "sk-live-CANARY /home/private/session.jsonl")
+    assert counts["sessions"] == 3
+    assert counts["tool_calls"] == 9
+    assert counts["findings"] == 1
+    assert counts["by_severity"]["high"] == 1
+    assert "CANARY" not in json.dumps(counts)
 
 
 def test_render_summary_is_aggregate_only() -> None:
@@ -371,15 +396,25 @@ def test_main_no_changed_sessions(tmp_path: Path) -> None:
 
 
 def test_main_requires_path_when_changed_disabled(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
     err = io.StringIO()
     code = action.main(
-        env={"INPUT_CHANGED": "false"},
+        env={
+            "INPUT_CHANGED": "false",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
         run=lambda *args, **kwargs: pytest.fail("must not run"),
         out=io.StringIO(),
         err=err,
     )
     assert code == action.EXIT_ERROR
     assert "path is empty and changed is false" in err.getvalue()
+    values = outputs(output)
+    assert values["exit-code"] == "1"
+    assert values["coverage"] == "incomplete"
+    assert "Failed" in summary.read_text()
 
 
 def test_main_rejects_bad_input_without_publishing(tmp_path: Path) -> None:
@@ -400,6 +435,77 @@ def test_main_rejects_bad_input_without_publishing(tmp_path: Path) -> None:
     assert "fail-on must be one of" in err.getvalue()
     assert not output.exists()
     assert not summary.exists()
+
+
+def test_main_publishes_when_changed_session_discovery_fails(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    err = io.StringIO()
+
+    def run(cmd, **kwargs):
+        if cmd[0] == "git":
+            return completed(cmd, 128, stderr="fatal: bad revision")
+        raise AssertionError(cmd)
+
+    code = action.main(
+        env={"INPUT_BASE": "missing", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)},
+        run=run,
+        out=io.StringIO(),
+        err=err,
+    )
+    assert code == action.EXIT_ERROR
+    assert "could not compare the base and head revisions" in err.getvalue()
+    values = outputs(output)
+    assert values["exit-code"] == "1"
+    assert values["coverage"] == "incomplete"
+    assert values["findings"] == "0"
+    assert "Failed" in summary.read_text()
+
+
+def test_main_publishes_when_base_revision_is_missing(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    err = io.StringIO()
+
+    def run(cmd, **kwargs):
+        return completed(cmd, 128)
+
+    code = action.main(
+        env={"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)},
+        run=run,
+        out=io.StringIO(),
+        err=err,
+    )
+    assert code == action.EXIT_ERROR
+    assert "no base revision for changed sessions" in err.getvalue()
+    values = outputs(output)
+    assert values["exit-code"] == "1"
+    assert values["coverage"] == "incomplete"
+    assert "Failed" in summary.read_text()
+
+
+def test_main_rejects_option_like_base_revision(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    err = io.StringIO()
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        return completed(cmd, 0, b"")
+
+    code = action.main(
+        env={"INPUT_BASE": "--output=/tmp/pwned", "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)},
+        run=run,
+        out=io.StringIO(),
+        err=err,
+    )
+    assert code == action.EXIT_ERROR
+    assert "base revision is invalid" in err.getvalue()
+    assert calls == []
+    values = outputs(output)
+    assert values["exit-code"] == "1"
+    assert "Failed" in summary.read_text()
 
 
 @pytest.mark.parametrize("inputs", [{}, {"INPUT_BASE": "HEAD^"}, {"INPUT_PATH": "sample.jsonl"}])
@@ -442,6 +548,11 @@ def test_main_does_not_echo_private_output(tmp_path: Path) -> None:
         )
 
     assert action.main(env=env, run=run, out=out, err=err) == 0
+    values = outputs(output)
+    assert values["sessions"] == "1"
+    assert values["tool-calls"] == "2"
+    assert values["findings"] == "0"
+    assert values["coverage"] == "complete"
     published = out.getvalue() + err.getvalue() + output.read_text() + summary.read_text()
     assert "CANARY" not in published
     assert "/home/private" not in published
