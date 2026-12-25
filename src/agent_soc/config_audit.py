@@ -1,6 +1,7 @@
 """Offline review of explicitly supplied MCP JSON or SKILL.md."""
 
 import base64
+import binascii
 import json
 import re
 import sys
@@ -47,16 +48,13 @@ def _has_encoded_remote(text: str) -> bool:
         if seen > 64:
             return False
         padded = token + ("=" * (-len(token) % 4))
-        for decoder in (base64.b64decode, base64.urlsafe_b64decode):
-            try:
-                raw = decoder(padded, validate=False)
-            except Exception:
-                continue
-            if not raw:
-                continue
-            decoded = raw.decode("utf-8", errors="ignore")
-            if REMOTE.search(decoded) or OBFUSCATED_REMOTE.search(decoded):
-                return True
+        try:
+            raw = base64.urlsafe_b64decode(padded)
+        except binascii.Error:
+            continue
+        decoded = raw.decode("utf-8", errors="ignore")
+        if REMOTE.search(decoded) or OBFUSCATED_REMOTE.search(decoded):
+            return True
     return False
 
 
