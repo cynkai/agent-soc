@@ -357,13 +357,16 @@ prev.onclick = () => jump((selected < 0 ? position(index) : selected)-1);
 next.onclick = () => jump(selected < 0 ? position(index) : selected+1);
 outcome.onchange = filter.onchange = () => {
   pause();
-  visible[selected]?.removeAttribute('aria-current');
+  const active = visible[selected];
+  active?.removeAttribute('aria-current');
   selected = -1;
   counts();
   visible = matches(filter.value, outcome.value);
   strip = -1;
   reset.disabled = !query.value.trim() && !filter.value && !outcome.value;
-  show(index);
+  // Several findings can share an event. Keep the same badge if it still matches.
+  const retained = active ? visible.indexOf(active) : -1;
+  show(index, retained < 0 ? undefined : retained);
 };
 reset.disabled = true;
 query.oninput = () => { rebuild(); filter.onchange(); };
