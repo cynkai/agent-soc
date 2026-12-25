@@ -312,3 +312,71 @@ def test_opencode_part_size_boundary(tmp_path, monkeypatch):
     sessions, warnings = load_sessions([path])
     assert sessions[0].tool_calls == []
     assert any("part bytes" in w for w in warnings)
+
+
+def test_opencode_corrupted_part_row_iteration_preserves_partial_rows(tmp_path, monkeypatch):
+    import agent_soc.parsers.agents as agents
+
+    path = tmp_path / "mid-corrupt.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT);
+            INSERT INTO session VALUES ('s1', '/repo');
+            CREATE TABLE part(rowid INTEGER PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+        """)
+        good = {
+            "type": "tool",
+            "tool": "Bash",
+            "callID": "c1",
+            "state": {"status": "completed", "input": {"command": "ls"}, "output": "ok"},
+        }
+        bad = {
+            "type": "tool",
+            "tool": "Bash",
+            "callID": "c2",
+            "state": {"status": "completed", "input": {"command": "pwd"}, "output": "/repo"},
+        }
+        db.execute("INSERT INTO part(session_id,time_created,data) VALUES ('s1',1,?)", (json.dumps(good),))
+        db.execute("INSERT INTO part(session_id,time_created,data) VALUES ('s1',2,?)", (json.dumps(bad),))
+        db.commit()
+
+    real_connect = sqlite3.connect
+
+    class _RowIter:
+        def __init__(self, rows):
+            self._iter = iter(rows)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            row = next(self._iter)
+            if row[0] == 2:
+                raise sqlite3.DatabaseError("database disk image is malformed")
+            return row
+
+    class _Conn:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, *args):
+            cur = self._conn.execute(sql, *args)
+            if "FROM part" in sql:
+                return _RowIter(list(cur))
+            return cur
+
+        def close(self):
+            return self._conn.close()
+
+    def fake_connect(*args, **kwargs):
+        return _Conn(real_connect(*args, **kwargs))
+
+    monkeypatch.setattr(agents.sqlite3, "connect", fake_connect)
+
+    diagnostics = ScanDiagnostics()
+    sessions, warnings = load_sessions([path], diagnostics=diagnostics)
+
+    assert len(sessions) == 1
+    assert [c.tool_use_id for c in sessions[0].tool_calls] == ["c1"]
+    assert diagnostics.partial_records is True
+    assert any("could not read remaining OpenCode part rows" in w for w in warnings)

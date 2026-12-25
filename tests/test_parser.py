@@ -135,3 +135,116 @@ def test_detect_claude_code(tmp_path: Path, suspicious_fixture: Path, clean_fixt
     empty = tmp_path / "empty.jsonl"
     empty.write_text("", encoding="utf-8")
     assert detect_claude_code(empty) is False
+
+
+def test_parse_compressed_claude_code_jsonl(tmp_path: Path) -> None:
+    import zstandard
+
+    from agent_soc.engine import load_sessions
+
+    path = tmp_path / "session.jsonl.zst"
+    lines = [
+        {
+            "type": "assistant",
+            "sessionId": "s-zst",
+            "cwd": "/tmp/ws",
+            "timestamp": "2026-01-01T00:00:01Z",
+            "uuid": "a1",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "sessionId": "s-zst",
+            "cwd": "/tmp/ws",
+            "timestamp": "2026-01-01T00:00:02Z",
+            "uuid": "u1",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}],
+            },
+        },
+    ]
+    raw = ("\n".join(json.dumps(x) for x in lines) + "\n").encode()
+    path.write_bytes(zstandard.ZstdCompressor().compress(raw))
+
+    assert detect_claude_code(path) is True
+    session = ClaudeCodeParser().parse(path)
+    assert session.session_id == "s-zst"
+    assert len(session.tool_calls) == 1
+    assert session.tool_calls[0].result_text == "ok"
+    assert session.parse_warnings == []
+
+    sessions, warnings = load_sessions([path])
+    assert len(sessions) == 1
+    assert warnings == []
+    assert sessions[0].tool_calls[0].tool_name == "Bash"
+
+
+def test_parse_truncated_compressed_claude_code_jsonl_recovers_records(tmp_path: Path) -> None:
+    import zstandard
+
+    from agent_soc.engine import ScanDiagnostics, load_sessions
+
+    path = tmp_path / "session.jsonl.zst"
+    lines = [
+        {
+            "type": "assistant",
+            "sessionId": "s-zst",
+            "cwd": "/tmp/ws",
+            "timestamp": "2026-01-01T00:00:01Z",
+            "uuid": "a1",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "ls"}}
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "sessionId": "s-zst",
+            "cwd": "/tmp/ws",
+            "timestamp": "2026-01-01T00:00:02Z",
+            "uuid": "u1",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}],
+            },
+        },
+    ]
+    raw = ("\n".join(json.dumps(x) for x in lines) + "\n").encode()
+    good = zstandard.ZstdCompressor().compress(raw)
+    bad = zstandard.ZstdCompressor().compress(raw)[:10]
+    path.write_bytes(good + bad)
+
+    assert detect_claude_code(path) is True
+    session = ClaudeCodeParser().parse(path)
+    assert len(session.tool_calls) == 1
+    assert session.tool_calls[0].result_text == "ok"
+    assert any("damaged compressed zstd frame" in w for w in session.parse_warnings)
+
+    diagnostics = ScanDiagnostics()
+    sessions, warnings = load_sessions([path], diagnostics=diagnostics)
+    assert len(sessions) == 1
+    assert diagnostics.skipped_files == 0
+    assert diagnostics.partial_records is True
+    assert any("damaged compressed zstd frame" in w for w in warnings)
+
+
+def test_corrupted_compressed_claude_code_jsonl_is_skipped(tmp_path: Path) -> None:
+    from agent_soc.engine import ScanDiagnostics, load_sessions
+
+    path = tmp_path / "broken.jsonl.zst"
+    path.write_bytes(b"not-a-zstd-frame")
+
+    assert detect_claude_code(path) is False
+    diagnostics = ScanDiagnostics()
+    sessions, warnings = load_sessions([path], diagnostics=diagnostics)
+    assert sessions == []
+    assert diagnostics.skipped_files == 1
+    assert any("skipped" in w for w in warnings)
