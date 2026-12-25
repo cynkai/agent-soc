@@ -10,7 +10,15 @@ import zstandard
 from ..models import Session
 from . import bounded
 from .bounded import LIMIT_WARNING, lines
-from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
+from .base import (
+    CallIndex,
+    ParseError,
+    ParsedCall,
+    StringPool,
+    parse_timestamp,
+    retain_output,
+    timestamp_sort_key,
+)
 
 
 def _object(value):
@@ -247,16 +255,18 @@ def opencode(path: Path) -> list[Session]:
             warnings.append("OpenCode database missing part table: no such table: part")
         else:
             order = "time_created, rowid"
+            select = "rowid, session_id, data, time_created"
             if "time_created" not in columns:
                 order = "rowid"
+                select = "rowid, session_id, data, NULL AS time_created"
                 warnings.append("missing part.time_created; using rowid order")
             try:
-                rows = db.execute(f"SELECT rowid, session_id, data FROM part ORDER BY {order}")
+                rows = db.execute(f"SELECT {select} FROM part ORDER BY {order}")
             except sqlite3.Error as exc:
                 raise ParseError(f"OpenCode database missing part table: {exc}") from exc
             total_bytes = 0
             try:
-                for line, raw_sid, data in rows:
+                for line, raw_sid, data, time_created in rows:
                     size = _payload_len(data)
                     total_bytes += size
                     if total_bytes > bounded.MAX_FILE_BYTES:
@@ -275,6 +285,13 @@ def opencode(path: Path) -> list[Session]:
                         )
                         continue
                     session.event_count += 1
+                    if time_created is not None:
+                        dt = parse_timestamp(time_created)
+                        if dt is not None:
+                            iso = dt.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
+                            if session.started_at is None:
+                                session.started_at = iso
+                            session.ended_at = iso
                     part = _object(data)
                     if not part:
                         session.parse_warnings.append(f"invalid part at row {line}")
@@ -290,9 +307,17 @@ def opencode(path: Path) -> list[Session]:
                 warnings.append(f"Incomplete audit: could not read remaining OpenCode part rows: {exc}")
     if unmatched:
         warnings.append(f"skipped {unmatched} OpenCode parts with unmatched session_id")
+    ordered = sorted(
+        sessions.values(),
+        key=lambda session: (
+            timestamp_sort_key(session.started_at),
+            session.session_id or "",
+            session.path,
+        ),
+    )
     if warnings:
-        if sessions:
-            next(iter(sessions.values())).parse_warnings[:0] = warnings
+        if ordered:
+            ordered[0].parse_warnings[:0] = warnings
         elif invalid or duplicate_ids or any(w.startswith(LIMIT_WARNING) for w in warnings):
             raise ParseError("; ".join(warnings))
-    return list(sessions.values())
+    return ordered
