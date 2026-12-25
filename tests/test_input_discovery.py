@@ -219,3 +219,14 @@ def test_analyze_counts_file_aliases_once_and_identical_copies_separately(tmp_pa
     assert len(sessions) == 2
     assert findings and findings == expected[1]
     assert warnings == expected[2]
+
+
+def test_supported_alias_preserves_first_slot_and_distinct_file(tmp_path):
+    original = tmp_path / "session.jsonl"
+    other = tmp_path / "other.jsonl"
+    original.touch()
+    other.touch()
+    alias = tmp_path / "unknown.txt"
+    alias.symlink_to(original)
+    for paths in ([alias, other, alias, original], [original, other, alias]):
+        assert expand_inputs(list(map(str, paths))) == [original, other]
