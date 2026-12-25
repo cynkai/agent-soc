@@ -272,6 +272,31 @@ def test_home_discovery(tmp_path, cli, scan):
     assert "SECRET" not in partial.stdout + partial.stderr
 
 
+def test_version_help_completion(tmp_path, cli):
+    import agent_soc
+
+    version = cli("--version")
+    assert version.returncode == 0, version.stderr
+    assert version.stdout.strip() == f"agent-soc {agent_soc.__version__}"
+
+    help_out = cli("--help")
+    assert help_out.returncode == 0, help_out.stderr
+    assert "Local-first security audit" in help_out.stdout
+
+    module = subprocess.run(
+        [sys.executable, "-m", "agent_soc", "--version"],
+        cwd=tmp_path, env=isolated_env(tmp_path),
+        capture_output=True, text=True, timeout=30,
+    )
+    assert module.returncode == 0, module.stderr
+    assert module.stdout.strip() == f"agent-soc {agent_soc.__version__}"
+
+    for shell in ("bash", "zsh", "fish"):
+        result = cli("completion", shell)
+        assert result.returncode == 0, result.stderr
+        assert "agent-soc" in result.stdout
+
+
 @pytest.mark.parametrize("encoding", ["ascii", "cp1252:replace"])
 def test_json_pipes(tmp_path, cli, encoding):
     label = "café-서울-🚀"
