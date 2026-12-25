@@ -6,7 +6,7 @@ MAX_LINE_BYTES = 8 * 1024 * 1024
 MAX_FILE_BYTES = 256 * 1024 * 1024
 NEWLINE = re.compile(rb"\r\n?|\n")
 CHUNK = 64 * 1024
-LIMIT_WARNING = "Incomplete audit: JSONL read limit"
+LIMIT_WARNING = "Incomplete audit: read limit"
 
 
 def lines(stream, warnings):

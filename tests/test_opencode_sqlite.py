@@ -223,3 +223,92 @@ def test_integer_session_ids_are_reconstructed(tmp_path):
     assert len(sessions) == 1
     assert sessions[0].session_id == "42"
     assert sessions[0].tool_calls[0].tool_input["command"] == "echo int"
+
+
+def test_oversized_opencode_part_is_skipped_with_warning(tmp_path, monkeypatch):
+    from agent_soc.parsers import bounded
+
+    monkeypatch.setattr(bounded, "MAX_LINE_BYTES", 200)
+    monkeypatch.setattr(bounded, "MAX_FILE_BYTES", 10_000)
+    path = tmp_path / "big.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE session(id, directory);
+            INSERT INTO session VALUES ('s', '/repo');
+            CREATE TABLE part(session_id, data, time_created);
+        """)
+        insert_tool(db, "s", "echo ok", call_id="small")
+        big = {
+            "type": "tool", "tool": "bash", "callID": "big",
+            "state": {"input": {"command": "x" * 200}, "output": "y" * 200, "status": "completed"},
+        }
+        db.execute("INSERT INTO part VALUES ('s', ?, 2)", (json.dumps(big),))
+        insert_tool(db, "s", "echo after", call_id="after", time_created=3)
+        db.commit()
+
+    diagnostics = ScanDiagnostics()
+    sessions, warnings = load_sessions([path], diagnostics=diagnostics)
+
+    assert len(sessions) == 1
+    assert [c.tool_use_id for c in sessions[0].tool_calls] == ["small", "after"]
+    assert diagnostics.partial_records
+    assert diagnostics.read_limit
+    assert any("part bytes" in w and "row 2" in w for w in warnings)
+
+
+def test_opencode_total_part_bytes_limit_stops_scan(tmp_path, monkeypatch):
+    from agent_soc.parsers import bounded
+
+    monkeypatch.setattr(bounded, "MAX_LINE_BYTES", 10_000)
+    monkeypatch.setattr(bounded, "MAX_FILE_BYTES", 150)
+    path = tmp_path / "total.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE session(id, directory);
+            INSERT INTO session VALUES ('s', '/repo');
+            CREATE TABLE part(session_id, data, time_created);
+        """)
+        insert_tool(db, "s", "echo one", call_id="c1", time_created=1)
+        insert_tool(db, "s", "echo two", call_id="c2", time_created=2)
+        insert_tool(db, "s", "echo three", call_id="c3", time_created=3)
+        db.commit()
+
+    diagnostics = ScanDiagnostics()
+    sessions, warnings = load_sessions([path], diagnostics=diagnostics)
+
+    assert len(sessions) == 1
+    # At least the first part should be parsed; later parts are cut by total limit.
+    commands = [c.tool_input["command"] for c in sessions[0].tool_calls]
+    assert commands == ["echo one"]
+    assert diagnostics.partial_records
+    assert diagnostics.read_limit
+    assert any("OpenCode part data" in w for w in warnings)
+
+
+def test_opencode_part_size_boundary(tmp_path, monkeypatch):
+    from agent_soc.parsers import bounded
+
+    path = tmp_path / "boundary.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE session(id, directory);
+            INSERT INTO session VALUES ('s', '/repo');
+            CREATE TABLE part(session_id, data, time_created);
+        """)
+        payload = json.dumps({
+            "type": "tool", "tool": "bash", "callID": "c1",
+            "state": {"input": {"command": "echo hi"}, "output": "ok", "status": "completed"},
+        })
+        db.execute("INSERT INTO part VALUES ('s', ?, 1)", (payload,))
+        db.commit()
+
+    monkeypatch.setattr(bounded, "MAX_FILE_BYTES", 10_000)
+    monkeypatch.setattr(bounded, "MAX_LINE_BYTES", len(payload))
+    sessions, warnings = load_sessions([path])
+    assert [c.tool_use_id for c in sessions[0].tool_calls] == ["c1"]
+    assert not warnings
+
+    monkeypatch.setattr(bounded, "MAX_LINE_BYTES", len(payload) - 1)
+    sessions, warnings = load_sessions([path])
+    assert sessions[0].tool_calls == []
+    assert any("part bytes" in w for w in warnings)

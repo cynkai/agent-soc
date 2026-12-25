@@ -128,7 +128,9 @@ def iter_sessions(
         for session in parsed:
             if diagnostics is not None and session.parse_warnings:
                 diagnostics.partial_records = True
-                diagnostics.read_limit |= session.parse_warnings[0].startswith(LIMIT_WARNING)
+                diagnostics.read_limit |= any(
+                    w.startswith(LIMIT_WARNING) for w in session.parse_warnings
+                )
             if warnings is not None:
                 warnings.extend(f"{p}: {w}" for w in session.parse_warnings[:5])
                 if len(session.parse_warnings) > 5:
