@@ -1,3 +1,4 @@
+import base64
 import io
 import json
 import sys
@@ -24,6 +25,21 @@ def run(monkeypatch, capsys, data, kind="mcp", status=0):
     code, out = invoke(monkeypatch, capsys, data, kind)
     assert code == status
     return json.loads(out)
+
+
+@pytest.mark.parametrize("prefix", [b">>>", b"???"])
+@pytest.mark.parametrize("padded", [True, False])
+def test_urlsafe_remote_reference(monkeypatch, capsys, prefix, padded):
+    token = base64.urlsafe_b64encode(prefix + b"https://example.invalid")
+    if not padded:
+        token = token.rstrip(b"=")
+    skill = b"---\n---\n" + token
+    assert run(monkeypatch, capsys, skill, "skill") == {"flags": ["http-reference"]}
+    server = {"command": "srv", "args": [token.decode("ascii")]}
+    data = json.dumps({"mcpServers": {"local": server}}).encode()
+    assert run(monkeypatch, capsys, data) == {
+        "servers": 1, "findings": [{"server": 1, "flags": ["http-reference"]}]
+    }
 
 
 def test_untrusted(monkeypatch, capsys):
