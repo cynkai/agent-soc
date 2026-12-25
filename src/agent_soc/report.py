@@ -112,6 +112,42 @@ def build_scan_warnings(
     return warnings
 
 
+def _finding_sort_key(finding: Finding) -> tuple:
+    return (
+        -finding.severity.rank,
+        finding.evidence.path,
+        finding.evidence.line,
+        finding.rule,
+        finding.evidence.location,
+        finding.evidence.matched or "",
+        finding.evidence.session_id or "",
+        finding.evidence.tool_use_id or "",
+        finding.finding_id or "",
+    )
+
+
+def _dedupe_findings(findings: list[Finding]) -> list[Finding]:
+    seen: set[tuple[object, ...]] = set()
+    out: list[Finding] = []
+    for f in findings:
+        key = (
+            f.rule,
+            f.evidence.session_id,
+            f.evidence.path,
+            f.evidence.line,
+            f.evidence.tool_use_id,
+            f.title,
+            f.evidence.location,
+            f.evidence.matched,
+            f.evidence.excerpt,
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(f)
+    return out
+
+
 def build_report(
     sessions: list[Session],
     findings: list[Finding],
@@ -120,10 +156,7 @@ def build_report(
     *,
     coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    ordered = sorted(
-        findings,
-        key=lambda f: (-f.severity.rank, f.evidence.path, f.evidence.line, f.rule),
-    )
+    ordered = sorted(_dedupe_findings(findings), key=_finding_sort_key)
     for index, finding in enumerate(ordered, start=1):
         finding.finding_id = f"ASOC-{index:04d}"
 

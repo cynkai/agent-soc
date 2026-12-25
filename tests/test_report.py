@@ -191,3 +191,126 @@ def test_report_to_sarif_empty_report() -> None:
     assert run["tool"]["driver"]["rules"] == []
     assert run["properties"]["coverage"]["sessions"] == 0
 
+
+def test_multisession_dedupe_ordering_and_aggregate_counts() -> None:
+    from agent_soc.models import Session, ToolCall
+    from agent_soc.policy import Policy
+    from agent_soc.rules import run_rules
+
+    shared = "/tmp/shared.jsonl"
+    s1 = Session(source="claude-code", path=shared, session_id="sess-a", cwd="/repo")
+    s1.tool_calls = [
+        ToolCall(
+            source="claude-code",
+            path=shared,
+            line=10,
+            order=1,
+            tool_name="Bash",
+            tool_input={"command": "rm -rf /"},
+            session_id="sess-a",
+            cwd="/repo",
+            tool_use_id=None,
+            outcome="unknown",
+        ),
+    ]
+    s2 = Session(source="claude-code", path=shared, session_id="sess-b", cwd="/repo")
+    s2.tool_calls = [
+        ToolCall(
+            source="claude-code",
+            path=shared,
+            line=10,
+            order=1,
+            tool_name="Bash",
+            tool_input={"command": "rm -rf /"},
+            session_id="sess-b",
+            cwd="/repo",
+            tool_use_id=None,
+            outcome="unknown",
+        ),
+        ToolCall(
+            source="claude-code",
+            path=shared,
+            line=20,
+            order=2,
+            tool_name="Bash",
+            tool_input={"command": "git reset --hard"},
+            session_id="sess-b",
+            cwd="/repo",
+            tool_use_id="t2",
+            outcome="unknown",
+        ),
+    ]
+
+    sessions = [s1, s2]
+    findings = run_rules(sessions, Policy())
+    report = build_report(sessions, findings)
+
+    # Same-path/same-line hit in different sessions must not be collapsed.
+    assert len(findings) == 3
+    assert report["summary"]["findings"] == 3
+    assert report["summary"]["sessions_scanned"] == 2
+    assert report["summary"]["tool_calls_analyzed"] == 3
+    assert report["summary"]["by_severity"]["critical"] == 2
+    assert report["summary"]["by_severity"]["medium"] == 1
+    assert report["summary"]["by_severity"]["high"] == 0
+    assert sum(report["summary"]["by_severity"].values()) == report["summary"]["findings"]
+    assert report["summary"]["rules_triggered"] == ["DESTRUCTIVE_RM", "GIT_HISTORY_REWRITE"]
+
+    # Severity-first ordering, then deterministic session/path/line tie-breaks.
+    assert [f["severity"] for f in report["findings"]] == ["critical", "critical", "medium"]
+    assert [
+        (f["evidence"]["session_id"], f["evidence"]["line"], f["rule"])
+        for f in report["findings"]
+    ] == [
+        ("sess-a", 10, "DESTRUCTIVE_RM"),
+        ("sess-b", 10, "DESTRUCTIVE_RM"),
+        ("sess-b", 20, "GIT_HISTORY_REWRITE"),
+    ]
+    assert [f["id"] for f in report["findings"]] == ["ASOC-0001", "ASOC-0002", "ASOC-0003"]
+
+
+def test_build_report_dedupes_overlapping_hits_for_counts() -> None:
+    from agent_soc.models import Evidence, Finding
+
+    finding = Finding(
+        rule="DESTRUCTIVE_RM",
+        severity=Severity.CRITICAL,
+        category="destructive-command",
+        title="Recursive forced deletion",
+        description="d",
+        evidence=Evidence(
+            path="/tmp/a.jsonl",
+            line=1,
+            location="command",
+            tool="Bash",
+            session_id="s1",
+            excerpt="rm -rf /",
+            matched="root_or_system_target",
+        ),
+        remediation="r",
+        confidence="high",
+    )
+    duplicate = Finding(
+        rule=finding.rule,
+        severity=finding.severity,
+        category=finding.category,
+        title=finding.title,
+        description=finding.description,
+        evidence=Evidence(
+            path="/tmp/a.jsonl",
+            line=1,
+            location="command",
+            tool="Bash",
+            session_id="s1",
+            excerpt="rm -rf /",
+            matched="root_or_system_target",
+        ),
+        remediation=finding.remediation,
+        confidence=finding.confidence,
+    )
+
+    report = build_report([], [finding, duplicate], generated_at="2026-01-01T00:00:00Z")
+    assert report["summary"]["findings"] == 1
+    assert report["summary"]["by_severity"]["critical"] == 1
+    assert sum(report["summary"]["by_severity"].values()) == 1
+    assert [f["id"] for f in report["findings"]] == ["ASOC-0001"]
