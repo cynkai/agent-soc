@@ -103,7 +103,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "source": {"type": "string", "enum": list(SOURCES), "default": "claude-code"},
                 "codex_dir": {"type": "string"},
                 "opencode_db": {"type": "string"},
-                "search": {"type": "string", "description": "Case-insensitive path substring"},
+                "search": {"type": "string", "description": "Case-insensitive displayed path substring"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 10},
                 "claude_dir": {"type": "string"},
             },

@@ -221,9 +221,7 @@ def list_sessions(
     def _add_file(path: Path, agent: str) -> None:
         raw = str(path)
         display = mask_credentials(compact_path(raw))
-        search_text = compact_path(raw)
-        # Search should still match the visible path, but never expose secrets.
-        if needle and needle not in search_text.casefold() and needle not in display.casefold():
+        if needle and needle not in display.casefold():
             return
         try:
             info = path.stat()

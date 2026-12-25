@@ -580,7 +580,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="list Claude Code, Codex, and OpenCode transcripts (metadata only)",
     )
     _add_source_root_args(sessions)
-    sessions.add_argument("--search", default="", help="case-insensitive path substring")
+    sessions.add_argument("--search", default="", help="case-insensitive displayed path substring")
     sessions.add_argument("--limit", type=int, default=20, help="max sessions to list")
     sessions.add_argument("--json", action="store_true", help="JSON output")
     sessions.set_defaults(func=_cmd_sessions)
