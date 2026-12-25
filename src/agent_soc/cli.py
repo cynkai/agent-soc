@@ -314,6 +314,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     coverage = _coverage(sessions, diagnostics.skipped_files, diagnostics.partial_records)
     if args.summary:
         args.counts = _counts(coverage, findings)
+        if diagnostics.read_limit:
+            args.counts["read_limit"] = True
         return _scan_exit(args, findings, coverage)
     if not sessions:
         for warning in pre_scan_warnings:
