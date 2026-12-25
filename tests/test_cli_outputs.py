@@ -1,5 +1,6 @@
 """File publication tests using only disposable synthetic transcripts."""
 
+import errno
 import json
 import os
 from pathlib import Path
@@ -212,3 +213,29 @@ def test_scan_rollback_preserves_concurrent_replacement(source, monkeypatch):
     assert scan(source, "--json", first, "--md", "last") == 1
     assert first.read_text() == "other writer"
     assert set(source.parent.iterdir()) == {source, first}
+
+
+@pytest.mark.parametrize("reason", [errno.ENOTSUP, errno.EPERM])
+def test_scan_without_hard_links(source, monkeypatch, capsys, reason):
+    first = source.parent / "first"
+    existing = source.parent / "private-report"
+    existing.write_bytes(b"original")
+    existing.chmod(0o600)
+    before = existing.stat()
+
+    def reject_link(*args, **kwargs):
+        raise OSError(reason, "private failure")
+
+    monkeypatch.setattr(Path, "hardlink_to", reject_link)
+    assert scan(source, "--json", first, "--md", existing, "--sarif", "last") == 1
+    assert existing.read_bytes() == b"original"
+    assert os.path.samestat(before, existing.stat())
+    assert existing.stat().st_mode == before.st_mode
+    assert set(source.parent.iterdir()) == {source, existing}
+    captured = capsys.readouterr()
+    assert not captured.out and "private" not in captured.err
+    assert "hard link" in captured.err and "one file per scan" in captured.err
+
+    assert scan(source, "--json", first, "--md", existing) == 0
+    assert first.is_file() and existing.read_bytes() != b"original"
+    assert scan(source, "--json", first) == 0

@@ -6,6 +6,10 @@ from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
+class ReportBackupError(OSError):
+    """An existing report could not be linked for rollback."""
+
+
 @contextmanager
 def staged(destination: Path):
     stream = tempfile.NamedTemporaryFile(
@@ -67,7 +71,10 @@ def write_reports(files, reports):
                 if path.exists():
                     directory = stack.enter_context(tempfile.TemporaryDirectory(dir=path.parent))
                     backup = Path(directory) / "previous"
-                    backup.hardlink_to(path)
+                    try:
+                        backup.hardlink_to(path)
+                    except OSError as exc:
+                        raise ReportBackupError from exc
                 rollback.callback(_restore, path, temporary.stat(), backup)
                 os.replace(temporary, path)
             if pending:
