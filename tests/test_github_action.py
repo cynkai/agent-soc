@@ -232,9 +232,9 @@ def test_scan_command_optional_flags() -> None:
         strict_coverage=True,
     )
     command = action.scan_command(["a.jsonl"], inputs)
-    assert command[command.index("--config") + 1] == "policy.toml"
+    assert "--config=policy.toml" in command
     assert "--no-config" not in command
-    assert command[command.index("--workspace") + 1] == "/work"
+    assert "--workspace=/work" in command
     assert command[command.index("--min-severity") + 1] == "medium"
     assert "--strict-coverage" in command
     assert command[command.index("--fail-on") + 1] == "critical"
@@ -581,6 +581,44 @@ def test_main_scans_dash_prefixed_session(git_repo: Path, monkeypatch, changed: 
     assert action.main(env=env, run=run_cli, out=io.StringIO(), err=io.StringIO()) == 2
     assert outputs(output)["sessions"] == "1"
     assert int(outputs(output)["findings"]) > 0
+
+
+@pytest.mark.parametrize(
+    "fixture, fail_on, expected",
+    [("clean", "info", 0), ("suspicious", "critical", 2), ("suspicious", "none", 0)],
+)
+def test_dash_prefixed_policy_paths_match_cli(tmp_path, monkeypatch, fixture, fail_on, expected):
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
+    (tmp_path / "-policy.toml").write_text("", encoding="utf-8")
+    (tmp_path / "-workspace").mkdir()
+    target = str(FIXTURES / f"claude_code_{fixture}.jsonl")
+    cli = run_cli(
+        ["agent-soc", "scan", "--summary", "--config", "./-policy.toml",
+         "--workspace", "./-workspace", "--min-severity", "critical", "--fail-on", fail_on,
+         "--", target],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+    assert cli.returncode == expected
+    counts = json.loads(cli.stdout)
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        "GITHUB_WORKSPACE": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "INPUT_PATH": target,
+        "INPUT_CONFIG": "-policy.toml",
+        "INPUT_WORKSPACE": "-workspace",
+        "INPUT_MIN_SEVERITY": "critical",
+        "INPUT_FAIL_ON": fail_on,
+    }
+    assert action.main(env=env, run=run_cli) == expected
+    values = outputs(output)
+    assert values["sessions"] == "1"
+    assert values["exit-code"] == str(expected)
+    assert json.loads(values["by-severity"]) == counts["by_severity"]
+    assert int(values["findings"]) == counts["findings"] == counts["by_severity"]["critical"]
+    assert f"| Findings | {counts['findings']} |" in summary.read_text()
 
 
 def test_main_scans_suspicious_fixture_offline(tmp_path: Path, monkeypatch) -> None:
