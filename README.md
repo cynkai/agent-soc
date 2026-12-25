@@ -444,7 +444,9 @@ Read these before relying on a report:
 
 - **Pattern-based secrets only.** Known credential prefixes and simple
   `key=value` assignments are detected; novel formats, partial values, encoded
-  secrets, and secrets inside binaries are missed.
+  secrets, and secrets inside binaries are missed. A field whose value reads as
+  code, a path or a message, such as `token = getToken()`, is not reported, so a
+  token or password that consists of words can be missed.
 - **Shell analysis is heuristic.** Commands are split and tokenized, not
   executed or fully parsed. Obfuscation, variables, aliases, scripts,
   subprocesses, interpreters, and non-`Bash` tools can evade detection; benign
@@ -570,7 +572,8 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
 ### 한계 (과장 금지)
 
 - 정규식 기반 시크릿 탐지는 알려진 형식만 잡고, 새로운 형식·부분 값·인코딩된
-  값은 놓칠 수 있습니다.
+  값은 놓칠 수 있습니다. `token = getToken()`처럼 값이 코드·경로·안내문으로 읽히면
+  보고하지 않으므로, 단어로만 된 토큰이나 비밀번호는 놓칠 수 있습니다.
 - 셸 명령 분석은 구문 휴리스틱이며 실제 셸 파서가 아닙니다. 난독화, 변수,
   스크립트, 서브프로세스, 별칭은 우회할 수 있고 오탐도 가능합니다.
 - 네트워크 규칙은 명령/URL 패턴만 보며 실제 패킷 전송이나 HTTPS 본문 내용을

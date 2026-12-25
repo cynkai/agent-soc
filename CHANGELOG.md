@@ -11,6 +11,24 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
+## Unreleased
+
+### Changed
+
+- A credential field is no longer reported when its value is code, a path, a
+  message or a shortened value, as in `token = getToken()` or
+  `password: "Enter your password"`. Such values stay masked in excerpts
+  ([#157]).
+
+### Fixed
+
+- Excerpts could show a credential that is passed to a call, as in
+  `api_key=SecretStr("...")`, or that belongs to a field inside another one, as
+  in `password:` below `credentials:`. Both are now masked and reported
+  ([#157]).
+- Text that repeats a field such as `a_token=` thousands of times no longer takes
+  quadratic time ([#157]).
+
 ## 0.4.0 - 2026-12-26
 
 ### Added
@@ -504,3 +522,4 @@ evidence for risky tool calls.
 [#145]: https://github.com/cynkai/agent-soc/pull/145
 [#146]: https://github.com/cynkai/agent-soc/pull/146
 [#147]: https://github.com/cynkai/agent-soc/pull/147
+[#157]: https://github.com/cynkai/agent-soc/pull/157

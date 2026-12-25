@@ -75,7 +75,8 @@ RULES: tuple[RuleInfo, ...] = (
         "Rotate the exposed credential if it is real, remove it from logs/artifacts, "
         "and keep secrets out of files the agent reads.",
         "Regex-based: catches known token prefixes and simple key=value assignments; "
-        "misses novel formats, partial values, and encoded secrets.",
+        "misses novel formats, partial values, and encoded secrets. Skips a field whose "
+        "value reads as code, a path or a message, so words used as a credential can be missed.",
     ),
     RuleInfo(
         "SECRET_IN_FILE_WRITE",
