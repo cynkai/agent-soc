@@ -154,3 +154,21 @@ def test_list_sessions_newest_first_then_path(tmp_path):
     os.utime(second, (200, 200))  # same mtime: tie-break by path
     rows = list_sessions(str(claude), source="claude-code")
     assert [r["transcript"].rsplit("/", 1)[-1] for r in rows] == ["a.jsonl", "b.jsonl"]
+
+
+def test_hidden_path_match_cannot_displace_visible_result(tmp_path, capsys):
+    hidden = tmp_path / ("ghp_" + "HiddenMatch" + "a" * 25 + ".jsonl")
+    visible = tmp_path / "hiddenmatch.jsonl"
+    for timestamp, path in enumerate((visible, hidden), start=1):
+        path.touch()
+        os.utime(path, (timestamp, timestamp))
+
+    for query, expected in (("HiddenMatch", ["hiddenmatch.jsonl"]),
+                            ("github_token", ["[REDACTED:github_token].jsonl"]),
+                            ("HiddenMatchaaa", [])):
+        assert main(["sessions", "--json", "--claude-dir", str(tmp_path),
+                     "--search", query, "--limit", "1"]) == 0
+        rows = json.loads(capsys.readouterr().out)["sessions"]
+        result = call_tool("list_sessions", dict(claude_dir=str(tmp_path), search=query, limit=1))
+        assert json.loads(result["content"][0]["text"])["sessions"] == rows
+        assert [Path(row["transcript"]).name for row in rows] == expected
