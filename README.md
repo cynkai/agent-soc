@@ -452,6 +452,9 @@ Read these before relying on a report:
 - CLI `scan` and MCP `scan_transcript` accept Claude Code JSONL, Codex
   `session_meta` and `response_item` calls/results in JSONL or JSONL.zst,
   and OpenCode SQLite databases (`.db`, `.sqlite`, `.sqlite3`).
+  A forked Codex subagent's file starts with a copy of its parent's history.
+  Those calls keep the parent's session ID, and are reported from the parent's
+  file alone when the same scan includes it.
   Directory scans via `scan <dir>` include JSONL, JSONL.zst and `opencode.db`.
   CLI `scan --latest` and MCP `scan_latest` accept `source` (`claude-code`
   default, `codex`, `opencode`, or `all`) along with `claude_dir`, `codex_dir`,
@@ -565,6 +568,8 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
   증거가 아닙니다.
 - CLI `scan`과 MCP `scan_transcript`에 Codex `.jsonl`, `.jsonl.zst` 또는
   OpenCode SQLite(`.db`, `.sqlite`, `.sqlite3`) 경로를 지정할 수 있습니다.
+  포크된 Codex 서브에이전트 파일은 부모 기록의 복사본으로 시작합니다. 이 호출들은
+  부모의 세션 ID를 유지하며, 부모 파일을 함께 스캔하면 부모 파일에서만 보고합니다.
   일반 디렉터리 스캔(`scan <dir>`)은 JSONL, JSONL.zst와 `opencode.db`를 찾습니다.
   `scan --latest`와 MCP `scan_latest`는 `--source`(`claude-code` 기본, `codex`,
   `opencode`, `all`) 및 `--claude-dir`/`--codex-dir`/`--opencode-db`를 지원합니다.

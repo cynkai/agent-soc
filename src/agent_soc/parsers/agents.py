@@ -133,6 +133,13 @@ def _codex_lines(path, session):
             session.parse_warnings.insert(0, "Incomplete audit: damaged zstd frame")
 
 
+def _end_inherited_history(session, fork):
+    """Return to the subagent's identity and mark the calls it only inherited."""
+    _, session.session_id, session.cwd, first = fork
+    for call in session.tool_calls[first:]:
+        call.inherited = call.session_id != session.session_id
+
+
 def codex(path: Path) -> Session:
     session = Session("codex", str(path))
     pool = StringPool()
@@ -140,6 +147,7 @@ def codex(path: Path) -> Session:
     named_calls = CallIndex()
     calls = CallIndex()
     recognized = False
+    fork = None
     for line, value in _codex_lines(path, session):
         row = _object(value)
         if not row:
@@ -153,6 +161,11 @@ def codex(path: Path) -> Session:
                 session.started_at = timestamp
             session.ended_at = timestamp
         item = _object(row.get("payload"))
+        ordinal = row.get("ordinal")
+        if fork and type(ordinal) is int and ordinal >= fork[0]:
+            _end_inherited_history(session, fork)
+            calls = named_calls
+            fork = None
         if row.get("type") == "session_meta":
             recognized = True
             session.session_id = pool(_text(item.get("id")))
@@ -166,6 +179,11 @@ def codex(path: Path) -> Session:
                     session.cwd = directories.get(sid)
                 else:
                     directories[sid] = session.cwd
+                # A forked subagent's file opens with its own metadata, then
+                # repeats its parent's metadata and history up to this ordinal.
+                start = item.get("subagent_history_start_ordinal")
+                if fork is None and type(start) is int:
+                    fork = start, sid, session.cwd, len(session.tool_calls)
             else:
                 calls = CallIndex()
         if row.get("type") == "event_msg" and item.get("type") == "exec_command_end":
@@ -206,6 +224,8 @@ def codex(path: Path) -> Session:
         if session.parse_warnings and session.parse_warnings[0].startswith(LIMIT_WARNING):
             raise ParseError(session.parse_warnings[0])
         raise ParseError("not recognized as Claude Code or Codex JSONL")
+    if fork:
+        _end_inherited_history(session, fork)
     return session
 
 

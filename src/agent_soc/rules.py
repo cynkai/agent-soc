@@ -3535,16 +3535,22 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
 def run_rules(sessions: list[Session], policy: Policy) -> list[Finding]:
     """Run every enabled rule across the parsed sessions."""
     findings: list[Finding] = []
+    originals = {s.session_id for s in sessions if s.session_id and not s.parse_warnings}
     for session in sessions:
         workspace = _workspace_for(session, policy)
         prior_sensitive: list[Evidence] = []
-        state: dict[str, Any] = {"chain_emitted": False}
+        # One chain for the session's own calls and one for inherited history.
+        states: dict[bool, dict[str, Any]] = {
+            False: {"chain_emitted": False}, True: {"chain_emitted": False}
+        }
         for call in session.tool_calls:
-            findings.extend(
-                _evaluate_call(
-                    call, session, policy, workspace, prior_sensitive, state
-                )
+            found = _evaluate_call(
+                call, session, policy, workspace, prior_sensitive, states[call.inherited]
             )
+            # Inherited history always counts as context for later calls, but is
+            # reported from the original session when this scan fully read it.
+            if not (call.inherited and call.session_id in originals):
+                findings.extend(found)
     findings = _dedupe(findings)
 
     filtered: list[Finding] = []

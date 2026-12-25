@@ -56,6 +56,8 @@ class ToolCall:
     result_uuid: str | None = None
     result_is_error: bool = False
     outcome: str = "unknown"
+    # Copied from another session's history; that session has the original.
+    inherited: bool = False
 
 
 @dataclass(slots=True)
