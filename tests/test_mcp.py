@@ -228,3 +228,100 @@ def test_mcp_cli_subprocess() -> None:
     assert len(lines) == 2
     assert lines[0]["result"]["serverInfo"]["name"] == "agent-soc"
     assert lines[1]["result"]["isError"] is False
+
+
+def test_invalid_request_shapes_and_ids() -> None:
+    # Missing or wrong jsonrpc version must be rejected.
+    for msg in (
+        {"id": 1, "method": "ping"},
+        {"jsonrpc": "1.0", "id": 1, "method": "ping"},
+        {"jsonrpc": 2, "id": 1, "method": "ping"},
+    ):
+        resp = handle_message(msg)
+        assert resp["error"]["code"] == -32600
+        assert resp["id"] == 1
+
+    # Invalid id types must be rejected (bool/objects/arrays are not JSON-RPC ids).
+    for bad_id in (True, False, {"a": 1}, [1], object()):
+        resp = handle_message({"jsonrpc": "2.0", "id": bad_id, "method": "ping"})
+        assert resp == {
+            "jsonrpc": "2.0",
+            "id": None,
+            "error": {"code": -32600, "message": "Invalid Request"},
+        }
+
+    # Valid ids (string/number/null) are accepted.
+    for good_id in ("abc", 0, 7, 1.0, None):
+        resp = handle_message({"jsonrpc": "2.0", "id": good_id, "method": "ping"})
+        assert resp == {"jsonrpc": "2.0", "id": good_id, "result": {}}
+
+    # Malformed params type is rejected for requests.
+    for method, params in (
+        ("ping", "oops"),
+        ("initialize", "oops"),
+        ("tools/list", []),
+        ("tools/call", "oops"),
+    ):
+        resp = handle_message({"jsonrpc": "2.0", "id": 9, "method": method, "params": params})
+        assert resp["error"]["code"] == -32602
+        assert resp["id"] == 9
+
+    # Notifications (no id) never receive a response, even when malformed.
+    assert handle_message({"jsonrpc": "2.0", "method": "ping", "params": "oops"}) is None
+    assert handle_message({"method": "ping"}) is None
+
+    # Client responses sent to the server are ignored.
+    assert handle_message({"jsonrpc": "2.0", "id": 1, "result": {}}) is None
+    assert handle_message({"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "x"}}) is None
+
+
+def test_batch_requests_and_stdout_purity() -> None:
+    batch = [
+        {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 3, "method": "nope"},
+        {"jsonrpc": "2.0", "id": "s", "method": "tools/call", "params": {"name": "list_rules", "arguments": {}}},
+        "not-a-request",
+    ]
+    resp = handle_message(batch)
+    assert isinstance(resp, list)
+    assert [r["id"] for r in resp] == [1, 2, 3, "s", None]
+    assert resp[0]["result"] == {}
+    assert resp[1]["result"]["tools"]
+    assert resp[2]["error"]["code"] == -32601
+    assert resp[3]["result"]["isError"] is False
+    assert resp[4]["error"]["code"] == -32600
+
+    # Empty batch is an Invalid Request.
+    assert handle_message([]) == {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32600, "message": "Invalid Request"},
+    }
+    # Notification-only batch yields no response.
+    assert handle_message([{"jsonrpc": "2.0", "method": "notifications/initialized"}]) is None
+
+    # serve() emits only JSON-RPC to stdout and keeps responses line-delimited.
+    stdin = io.StringIO(
+        "\n".join(
+            [
+                "   ",
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}),
+                "not-json",
+                json.dumps([{"jsonrpc": "2.0", "id": 2, "method": "ping"}, {"jsonrpc": "2.0", "method": "notifications/progress"}]),
+                json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "list_rules", "arguments": {}}}),
+            ]
+        )
+        + "\n"
+    )
+    stdout = io.StringIO()
+    serve(stdin=stdin, stdout=stdout)
+    lines = stdout.getvalue().splitlines()
+    responses = [json.loads(line) for line in lines]
+    # Every line is a JSON object or array (no stray stdout noise).
+    assert all(line.strip().startswith(("{", "[")) for line in lines)
+    assert responses[0]["id"] == 1 and responses[0]["result"]["protocolVersion"] == "2025-06-18"
+    assert responses[1]["error"] == {"code": -32700, "message": "Parse error"}
+    assert isinstance(responses[2], list) and [r["id"] for r in responses[2]] == [2]
+    assert responses[3]["id"] == 3 and responses[3]["result"]["isError"] is False
