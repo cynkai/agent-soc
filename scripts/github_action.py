@@ -75,7 +75,8 @@ def _git_revision(value: str, label: str) -> str:
 def parse_inputs(env: Mapping[str, str]) -> Inputs:
     """Read and validate the INPUT_* variables passed by action.yml."""
     raw_paths = env.get("INPUT_PATH") or ""
-    paths = tuple(line.strip() for line in raw_paths.splitlines() if line.strip())
+    # splitlines() also splits literal filename characters such as U+2028.
+    paths = tuple(line.strip() for line in raw_paths.split("\n") if line.strip())
 
     fail_on = (_text(env, "INPUT_FAIL_ON") or "high").lower()
     if fail_on not in FAIL_ON_CHOICES:

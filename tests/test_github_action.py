@@ -564,6 +564,33 @@ def run_cli(cmd, **kwargs):
     return subprocess.run(cmd, **kwargs)
 
 
+@pytest.mark.parametrize("separator", ["\n", "\r\n"])
+def test_multiple_literal_paths_match_cli(tmp_path, monkeypatch, separator):
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
+    names = ["clean session [1].jsonl", "-감사 $HOME;\u2028report.jsonl"]
+    for name, fixture in zip(names, ("clean", "suspicious")):
+        (tmp_path / name).write_bytes((FIXTURES / f"claude_code_{fixture}.jsonl").read_bytes())
+
+    cli = run_cli(
+        ["agent-soc", "scan", "--summary", "--no-config", "--fail-on", "high", "--", *names],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert cli.returncode == 2
+    counts = json.loads(cli.stdout)
+    output = tmp_path / "output"
+    env = {
+        "GITHUB_WORKSPACE": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+        "INPUT_PATH": separator.join([*names, ""]),
+    }
+    assert action.main(env=env, run=run_cli) == cli.returncode
+    values = outputs(output)
+    assert int(values["sessions"]) == counts["sessions"] == 2
+    assert int(values["tool-calls"]) == counts["tool_calls"]
+    assert json.loads(values["by-severity"]) == counts["by_severity"]
+    assert values["coverage"] == ("incomplete" if counts["incomplete"] else "complete")
+
+
 @pytest.mark.parametrize("changed", [True, False])
 def test_main_scans_dash_prefixed_session(git_repo: Path, monkeypatch, changed: bool) -> None:
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
