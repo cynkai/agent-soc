@@ -385,3 +385,102 @@ def test_mcp_scan_reports_include_coverage_and_synthesized_warnings(tmp_path: Pa
     assert latest["coverage"]["incomplete"] is False
     assert latest["warnings"] == []
     assert list(latest["summary"]["by_severity"].keys()) == ["critical", "high", "medium", "low", "info"]
+
+def test_mcp_errors_do_not_leak_secret_paths(tmp_path: Path) -> None:
+    secret = "sk-proj-AbCdEf1234567890XyZ9876543210"
+    # Existing but empty dir whose name contains a secret-like token.
+    secret_dir = tmp_path / secret
+    secret_dir.mkdir()
+    resp = handle_message(
+        _call(1, "tools/call", {"name": "scan_transcript", "arguments": {"path": str(secret_dir)}})
+    )
+    text = resp["result"]["content"][0]["text"]
+    assert resp["result"]["isError"] is True
+    assert secret not in text
+    assert "[REDACTED:" in text
+
+    # A supported file name containing a secret but unparsable content should not leak the path.
+    bad = tmp_path / f"session-{secret}.jsonl"
+    bad.write_text("not json\n", encoding="utf-8")
+    resp = handle_message(
+        _call(2, "tools/call", {"name": "scan_transcript", "arguments": {"path": str(bad)}})
+    )
+    text = resp["result"]["content"][0]["text"]
+    assert resp["result"]["isError"] is True
+    assert secret not in text
+    assert "could not be parsed" in text
+
+
+def test_mcp_rejects_oversized_batch_and_message() -> None:
+    from agent_soc.mcp_server import MAX_BATCH_ITEMS, MAX_MESSAGE_BYTES
+
+    batch = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in range(MAX_BATCH_ITEMS + 1)]
+    resp = handle_message(batch)
+    assert resp["error"]["code"] == -32600
+    assert "batch too large" in resp["error"]["message"]
+
+    # Oversized line on stdio is rejected without crashing the loop.
+    oversized = "x" * (MAX_MESSAGE_BYTES + 10)
+    stdin = io.StringIO(oversized + "\n" + json.dumps(_call(1, "ping")) + "\n")
+    stdout = io.StringIO()
+    serve(stdin=stdin, stdout=stdout)
+    responses = [json.loads(line) for line in stdout.getvalue().splitlines()]
+    assert responses[0]["error"]["code"] == -32600
+    assert responses[0]["error"]["message"] == "Invalid Request: message too large"
+    assert responses[1]["result"] == {}
+
+
+def test_mcp_rejects_invalid_argument_types() -> None:
+    bad_cases = [
+        ("scan_latest", {"claude_dir": 123}),
+        ("scan_latest", {"source": 123}),
+        ("list_sessions", {"claude_dir": 123}),
+        ("list_sessions", {"codex_dir": 123}),
+        ("list_sessions", {"search": {"q": "x"}}),
+        ("list_sessions", {"source": 123}),
+        ("list_sessions", {"limit": "10"}),
+    ]
+    for name, arguments in bad_cases:
+        resp = handle_message(_call(1, "tools/call", {"name": name, "arguments": arguments}))
+        assert resp["result"]["isError"] is True, (name, arguments)
+
+    # Unknown tool remains an in-band tool error (not a protocol crash).
+    resp = handle_message(_call(2, "tools/call", {"name": "no_such_tool", "arguments": {}}))
+    assert resp["result"]["isError"] is True
+    assert "unknown tool" in resp["result"]["content"][0]["text"]
+
+
+def test_mcp_error_text_is_capped() -> None:
+    from agent_soc.mcp_server import MAX_ERROR_CHARS
+
+    huge_path = "/tmp/" + ("a" * (MAX_ERROR_CHARS + 5000)) + ".jsonl"
+    resp = handle_message(_call(1, "tools/call", {"name": "scan_transcript", "arguments": {"path": huge_path}}))
+    text = resp["result"]["content"][0]["text"]
+    assert resp["result"]["isError"] is True
+    assert len(text) < MAX_ERROR_CHARS + 200
+    assert text.endswith("... [truncated]")
+
+
+def test_serve_handles_broken_pipe(monkeypatch) -> None:
+    class BrokenStdout(io.StringIO):
+        def write(self, s):
+            raise BrokenPipeError("broken")
+
+    stdin = io.StringIO(json.dumps(_call(1, "ping")) + "\n")
+    # Should not raise.
+    serve(stdin=stdin, stdout=BrokenStdout())
+
+def test_mcp_scan_transcript_rejects_too_many_expanded_files(tmp_path: Path) -> None:
+    from agent_soc.mcp_server import MAX_EXPANDED_PATHS
+
+    for i in range(MAX_EXPANDED_PATHS + 1):
+        (tmp_path / f"s{i}.jsonl").write_text(
+            '{"type":"session_meta","payload":{"id":"x","cwd":"/r"}}\n', encoding="utf-8"
+        )
+    resp = handle_message(
+        _call(1, "tools/call", {"name": "scan_transcript", "arguments": {"path": str(tmp_path)}})
+    )
+    assert resp["result"]["isError"] is True
+    text = resp["result"]["content"][0]["text"]
+    assert "too many transcript files" in text
+    assert str(tmp_path) not in text
