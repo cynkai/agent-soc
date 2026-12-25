@@ -214,6 +214,24 @@ secret redaction (`[REDACTED:...]`); URL userinfo/query strings are stripped.
 Reports never contain the raw matched credential values produced by the
 detectors.
 
+## Shell completion
+
+`agent-soc` can print deterministic completion scripts for bash, zsh, and fish.
+The scripts cover subcommands and their main options.
+
+```bash
+# bash (current shell)
+source <(agent-soc completion bash)
+
+# zsh
+agent-soc completion zsh > "${fpath[1]}/_agent-soc"
+
+# fish
+agent-soc completion fish > ~/.config/fish/completions/agent-soc.fish
+```
+
+Restart the shell or reload the completion file after writing it.
+
 ## Review one skill or MCP configuration
 
 This is a separate explicit-input review, not transcript scanning. It reads one

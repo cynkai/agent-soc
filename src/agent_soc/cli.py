@@ -425,6 +425,13 @@ def _cmd_config_audit(args: argparse.Namespace) -> int:
     return code
 
 
+def _cmd_completion(args: argparse.Namespace) -> int:
+    from .completion import completion_for
+
+    sys.stdout.write(completion_for(args.shell))
+    return EXIT_OK
+
+
 def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--source",
@@ -601,6 +608,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="review the bundled synthetic example instead of reading stdin",
     )
     config_audit.set_defaults(func=_cmd_config_audit)
+
+    completion = sub.add_parser(
+        "completion",
+        help="print a shell completion script (bash, zsh, or fish)",
+        description=(
+            "Print a shell completion script for agent-soc. "
+            "The output is deterministic and covers subcommands and options."
+        ),
+    )
+    completion.add_argument(
+        "shell",
+        choices=("bash", "zsh", "fish"),
+        help="shell to generate completions for",
+    )
+    completion.set_defaults(func=_cmd_completion)
 
     return parser
 
