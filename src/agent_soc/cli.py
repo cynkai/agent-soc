@@ -254,7 +254,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     baseline_fingerprints: set[str] | None = None
-    if getattr(args, "baseline", None):
+    if args.baseline is not None:
         try:
             baseline_fingerprints = load_baseline(args.baseline)
         except (FileNotFoundError, ValueError, OSError, json.JSONDecodeError) as exc:
@@ -347,7 +347,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     if any(path is not None for path in (args.json_out, args.md_out, args.sarif_out, args.write_baseline)):
         try:
             inputs = list(files)
-            if args.baseline:
+            if args.baseline is not None:
                 inputs.append(Path(args.baseline).expanduser())
             if args.config:
                 inputs.append(Path(args.config).expanduser())

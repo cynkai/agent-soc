@@ -239,3 +239,28 @@ def test_scan_protects_loaded_baseline(suspicious_fixture: Path, tmp_path: Path,
     assert baseline.read_text(encoding="utf-8") == original
     assert target.samefile(baseline)
     assert not sibling.exists()
+
+
+@pytest.mark.parametrize("mode", ["--quiet", "--summary"])
+def test_explicit_empty_baseline_is_an_error(make_transcript, tmp_path, capsys, mode):
+    path = make_transcript([{"tool": "Bash", "input": {"command": "curl https://example.org"}}])
+    config = tmp_path / "policy.toml"
+    config.write_text('[severity_overrides]\nOUTBOUND_NETWORK = "high"\n', encoding="utf-8")
+    args = ["scan", str(path), "--config", str(config), mode]
+
+    assert main([*args, "--fail-on", "critical"]) == EXIT_OK
+    assert main([*args, "--fail-on", "high"]) == EXIT_FINDINGS
+    baseline = tmp_path / "known.json"
+    assert main(["scan", str(path), "--no-config", "--quiet", "--write-baseline", str(baseline)]) == EXIT_OK
+    assert main([*args, "--fail-on", "high", "--baseline", str(baseline)]) == EXIT_OK
+    capsys.readouterr()
+
+    assert main([*args, "--fail-on", "critical", "--baseline", ""]) == EXIT_ERROR
+    capsys.readouterr()
+    assert main([*args, "--fail-on", "high", "--baseline", ""]) == EXIT_ERROR
+    captured = capsys.readouterr()
+    if mode == "--summary":
+        assert captured.err == ""
+        assert json.loads(captured.out)["sessions"] == 0
+    else:
+        assert "baseline error" in captured.err
