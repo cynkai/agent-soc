@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from agent_soc.baseline import apply_baseline, build_baseline, finding_fingerprint, load_baseline, render_baseline
-from agent_soc.cli import EXIT_FINDINGS, EXIT_OK, main
+from agent_soc.cli import EXIT_ERROR, EXIT_FINDINGS, EXIT_OK, main
 from agent_soc.engine import analyze
 from agent_soc.policy import Policy
 
@@ -214,3 +216,26 @@ def test_baseline_in_json_and_sarif_outputs(suspicious_fixture: Path, tmp_path: 
     assert report2["summary"]["findings"] == 0
     sarif2 = json.loads(sarif_out2.read_text(encoding="utf-8"))
     assert sarif2["runs"][0]["results"] == []
+
+
+@pytest.mark.parametrize("flag", ["--json", "--md", "--sarif", "--write-baseline"])
+@pytest.mark.parametrize("alias", ["direct", "symlink", "hardlink"])
+def test_scan_protects_loaded_baseline(suspicious_fixture: Path, tmp_path: Path, flag, alias):
+    baseline = tmp_path / "baseline.json"
+    original = render_baseline([])
+    baseline.write_text(original, encoding="utf-8")
+    target = tmp_path / "alias"
+    if alias == "symlink":
+        target.symlink_to(baseline)
+    elif alias == "hardlink":
+        target.hardlink_to(baseline)
+    else:
+        target = baseline
+    sibling = tmp_path / "other.json"
+    other_flag = "--json" if flag == "--write-baseline" else "--write-baseline"
+    rc = main(["scan", str(suspicious_fixture), "--baseline", str(baseline),
+               other_flag, str(sibling), flag, str(target), "--quiet"])
+    assert rc == EXIT_ERROR
+    assert baseline.read_text(encoding="utf-8") == original
+    assert target.samefile(baseline)
+    assert not sibling.exists()
