@@ -604,6 +604,188 @@ def test_main_scans_suspicious_fixture_offline(tmp_path: Path, monkeypatch) -> N
     assert str(FIXTURES) not in text
 
 
+# --- windows compatibility -------------------------------------------------
+
+
+def test_session_files_accepts_windows_drive_unc_backslash_paths() -> None:
+    names = [
+        r"sessions\sub dir\a.jsonl",
+        r"C:\repo\sessions\b.JSONL.ZST",
+        r"\\fileserver\share\team sessions\c.db",
+        r"D:\work\notes.md",
+        "mixed/separators\\d.sqlite3",
+    ]
+    assert action.session_files(names) == [
+        r"sessions\sub dir\a.jsonl",
+        r"C:\repo\sessions\b.JSONL.ZST",
+        r"\\fileserver\share\team sessions\c.db",
+        "mixed/separators\\d.sqlite3",
+    ]
+
+
+def test_parse_inputs_preserves_windows_paths_spaces_quotes_and_crlf() -> None:
+    inputs = action.parse_inputs(
+        {
+            "INPUT_PATH": (
+                "C:\\Users\\runner\\work repo\\session \"one\".jsonl\r\n"
+                "\\\\fileserver\\share\\it's session.db\r\n"
+                "\r\n"
+                "D:/mixed/separators/session.jsonl\r\n"
+            )
+        }
+    )
+    assert inputs.paths == (
+        "C:\\Users\\runner\\work repo\\session \"one\".jsonl",
+        "\\\\fileserver\\share\\it's session.db",
+        "D:/mixed/separators/session.jsonl",
+    )
+
+
+def test_main_scans_windows_style_paths_and_crlf_input(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    drive = r"C:\Users\runner\work repo\session.jsonl"
+    unc = r"\\fileserver\shares\team session's.db"
+    env = {
+        "INPUT_PATH": f"{drive}\r\n{unc}\r\n",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return completed(cmd, 0, counts_json(sessions=2))
+
+    code = action.main(env=env, run=run, out=io.StringIO(), err=io.StringIO())
+    assert code == 0
+    scan_cmd = calls[0][0]
+    assert scan_cmd[-3:] == ["--", drive, unc]
+    values = outputs(output)
+    assert values["sessions"] == "2"
+    assert values["exit-code"] == "0"
+
+
+def test_main_uses_utf8_encoding_for_scan_subprocess(tmp_path: Path) -> None:
+    # Simulate a Windows runner where text-mode subprocess decoding defaults to
+    # a non-UTF-8 locale (e.g. cp1252). The scan emits UTF-8 JSON.
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        "INPUT_PATH": "session.jsonl",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    seen = []
+
+    def run(cmd, **kwargs):
+        seen.append(kwargs)
+        return completed(cmd, 0, counts_json(sessions=1))
+
+    assert action.main(env=env, run=run, out=io.StringIO(), err=io.StringIO()) == 0
+    assert seen
+    assert seen[0].get("encoding") == "utf-8"
+    assert seen[0].get("errors") == "replace"
+
+
+def test_main_decodes_utf8_scan_output_under_windows_locale(tmp_path: Path) -> None:
+    # Simulate Windows default text decoding (cp1252, strict): bytes that are
+    # valid UTF-8 but invalid/ambiguous for cp1252 must not crash the action.
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        "INPUT_PATH": "session.jsonl",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    # 0x81 is undefined in cp1252; in UTF-8 this is a trailing byte of U+0081.
+    payload = (counts_json(sessions=1) + "\n\u0081").encode("utf-8")
+
+    def run(cmd, **kwargs):
+        encoding = kwargs.get("encoding") or "cp1252"
+        errors = kwargs.get("errors") or "strict"
+        stdout = payload.decode(encoding, errors=errors)
+        return completed(cmd, action.EXIT_OK, stdout, "")
+
+    code = action.main(env=env, run=run, out=io.StringIO(), err=io.StringIO())
+    assert code == action.EXIT_OK
+    assert outputs(output)["sessions"] == "1"
+
+
+def test_resolve_base_uses_utf8_encoding_for_git_probe() -> None:
+    seen = []
+
+    def run(cmd, **kwargs):
+        seen.append(kwargs)
+        return completed(cmd, 0, "ok\n")
+
+    assert action.resolve_base(action.Inputs(), {}, run=run) == "HEAD^"
+    assert seen
+    assert seen[0].get("encoding") == "utf-8"
+    assert seen[0].get("errors") == "replace"
+
+
+def test_publish_appends_to_existing_crlf_files(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    output.write_bytes(b"previous=value\r\n")
+    summary.write_bytes(b"## Previous\r\n\r\n- done\r\n")
+    action.publish(
+        {"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary)},
+        action.empty_counts(),
+        "high",
+        action.EXIT_OK,
+    )
+    out_text = output.read_bytes().decode("utf-8")
+    summary_text = summary.read_bytes().decode("utf-8")
+    assert "previous=value" in out_text
+    assert "exit-code=0" in out_text
+    assert "## Previous" in summary_text
+    assert "agent-soc session audit" in summary_text
+
+
+def test_main_reports_changed_sessions_with_windows_style_backslash_paths(tmp_path: Path) -> None:
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+    env = {
+        "INPUT_BASE": "base",
+        "GITHUB_SHA": "head",
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    calls = []
+
+    def run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[0] == "git":
+            return completed(
+                cmd,
+                0,
+                b"sessions\\team a\\one.jsonl\0README.md\0\\\\server\\share\\two.db\0",
+            )
+        return completed(cmd, 0, counts_json(sessions=2))
+
+    assert action.main(env=env, run=run, out=io.StringIO(), err=io.StringIO()) == 0
+    scan = next(cmd for cmd in calls if cmd[0] == "agent-soc")
+    assert r"sessions\team a\one.jsonl" in scan
+    assert r"\\server\share\two.db" in scan
+    assert "README.md" not in scan
+
+
+def test_action_run_steps_use_github_action_path_env() -> None:
+    # On Windows runners github.action_path is a backslash path (e.g. D:\a\...).
+    # Bash template interpolation embeds it into the script; $GITHUB_ACTION_PATH
+    # expands safely as an environment variable.
+    data = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    runs = [step.get("run", "") for step in data["runs"]["steps"] if step.get("run")]
+    assert runs
+    for run in runs:
+        assert "${{ github.action_path }}" not in run
+    joined = "\n".join(runs)
+    assert '"$GITHUB_ACTION_PATH"' in joined
+    assert "$GITHUB_ACTION_PATH/scripts/github_action.py" in joined
+
+
 # --- action definition ------------------------------------------------------
 
 
