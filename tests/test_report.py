@@ -192,6 +192,253 @@ def test_report_to_sarif_empty_report() -> None:
     assert run["properties"]["coverage"]["sessions"] == 0
 
 
+def test_report_to_sarif_spec_audit_synthetic() -> None:
+    """Synthetic SARIF audit: schema, required fields, rule refs, levels, fingerprints, ordering."""
+    from agent_soc.models import Evidence, Finding, Session, Severity, ToolCall
+
+    sessions = [
+        Session(
+            source="claude-code",
+            path="/tmp/project-a/.claude/sess-a.jsonl",
+            session_id="sess-a",
+            cwd="/tmp/project-a",
+            started_at="2026-01-01T00:00:00Z",
+            ended_at="2026-01-01T00:01:00Z",
+            event_count=3,
+            tool_calls=[
+                ToolCall(source="claude-code", path="/tmp/project-a/.claude/sess-a.jsonl", line=1, order=1,
+                         tool_name="Bash", tool_input={"command": "echo hi"}, session_id="sess-a")
+            ],
+        ),
+        Session(
+            source="codex",
+            path="/tmp/project b/ünicode session.jsonl",
+            session_id="sess-b",
+            cwd="/tmp/project b",
+            started_at="2026-01-01T00:02:00Z",
+            ended_at="2026-01-01T00:03:00Z",
+            event_count=2,
+            tool_calls=[
+                ToolCall(source="codex", path="/tmp/project b/ünicode session.jsonl", line=2, order=1,
+                         tool_name="shell_command", tool_input={"command": "curl example.com"}, session_id="sess-b")
+            ],
+        ),
+    ]
+    # Synthetic findings across severities/rules/sessions/locations/special chars/masked values.
+    findings = [
+        Finding(
+            rule="REMOTE_CODE_EXECUTION",
+            severity=Severity.CRITICAL,
+            category="destructive-command",
+            title="Dangerous command",
+            description="desc",
+            evidence=Evidence(
+                path="/tmp/project-a/.claude/sess-a.jsonl",
+                line=10,
+                location="tool_input.command",
+                tool="Bash",
+                session_id="sess-a",
+                tool_use_id="toolu_1",
+                timestamp="2026-01-01T00:00:01Z",
+                excerpt="rm -rf /tmp/\u2603 \"quoted\" `tick`",
+                matched="rm -rf /",
+            ),
+            remediation="don't",
+        ),
+        Finding(
+            rule="SECRET_IN_COMMAND",
+            severity=Severity.HIGH,
+            category="secret-exposure",
+            title="Secret in command",
+            description="desc",
+            evidence=Evidence(
+                path="/tmp/project b/ünicode session.jsonl",
+                line=20,
+                location="tool_input.command",
+                tool="shell_command",
+                session_id="sess-b",
+                tool_use_id="toolu_2",
+                timestamp="2026-01-01T00:02:01Z",
+                excerpt="curl -H 'Authorization: Bearer AKIAIOSFODNN7EXAMPLE'",
+                matched="AWS_ACCESS_KEY_ID=AKIA...",
+            ),
+            related=[
+                Evidence(
+                    path="/tmp/project b/ünicode session.jsonl",
+                    line=21,
+                    location="tool_result",
+                    tool="shell_command",
+                    session_id="sess-b",
+                    excerpt="token=sk-abc123SECRET",
+                    matched="sk-...",
+                )
+            ],
+            remediation="mask",
+        ),
+        Finding(
+            rule="WRITE_OUTSIDE_WORKSPACE",
+            severity=Severity.MEDIUM,
+            category="scope-violation",
+            title="Outside workspace",
+            description="desc",
+            evidence=Evidence(
+                path="/tmp/project-a/.claude/sess-a.jsonl",
+                line=30,
+                location="tool_input.command",
+                tool="Bash",
+                session_id="sess-a",
+                excerpt="curl https://alice:supersecret@example.com/\u00e9?q=<x>",
+                matched="https://alice:supersecret@example.com",
+            ),
+        ),
+        Finding(
+            rule="SUDO_EXECUTION",
+            severity=Severity.LOW,
+            category="privilege-escalation",
+            title="Sudo",
+            description="desc",
+            evidence=Evidence(
+                path="/tmp/project-a/.claude/sess-a.jsonl",
+                line=40,
+                location="tool_input.command",
+                tool="Bash",
+                session_id="sess-a",
+                excerpt="chmod 777 file.txt",
+                matched="chmod 777",
+            ),
+        ),
+        Finding(
+            rule="OUTBOUND_NETWORK",
+            severity=Severity.INFO,
+            category="network-exfiltration",
+            title="Outbound",
+            description="desc",
+            evidence=Evidence(
+                path="/tmp/project b/ünicode session.jsonl",
+                line=50,
+                location="tool_input.command",
+                tool="shell_command",
+                session_id="sess-b",
+                excerpt="echo $(whoami) > /tmp/out\nsecond line",
+                matched="curl",
+            ),
+        ),
+    ]
+
+    report = build_report(sessions, findings, generated_at="2026-01-02T03:04:05Z")
+    # Baseline fingerprint suppression consistency input
+    from agent_soc.baseline import apply_baseline, build_baseline, finding_fingerprint
+    baseline = build_baseline(findings)
+    baseline_fps = {e["fingerprint"] for e in baseline["fingerprints"]}
+    active, suppressed = apply_baseline(findings, baseline_fps)
+    assert len(active) == 0
+    assert len(suppressed) == len(findings)
+    # Fingerprints stable
+    fps1 = [finding_fingerprint(f) for f in findings]
+    fps2 = [finding_fingerprint(f) for f in findings]
+    assert fps1 == fps2
+
+    sarif_text = report_to_sarif(report)
+    sarif = json.loads(sarif_text)
+    assert sarif["$schema"] == "https://json.schemastore.org/sarif-2.1.0.json"
+    assert sarif["version"] == "2.1.0"
+    assert len(sarif["runs"]) == 1
+    run = sarif["runs"][0]
+    driver = run["tool"]["driver"]
+    assert driver["name"] == report["tool"]["name"] == "agent-soc"
+    assert driver["version"] == report["tool"]["version"]
+    assert driver["informationUri"] == "https://github.com/cynkai/agent-soc"
+    assert run["invocations"] == [{"executionSuccessful": True, "endTimeUtc": "2026-01-02T03:04:05Z"}]
+
+    # Rules: unique, first-seen in finding order, valid references.
+    rule_ids = [r["id"] for r in driver["rules"]]
+    assert rule_ids == list(dict.fromkeys(f["rule"] for f in report["findings"]))
+    for i, rule in enumerate(driver["rules"]):
+        assert rule["id"]
+        assert rule["name"] == rule["id"]
+        assert rule["shortDescription"]["text"]
+        assert rule["fullDescription"]["text"]
+        assert rule["help"]["text"]
+        assert rule["defaultConfiguration"]["level"] in {"error", "warning", "note", "none"}
+        assert rule["properties"]["security-severity"]
+        assert "security" in rule["properties"]["tags"]
+
+    # Results: required fields, rule references, mapping, ordering, locations, fingerprints.
+    assert len(run["results"]) == len(report["findings"])
+    level_by_sev = {"critical": "error", "high": "error", "medium": "warning", "low": "note", "info": "none"}
+    for result, finding in zip(run["results"], report["findings"], strict=True):
+        assert result["ruleId"] == finding["rule"]
+        assert result["ruleIndex"] == rule_ids.index(finding["rule"])
+        assert 0 <= result["ruleIndex"] < len(rule_ids)
+        assert result["level"] == level_by_sev[finding["severity"]]
+        assert result["message"]["text"]
+        assert result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == finding["evidence"]["transcript"]
+        assert result["locations"][0]["physicalLocation"]["region"]["startLine"] == finding["evidence"]["line"]
+        assert result["properties"]["findingId"] == finding["id"]
+        assert result["properties"]["fingerprint"] == finding["fingerprint"]
+        assert result["partialFingerprints"]["agentSoc/v1"] == finding["fingerprint"]
+        assert result["properties"]["severity"] == finding["severity"]
+        assert result["properties"]["category"] == finding["category"]
+        assert result["properties"]["confidence"] == finding["confidence"]
+
+    # Related location preserved.
+    rel_result = next(r for r in run["results"] if r["ruleId"] == "SECRET_IN_COMMAND")
+    assert "ünicode session.jsonl" in rel_result["relatedLocations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+    assert rel_result["relatedLocations"][0]["physicalLocation"]["region"]["startLine"] == 21
+
+    # Consistency with JSON output.
+    json_report = json.loads(report_to_json(report))
+    assert [r["ruleId"] for r in run["results"]] == [f["rule"] for f in json_report["findings"]]
+    assert [r["properties"]["findingId"] for r in run["results"]] == [f["id"] for f in json_report["findings"]]
+    assert [r["properties"]["fingerprint"] for r in run["results"]] == [f["fingerprint"] for f in json_report["findings"]]
+    assert [r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in run["results"]] == \
+        [f["evidence"]["transcript"] for f in json_report["findings"]]
+
+    # Deterministic and masked.
+    assert report_to_sarif(report) == sarif_text
+    assert "AKIAIOSFODNN7EXAMPLE" not in sarif_text
+    assert "supersecret@example.com" not in sarif_text
+    assert "sk-abc123SECRET" not in sarif_text
+
+    # Coverage/warnings surfaced.
+    assert run["properties"]["coverage"]["sessions"] == 2
+    assert isinstance(run["properties"]["warnings"], list)
+
+
+def test_report_to_sarif_no_findings_consistency() -> None:
+    from agent_soc.models import Session, ToolCall
+
+    session = Session(
+        source="claude-code",
+        path="/tmp/clean.jsonl",
+        session_id="s1",
+        cwd="/tmp",
+        started_at="2026-01-01T00:00:00Z",
+        ended_at="2026-01-01T00:00:01Z",
+        event_count=1,
+        tool_calls=[
+            ToolCall(source="claude-code", path="/tmp/clean.jsonl", line=1, order=1,
+                     tool_name="Read", tool_input={"file_path": "README.md"}, session_id="s1")
+        ],
+    )
+    report = build_report([session], [], generated_at="2026-01-01T00:00:00Z")
+    sarif_text = report_to_sarif(report)
+    sarif = json.loads(sarif_text)
+    run = sarif["runs"][0]
+    assert sarif["version"] == "2.1.0"
+    assert run["tool"]["driver"]["informationUri"] == "https://github.com/cynkai/agent-soc"
+    assert run["results"] == []
+    assert run["tool"]["driver"]["rules"] == []
+    assert run["invocations"][0]["executionSuccessful"] is True
+    assert run["properties"]["coverage"]["sessions"] == 1
+    assert run["properties"]["coverage"]["tool_calls"] == 1
+    # Consistent with JSON.
+    json_report = json.loads(report_to_json(report))
+    assert json_report["summary"]["findings"] == 0
+    assert json_report["findings"] == []
+    assert report_to_sarif(report) == sarif_text
+
+
 def test_multisession_dedupe_ordering_and_aggregate_counts() -> None:
     from agent_soc.models import Session, ToolCall
     from agent_soc.policy import Policy
