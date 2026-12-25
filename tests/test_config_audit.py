@@ -195,6 +195,16 @@ def test_cli_config_audit(monkeypatch, capsys):
     assert not err and json.loads(out) == {"error": "invalid input"}
 
 
+def test_cli_config_audit_invalid_kind_returns_fixed_error(capsys):
+    assert cli_main(["config-audit", "nope"]) == 2
+    out, err = capsys.readouterr()
+    assert not err and json.loads(out) == {"error": "invalid input"}
+
+    assert cli_main(["config-audit"]) == 2
+    out, err = capsys.readouterr()
+    assert not err and json.loads(out) == {"error": "invalid input"}
+
+
 def test_output_stays_private(monkeypatch, capsys):
     sentinel = "PRIVATE_CANARY café \x1b[31m"
     payload = json.dumps({"mcpServers": {sentinel: {

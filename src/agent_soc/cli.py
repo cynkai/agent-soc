@@ -510,7 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
             "no endpoints. Prints only fixed JSON flags; exit 2 means invalid input."
         ),
     )
-    config_audit.add_argument("kind", choices=["skill", "mcp"])
+    config_audit.add_argument("kind", nargs="?", default="", help="configuration kind: skill or mcp")
     config_audit.add_argument(
         "--example", action="store_true",
         help="review the bundled synthetic example instead of reading stdin",
