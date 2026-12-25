@@ -32,6 +32,10 @@ safe.
 - Check the commands after a comment that contains a quote (`# don't ...`), an
   escaped quote or a continued line. They were read as quoted text.
 - Finish the scan when a command nests thousands of `$(...)`.
+- Check scripts that a command writes with a heredoc and then runs.
+- Stop reading documents in a heredoc as commands. Installation notes such as
+  `curl ... | sh` in a README, and shell lines in a commit message passed with
+  `git commit -m "$(cat <<'EOF' ...)"`, were reported as critical.
 - Check Codex outputs that are stored as a list of text blocks.
 - Report a command or patch that was declined in Codex as `denied` instead of
   `unknown`.
