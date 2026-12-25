@@ -201,36 +201,65 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
         return _text_result(f"agent-soc error: {exc}", is_error=True)
 
 
+def _error(msg_id: Any, code: int, message: str) -> dict[str, Any]:
+    return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": code, "message": message}}
+
+
+def _valid_id(msg_id: Any) -> bool:
+    if msg_id is None or isinstance(msg_id, str):
+        return True
+    if isinstance(msg_id, bool):
+        return False
+    return isinstance(msg_id, (int, float))
+
+
 def handle_message(
     message: Any, claude_dir_default: str | None = None
-) -> dict[str, Any] | None:
-    """Handle one JSON-RPC message; returns a response dict or None."""
-    if not isinstance(message, dict):
-        return {
-            "jsonrpc": "2.0",
-            "id": None,
-            "error": {"code": -32600, "message": "Invalid Request"},
-        }
-    msg_id = message.get("id")
-    method = message.get("method")
-    params = message.get("params") or {}
+) -> dict[str, Any] | list[dict[str, Any]] | None:
+    """Handle one JSON-RPC message; returns a response dict, batch list, or None."""
+    if isinstance(message, list):
+        if not message:
+            return _error(None, -32600, "Invalid Request")
+        responses = [r for item in message for r in (_as_response(item, claude_dir_default),) if r is not None]
+        return responses or None
+    return _as_response(message, claude_dir_default)
 
-    if not isinstance(method, str):
-        if "id" in message:  # response from client, ignore
-            return None
-        return {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "error": {"code": -32600, "message": "Invalid Request"},
-        }
+
+def _as_response(
+    message: Any, claude_dir_default: str | None = None
+) -> dict[str, Any] | None:
+    if not isinstance(message, dict):
+        return _error(None, -32600, "Invalid Request")
+
+    msg_id = message.get("id")
+    has_id = "id" in message
+    if has_id and not _valid_id(msg_id):
+        return _error(None, -32600, "Invalid Request")
+
+    method = message.get("method")
 
     # Notifications (no id) never receive a response.
-    if method.startswith("notifications/") or "id" not in message:
+    if not has_id:
         return None
 
+    if message.get("jsonrpc") != "2.0":
+        return _error(msg_id, -32600, "Invalid Request")
+
+    if not isinstance(method, str):
+        # Response from client (result/error) has no method; ignore.
+        if "result" in message or "error" in message:
+            return None
+        return _error(msg_id, -32600, "Invalid Request")
+
+    params = message.get("params", {})
+    if params is None:
+        params = {}
+    if not isinstance(params, dict):
+        return _error(msg_id, -32602, "Invalid params")
+
     if method == "initialize":
-        requested = params.get("protocolVersion") if isinstance(params, dict) else None
-        protocol = requested if requested in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[-1]
+        requested = params.get("protocolVersion")
+        protocol = requested if isinstance(requested, str) and requested in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[-1]
         return {
             "jsonrpc": "2.0",
             "id": msg_id,
@@ -249,30 +278,16 @@ def handle_message(
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": TOOL_DEFINITIONS}}
     if method == "tools/call":
-        if not isinstance(params, dict):
-            return {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "error": {"code": -32602, "message": "Invalid params"},
-            }
         tool_name = params.get("name")
         arguments = params.get("arguments")
         if not isinstance(tool_name, str) or (
             arguments is not None and not isinstance(arguments, dict)
         ):
-            return {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "error": {"code": -32602, "message": "Invalid params"},
-            }
+            return _error(msg_id, -32602, "Invalid params")
         result = call_tool(tool_name, arguments, claude_dir_default=claude_dir_default)
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
-    return {
-        "jsonrpc": "2.0",
-        "id": msg_id,
-        "error": {"code": -32601, "message": f"Method not found: {method}"},
-    }
+    return _error(msg_id, -32601, f"Method not found: {method}")
 
 
 def serve(
