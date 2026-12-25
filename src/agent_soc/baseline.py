@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from . import SCHEMA_VERSION, TOOL_NAME, __version__
+from . import TOOL_NAME, __version__
 from .models import Finding
 from .redact import compact_path, mask_credentials
 

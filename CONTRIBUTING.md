@@ -22,7 +22,7 @@ python -m venv .venv
 ```
 
 On Windows the interpreter is `.venv\Scripts\python.exe`. The `dev` extra
-installs pytest and pyyaml; runtime dependencies come from `pyproject.toml`.
+installs pytest, pyyaml and ruff; runtime dependencies come from `pyproject.toml`.
 
 ## Run the tests
 
@@ -41,6 +41,12 @@ The suite uses only synthetic fixtures in `tests/fixtures/`. Some tests depend
 on what is installed: a replay test is skipped when `node` is missing, and the
 strict xfails in `tests/test_shell_history.py` record known parser limits, so
 an unexpected pass or error there is a signal, not noise.
+
+Check for undefined names and unused code, as the CI lint job does:
+
+```sh
+.venv/bin/ruff check .
+```
 
 CI (`.github/workflows/ci.yml`) runs the suite on Ubuntu with Python 3.10-3.13
 plus an installed-wheel test on Ubuntu and Windows and an sdist install on Ubuntu. It also runs these CLI
@@ -74,8 +80,8 @@ Masking is best-effort, so review any pasted output before sharing it.
 
 ## Style
 
-There is no formatter or linter configuration in the repository. Match the
-surrounding code: 4-space indentation, `from __future__ import annotations`
+There is no formatter configuration, and ruff only checks correctness (undefined
+names, unused code), not style. Match the surrounding code: 4-space indentation, `from __future__ import annotations`
 where a module already uses it, and type hints in the same style as the file
 you edit. Keep runtime dependencies minimal; test-only tools belong in the
 `dev` extra.

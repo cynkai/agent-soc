@@ -38,7 +38,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "pyyaml>=6.0"]
+dev = ["pytest>=8.0", "pyyaml>=6.0", "ruff>=0.17"]
 release = ["build>=1.2", "twine>=6.0"]
 
 [project.scripts]
@@ -57,6 +57,13 @@ packages = ["src/agent_soc"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "examples/config-audit" = "agent_soc/examples/config-audit"
+
+[tool.ruff]
+target-version = "py310"
+
+# Correctness only (undefined names, unused code, syntax errors); no style rules.
+[tool.ruff.lint]
+select = ["E9", "F"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

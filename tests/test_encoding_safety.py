@@ -6,10 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from agent_soc.engine import ScanDiagnostics, analyze, load_sessions
+from agent_soc.engine import analyze, load_sessions
 from agent_soc.parsers import ClaudeCodeParser, detect_claude_code
 from agent_soc.parsers.agents import codex, opencode
-from agent_soc.parsers.bounded import MAX_LINE_BYTES
 
 
 def _claude_tool_call(
@@ -259,8 +258,6 @@ class TestClaudeCodeEncodingSafety:
     def test_invalid_utf8_recovery_is_bounded(self, tmp_path: Path) -> None:
         path = tmp_path / "manybad.jsonl"
         # Many invalid-UTF-8 lines followed by a valid record; warnings are bounded.
-        bad = b'{"bad":"\xff"}\n'.replace(b'\\xff', b'\xff')
-        # build lines that are truly invalid utf-8
         bad_lines = (b"\xff\xfe not-json\n") * 200
         good = (_claude_tool_call(tid="t1") + "\n" + _claude_tool_result(tid="t1") + "\n").encode("utf-8")
         # Put good records after many bad lines to ensure scan keeps going and is bounded.

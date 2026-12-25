@@ -26,10 +26,10 @@ from .catalog import (
 from .outputs import write_reports
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
+from .parsers.bounded import LIMIT_WARNING
 from .policy import Policy, load_policy
 from .redact import compact_path, mask_credentials
 from .report import (
-    LIMITATIONS,
     build_coverage,
     build_report,
     build_scan_warnings,

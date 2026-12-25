@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Iterable
 
 SHELLS = ("bash", "zsh", "fish")
@@ -128,7 +128,7 @@ def render_bash(parser: argparse.ArgumentParser, prog: str = "agent-soc") -> str
 
     lines: list[str] = []
     lines.append("# bash completion for agent-soc")
-    lines.append(f"_agent_soc_completions() {{")
+    lines.append("_agent_soc_completions() {")
     lines.append("  local cur prev words cword")
     lines.append("  _init_completion 2>/dev/null || {")
     lines.append("    COMPREPLY=()")
@@ -244,12 +244,11 @@ def _zsh_describe_opts(options: tuple[_Opt, ...]) -> list[str]:
 def render_zsh(parser: argparse.ArgumentParser, prog: str = "agent-soc") -> str:
     global_opts, commands = extract_commands(parser)
     commands = tuple(_augment_positional_choices(c) for c in commands)
-    cmd_names = [c.name for c in commands]
 
     lines: list[str] = []
     lines.append("#compdef agent-soc")
     lines.append("")
-    lines.append(f"_agent_soc() {{")
+    lines.append("_agent_soc() {")
     lines.append("  local -a commands")
     lines.append("  commands=(")
     for c in commands:
@@ -292,7 +291,7 @@ def render_zsh(parser: argparse.ArgumentParser, prog: str = "agent-soc") -> str:
     lines.append("  esac")
     lines.append("}")
     lines.append("")
-    lines.append(f"_agent_soc \"$@\"")
+    lines.append("_agent_soc \"$@\"")
     lines.append("")
     return "\n".join(lines)
 
@@ -304,10 +303,8 @@ def _fish_escape(text: str) -> str:
 def render_fish(parser: argparse.ArgumentParser, prog: str = "agent-soc") -> str:
     global_opts, commands = extract_commands(parser)
     commands = tuple(_augment_positional_choices(c) for c in commands)
-    cmd_names = [c.name for c in commands]
 
-    def fish_opt_spec(o: _Opt) -> list[str]:
-        specs = []
+    def fish_opt_spec(o: _Opt) -> tuple[list[str], list[str]]:
         # fish uses -l long -s short
         longs = [f[2:] for f in o.flags if f.startswith("--")]
         shorts = [f[1:] for f in o.flags if f.startswith("-") and not f.startswith("--")]
@@ -318,8 +315,7 @@ def render_fish(parser: argparse.ArgumentParser, prog: str = "agent-soc") -> str
     lines.append(f"complete -c {prog} -e")
     lines.append("")
     # helper condition: no subcommand seen
-    seen = " ".join(cmd_names)
-    no_sub = f"__fish_use_subcommand"
+    no_sub = "__fish_use_subcommand"
     # global options
     for o in global_opts:
         longs, shorts = fish_opt_spec(o)

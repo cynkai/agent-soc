@@ -48,9 +48,15 @@ def test_partial_scan(tmp_path, monkeypatch, capsys, kind, limit):
     assert bounded.LIMIT_WARNING in capsys.readouterr().out
 
 
-def test_first_line_limit(tmp_path, monkeypatch):
+def test_first_line_limit(tmp_path, monkeypatch, capsys):
     path = tmp_path / "input.jsonl"
     monkeypatch.setattr(bounded, "MAX_LINE_BYTES", 10)
     path.write_bytes(b"x" * 1000000)
     sessions, warnings = load_sessions([path])
     assert not sessions and bounded.LIMIT_WARNING in warnings[0]
+    # Nothing was parsed, so the CLI must say why instead of only "no transcripts".
+    assert main(["scan", str(path)]) == 1
+    output = capsys.readouterr()
+    assert not output.out
+    assert output.err.startswith(bounded.LIMIT_WARNING + " exceeded.")
+    assert "no supported transcripts could be parsed" in output.err
