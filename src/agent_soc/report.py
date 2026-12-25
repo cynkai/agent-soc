@@ -53,7 +53,7 @@ def _session_to_dict(session: Session) -> dict[str, Any]:
 def _mask_metadata(record: dict[str, Any]) -> dict[str, Any]:
     """Mask freshly serialized fields, leaving source objects intact."""
     for key, value in record.items():
-        if isinstance(value, str) and key != "excerpt":
+        if isinstance(value, str):
             record[key] = mask_credentials(value)
     return record
 
@@ -63,8 +63,11 @@ def _finding_to_dict(finding: Finding) -> dict[str, Any]:
 
     record = _mask_metadata(finding.to_dict())
     record["fingerprint"] = finding_fingerprint(finding)
-    _mask_metadata(record["evidence"])
+    evidence = record["evidence"]
+    evidence["transcript"] = mask_credentials(compact_path(evidence.get("transcript") or ""))
+    _mask_metadata(evidence)
     for related in record["related_evidence"]:
+        related["transcript"] = mask_credentials(compact_path(related.get("transcript") or ""))
         _mask_metadata(related)
     return record
 
