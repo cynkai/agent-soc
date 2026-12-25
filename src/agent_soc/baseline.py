@@ -14,6 +14,7 @@ from typing import Any
 
 from . import SCHEMA_VERSION, TOOL_NAME, __version__
 from .models import Finding
+from .redact import compact_path, mask_credentials
 
 BASELINE_SCHEMA_VERSION = 1
 
@@ -41,13 +42,15 @@ def finding_fingerprint(finding: Finding) -> str:
 
 
 def _entry(finding: Finding) -> dict[str, Any]:
+    matched = finding.evidence.matched or ""
+    transcript = compact_path(finding.evidence.path)
     return {
         "fingerprint": finding_fingerprint(finding),
         "rule": finding.rule,
-        "transcript": finding.evidence.path,
+        "transcript": mask_credentials(transcript),
         "line": finding.evidence.line,
         "location": finding.evidence.location,
-        "matched": finding.evidence.matched or "",
+        "matched": mask_credentials(matched),
     }
 
 
