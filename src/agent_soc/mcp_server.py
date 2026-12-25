@@ -21,6 +21,7 @@ from .catalog import DEFAULT_CODEX_DIR, SOURCES, list_sessions
 from .engine import analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
 from .policy import Policy
+from .redact import mask_credentials
 from .report import (
     build_report,
     report_to_json,
@@ -138,7 +139,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 raise ValueError("path is required")
             expanded = os.path.expanduser(path)
             if not os.path.exists(expanded):
-                raise ValueError(f"path not found: {path}")
+                raise ValueError(f"path not found: {mask_credentials(path)}")
             return _text_result(_scan_paths([str(p) for p in expand_inputs([expanded])], args))
         if name == "scan_latest":
             raw_count = args.get("count", 1)
