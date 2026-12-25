@@ -33,6 +33,7 @@ from .report import (
     build_scan_warnings,
     report_to_json,
     report_to_markdown,
+    report_to_sarif,
     rules_as_dicts,
 )
 
@@ -210,7 +211,7 @@ def _summary(parser, argv):
     with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
         try:
             args = parser.parse_args(argv)
-            if args.summary and not (args.json_out or args.md_out or args.quiet):
+            if args.summary and not (args.json_out or args.md_out or getattr(args, "sarif_out", None) or args.quiet):
                 code = _cmd_scan(args)
                 counts = getattr(args, "counts", counts)
         except (SystemExit, Exception):
@@ -295,8 +296,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
     md = report_to_markdown(report)
     js = report_to_json(report)
+    sarif = report_to_sarif(report) if (args.format == "sarif" or args.sarif_out is not None) else None
 
-    if args.json_out is not None or args.md_out is not None:
+    if args.json_out is not None or args.md_out is not None or args.sarif_out is not None:
         try:
             inputs = list(files)
             if args.config:
@@ -305,7 +307,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
                 from .policy import discover_policy_paths
 
                 inputs.extend(discover_policy_paths())
-            write_reports(inputs, [(args.json_out, js), (args.md_out, md)])
+            if sarif is None:
+                sarif = report_to_sarif(report)
+            write_reports(inputs, [(args.json_out, js), (args.md_out, md), (args.sarif_out, sarif)])
         except (OSError, ValueError, RuntimeError):
             print("agent-soc: cannot write reports. Choose distinct writable files "
                   "separate from inputs and configuration.", file=sys.stderr)
@@ -316,6 +320,11 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             if not js.isascii() and getattr(sys.stdout, "encoding", None) != "utf-8":
                 js = json.dumps(json.loads(js), indent=2) + "\n"
             sys.stdout.write(js)
+        elif args.format == "sarif":
+            out = sarif or report_to_sarif(report)
+            if not out.isascii() and getattr(sys.stdout, "encoding", None) != "utf-8":
+                out = json.dumps(json.loads(out), indent=2) + "\n"
+            sys.stdout.write(out)
         else:
             sys.stdout.write(_display(md))
 
@@ -463,7 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan.add_argument(
         "--format",
-        choices=["md", "json"],
+        choices=["md", "json", "sarif"],
         default="md",
         help="stdout report format (default: md)",
     )
@@ -472,9 +481,10 @@ def build_parser() -> argparse.ArgumentParser:
                            "calls. A triggered --fail-on still exits 2.")
     scan.add_argument("--summary", action="store_true",
                       help="Only JSON counts and coverage status; incompatible with --json, "
-                           "--md and --quiet. Counts do not guarantee anonymity.")
+                           "--md, --sarif and --quiet. Counts do not guarantee anonymity.")
     scan.add_argument("--json", dest="json_out", default=None, help="write JSON report to file")
     scan.add_argument("--md", dest="md_out", default=None, help="write Markdown report to file")
+    scan.add_argument("--sarif", dest="sarif_out", default=None, help="write SARIF 2.1.0 report to file")
     scan.add_argument("--quiet", action="store_true", help="suppress stdout report")
     scan.add_argument(
         "--fail-on",

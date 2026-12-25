@@ -34,6 +34,7 @@ from .report import (
     build_scan_warnings,
     report_to_json,
     report_to_markdown,
+    report_to_sarif,
     rules_as_dicts,
 )
 
@@ -52,7 +53,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Path to JSONL, .jsonl.zst, SQLite or directory"},
-                "format": {"type": "string", "enum": ["md", "json"], "default": "md"},
+                "format": {"type": "string", "enum": ["md", "json", "sarif"], "default": "md"},
                 "workspace": {"type": "string", "description": "Allowed workspace root (defaults to transcript cwd)"},
                 "min_severity": {
                     "type": "string",
@@ -74,7 +75,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "properties": {
                 "count": {"type": "integer", "minimum": 1, "maximum": 20, "default": 1},
                 "source": {"type": "string", "enum": list(SOURCES), "default": "claude-code"},
-                "format": {"type": "string", "enum": ["md", "json"], "default": "md"},
+                "format": {"type": "string", "enum": ["md", "json", "sarif"], "default": "md"},
                 "workspace": {"type": "string"},
                 "min_severity": {
                     "type": "string",
@@ -127,8 +128,8 @@ def _policy_from_args(args: dict[str, Any]) -> Policy:
 
 def _scan_paths(paths: list[str], args: dict[str, Any]) -> str:
     fmt = args.get("format", "md")
-    if fmt not in {"md", "json"}:
-        raise ValueError("format must be 'md' or 'json'")
+    if fmt not in {"md", "json", "sarif"}:
+        raise ValueError("format must be 'md', 'json', or 'sarif'")
     policy = _policy_from_args(args)
     diagnostics = ScanDiagnostics()
     sessions, findings, load_warnings = analyze(paths, policy, diagnostics=diagnostics)
@@ -147,7 +148,11 @@ def _scan_paths(paths: list[str], args: dict[str, Any]) -> str:
         sessions_without_tool_calls=coverage["sessions_without_tool_calls"],
     )
     report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
-    return report_to_json(report) if fmt == "json" else report_to_markdown(report)
+    if fmt == "json":
+        return report_to_json(report)
+    if fmt == "sarif":
+        return report_to_sarif(report)
+    return report_to_markdown(report)
 
 
 def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: str | None = None) -> dict[str, Any]:

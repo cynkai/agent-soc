@@ -110,6 +110,33 @@ def test_second_report_encoding_failure(source, monkeypatch, capsys):
     assert "private" not in capsys.readouterr().err
 
 
+def test_scan_writes_sarif_report(source):
+    rc = scan(source, "--sarif", "out.sarif")
+    assert rc == 0
+    sarif = json.loads(Path("out.sarif").read_text())
+    assert sarif["version"] == "2.1.0"
+    run = sarif["runs"][0]
+    assert run["tool"]["driver"]["name"] == "agent-soc"
+    assert run["results"] == []
+
+
+def test_scan_format_sarif_stdout(source, capsys):
+    rc = cli.main(["scan", str(source), "--format", "sarif"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    sarif = json.loads(out)
+    assert sarif["version"] == "2.1.0"
+    assert sarif["runs"][0]["results"] == []
+
+
+def test_scan_sarif_output_protects_input_collision(source, capsys):
+    before = source.read_bytes()
+    assert scan(source.parent, "--sarif", source) == 1
+    assert source.read_bytes() == before
+    captured = capsys.readouterr()
+    assert not captured.out and "private" not in captured.err
+
+
 @pytest.mark.parametrize("failure", [OSError, PermissionError, NotImplementedError, None])
 def test_unavailable_replay_link_is_private_and_actionable(source, monkeypatch, capsys, failure):
     def deny(temporary, destination):
