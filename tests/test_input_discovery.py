@@ -230,3 +230,25 @@ def test_supported_alias_preserves_first_slot_and_distinct_file(tmp_path):
     alias.symlink_to(original)
     for paths in ([alias, other, alias, original], [original, other, alias]):
         assert expand_inputs(list(map(str, paths))) == [original, other]
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_codex_jsonl_alias_keeps_rollout_scannable(tmp_path, compressed):
+    import zstandard
+
+    target = tmp_path / ("rollout.jsonl.zst" if compressed else "rollout.jsonl")
+    data = (
+        b'{"type":"session_meta","payload":{"id":"example","cwd":"/repo"}}\n'
+        b'{"type":"response_item","payload":{"type":"function_call","call_id":"c",'
+        b'"name":"exec_command","arguments":{"cmd":"echo x > /outside"}}}\n'
+    )
+    target.write_bytes(zstandard.ZstdCompressor().compress(data) if compressed else data)
+    alias = tmp_path / "a.jsonl"
+    alias.hardlink_to(target)
+    assert expand_inputs([str(tmp_path)]) == [alias]
+    for paths in ([alias], expand_inputs([str(alias), str(target)]),
+                  discover_latest(source="codex", codex_dir=tmp_path)):
+        sessions, findings, warnings = analyze(paths)
+        assert not warnings
+        assert [s.session_id for s in sessions] == ["example"]
+        assert [f.rule for f in findings] == ["WRITE_OUTSIDE_WORKSPACE"]

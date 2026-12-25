@@ -130,9 +130,16 @@ class _FrameReader:
         return chunk
 
 
+def transcript_stream(raw, name):
+    # A .jsonl alias can win deduplication over the original .jsonl.zst.
+    if name.lower().endswith(".zst") or raw.peek(4).startswith(zstandard.FRAME_HEADER):
+        return _FrameReader(raw)
+    return raw
+
+
 def _codex_lines(path, session):
     with path.open("rb") as raw:
-        stream = _FrameReader(raw) if path.suffix == ".zst" else raw
+        stream = transcript_stream(raw, path.name)
         try:
             yield from numbered_lines(stream, session.parse_warnings)
         except (ParseError, zstandard.ZstdError):
