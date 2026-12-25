@@ -417,7 +417,9 @@ def report_to_sarif(report: dict[str, Any]) -> str:
             rule_ids.append(rule_id)
 
     sarif_rules: list[dict[str, Any]] = []
+    rule_index: dict[str, int] = {}
     for rule_id in rule_ids:
+        rule_index[rule_id] = len(sarif_rules)
         info = rules_by_id.get(rule_id)
         if info is None:
             sarif_rules.append({"id": rule_id})
@@ -449,15 +451,19 @@ def report_to_sarif(report: dict[str, Any]) -> str:
         excerpt = evidence.get("excerpt")
         if excerpt:
             message_parts.append(f"Excerpt: {excerpt}")
+        start_line = int(evidence["line"])
+        if start_line < 1:
+            start_line = 1
         result: dict[str, Any] = {
             "ruleId": finding["rule"],
+            "ruleIndex": rule_index[finding["rule"]],
             "level": _SARIF_LEVEL[finding["severity"]],
             "message": {"text": " ".join(message_parts)},
             "locations": [
                 {
                     "physicalLocation": {
                         "artifactLocation": {"uri": evidence["transcript"]},
-                        "region": {"startLine": int(evidence["line"])},
+                        "region": {"startLine": start_line},
                     }
                 }
             ],
@@ -472,6 +478,7 @@ def report_to_sarif(report: dict[str, Any]) -> str:
         fingerprint = finding.get("fingerprint")
         if fingerprint:
             result["properties"]["fingerprint"] = fingerprint
+            result["partialFingerprints"] = {"agentSoc/v1": fingerprint}
         tool = evidence.get("tool")
         if tool:
             result["properties"]["tool"] = tool
@@ -485,11 +492,14 @@ def report_to_sarif(report: dict[str, Any]) -> str:
         if related:
             result["relatedLocations"] = []
             for index, rel in enumerate(related):
+                rel_line = int(rel["line"])
+                if rel_line < 1:
+                    rel_line = 1
                 related_loc: dict[str, Any] = {
                     "id": index,
                     "physicalLocation": {
                         "artifactLocation": {"uri": rel["transcript"]},
-                        "region": {"startLine": int(rel["line"])},
+                        "region": {"startLine": rel_line},
                     },
                     "message": {"text": rel.get("excerpt", "") or rel.get("matched", "")},
                     "properties": {"locationKind": rel["location"]},
@@ -509,7 +519,7 @@ def report_to_sarif(report: dict[str, Any]) -> str:
                     "driver": {
                         "name": report["tool"]["name"],
                         "version": report["tool"]["version"],
-                        "informationUri": "https://github.com/cyntrisec/agent-soc",
+                        "informationUri": "https://github.com/cynkai/agent-soc",
                         "rules": sarif_rules,
                     }
                 },
