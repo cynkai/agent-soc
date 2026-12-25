@@ -246,31 +246,6 @@ def _summary(parser, argv):
     return code
 
 
-def _write_baseline_file(path: str, content: str, *, inputs: list[Path], other_outputs: list[str | None]) -> None:
-    destination = Path(path).expanduser().resolve()
-    for raw in other_outputs:
-        if raw is None:
-            continue
-        other = Path(raw).expanduser().resolve()
-        if destination == other:
-            raise ValueError("duplicate report")
-    if destination.exists() and not destination.is_file():
-        raise ValueError("invalid destination")
-    for inp in inputs:
-        try:
-            if destination.exists() and destination.samefile(inp):
-                raise ValueError("output collision")
-        except OSError:
-            continue
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    from .outputs import staged
-
-    with staged(destination) as (stream, temporary):
-        stream.write(content)
-        stream.close()
-        os.replace(temporary, destination)
-
-
 def _cmd_scan(args: argparse.Namespace) -> int:
     try:
         policy = _load_policy(args)
@@ -365,42 +340,31 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         )
     report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
 
-    if args.write_baseline:
-        try:
-            baseline_inputs = list(files)
-            if args.config:
-                baseline_inputs.append(Path(args.config).expanduser())
-            elif not args.no_config:
-                from .policy import discover_policy_paths
-                baseline_inputs.extend(discover_policy_paths())
-            _write_baseline_file(
-                args.write_baseline,
-                render_baseline(all_findings),
-                inputs=baseline_inputs,
-                other_outputs=[args.json_out, args.md_out, args.sarif_out],
-            )
-        except (OSError, ValueError, RuntimeError):
-            print("agent-soc: cannot write baseline. Choose a writable file "
-                  "separate from inputs and reports.", file=sys.stderr)
-            return EXIT_ERROR
     md = report_to_markdown(report)
     js = report_to_json(report)
     sarif = report_to_sarif(report) if (args.format == "sarif" or args.sarif_out is not None) else None
 
-    if args.json_out is not None or args.md_out is not None or args.sarif_out is not None:
+    if any(path is not None for path in (args.json_out, args.md_out, args.sarif_out, args.write_baseline)):
         try:
             inputs = list(files)
+            if args.baseline:
+                inputs.append(Path(args.baseline).expanduser())
             if args.config:
                 inputs.append(Path(args.config).expanduser())
             elif not args.no_config:
                 from .policy import discover_policy_paths
 
                 inputs.extend(discover_policy_paths())
-            if sarif is None:
-                sarif = report_to_sarif(report)
-            write_reports(inputs, [(args.json_out, js), (args.md_out, md), (args.sarif_out, sarif)])
+            outputs = [(args.json_out, js), (args.md_out, md)]
+            if args.sarif_out is not None:
+                assert sarif is not None
+                outputs.append((args.sarif_out, sarif))
+            if args.write_baseline is not None:
+                outputs.append((args.write_baseline, render_baseline(all_findings)))
+            write_reports(inputs, outputs)
         except (OSError, ValueError, RuntimeError):
-            print("agent-soc: cannot write reports. Choose distinct writable files "
+            kind = "baseline or reports" if args.write_baseline is not None else "reports"
+            print(f"agent-soc: cannot write {kind}. Choose distinct writable files "
                   "separate from inputs and configuration.", file=sys.stderr)
             return EXIT_ERROR
     if not args.quiet:
