@@ -87,14 +87,17 @@ const summary = document.querySelector('[role=status]');
 // Keep each bucket in timeline order for binary search and same-event navigation.
 const buckets = new Map();
 let badge = 0;
+let marks;
+let markedEvent;
 const records = findings.map((button,j) => {
   const {event, level} = button.dataset;
   if (event !== findings[j-1]?.dataset.event) badge = 0;
   button.dataset.badge = badge++;
   const row = rows[event];
+  if (event !== markedEvent) { marks = row.querySelectorAll('strong'); markedEvent = event; }
   // Only the masked tool label and this finding's own badge and advice.
   const tool = row.querySelector('small').nextSibling.textContent;
-  const mark = row.querySelectorAll('strong')[button.dataset.badge];
+  const mark = marks[button.dataset.badge];
   const text = [button.textContent, tool, mark.textContent, mark.nextElementSibling.textContent];
   return {button, level, status: row.dataset.status, text: text.join(' ').toLowerCase()};
 });

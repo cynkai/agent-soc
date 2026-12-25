@@ -349,3 +349,149 @@ def test_adversarial_replay_has_no_script_injection_or_external_resources(tmp_pa
     assert 'Other tool' in page
     assert 'Read · file 1' in page
     assert 'Command · git' in page
+
+
+def test_render_many_events_linear_output_and_masked_long_fields(monkeypatch):
+    import io, time
+    from agent_soc import replay
+    from agent_soc.models import Session, ToolCall
+
+    long = "SECRET=" + ("A" * 20000) + " token=AKIAIOSFODNN7EXAMPLE"
+    session = Session("s", "s.jsonl", cwd="/project")
+    for i in range(2000):
+        session.tool_calls.append(ToolCall(
+            "claude-code", "s.jsonl", i + 1, i + 1, "Bash",
+            {"command": f"echo {long} {i}"},
+            outcome="completed",
+        ))
+
+    # Isolate replay rendering from rule-scanning cost; this test guards replay output/size.
+    monkeypatch.setattr(replay, "run_rules", lambda sessions, policy: [])
+    out = io.StringIO()
+    start = time.perf_counter()
+    replay.render_into(out, [session])
+    elapsed = time.perf_counter() - start
+    page = out.getvalue()
+
+    assert elapsed < 5
+    assert page.count("<small>S1 / L") == 2000
+    assert len(page) < 2_500_000
+    # Long raw fields must not be embedded/mirrored into the replay HTML.
+    assert "A" * 200 not in page
+    assert "AKIAIOSFODNN7EXAMPLE" not in page
+    assert "SECRET=" not in page
+    assert "default-src 'none'" in page
+
+
+def test_render_many_findings_per_event_is_bounded(monkeypatch):
+    import io, time
+    from agent_soc import replay
+    from agent_soc.models import Session, ToolCall, Finding, Evidence, Severity
+
+    session = Session("s", "s.jsonl", cwd="/project")
+    session.tool_calls.append(ToolCall(
+        "claude-code", "s.jsonl", 1, 1, "Bash", {"command": "echo hi"}, outcome="completed",
+    ))
+
+    def fake_run_rules(sessions, policy):
+        return [
+            Finding(
+                rule="SECRET_IN_COMMAND", severity=Severity.HIGH,
+                category="secret-exposure", title="t", description="d",
+                evidence=Evidence(path="s.jsonl", line=1, location="command",
+                                  tool="Bash", session_id=None, excerpt="x",
+                                  matched="AKIAIOSFODNN7EXAMPLE"),
+                remediation="r", confidence="medium", related=[], finding_id="",
+            )
+            for _ in range(1200)
+        ]
+
+    monkeypatch.setattr(replay, "run_rules", fake_run_rules)
+    out = io.StringIO()
+    start = time.perf_counter()
+    replay.render_into(out, [session])
+    elapsed = time.perf_counter() - start
+    page = out.getvalue()
+
+    assert elapsed < 5
+    assert page.count("<strong>HIGH · SECRET_IN_COMMAND · L1</strong>") == 1200
+    assert page.count('data-event="0"') == 1200
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="optional JS runtime")
+def test_controls_many_findings_per_event_no_quadratic_dom_scan(monkeypatch, tmp_path):
+    import io
+    from agent_soc import replay
+    from agent_soc.models import Session, ToolCall, Finding, Evidence, Severity
+
+    session = Session("s", "s.jsonl", cwd="/project")
+    session.tool_calls.extend([
+        ToolCall("claude-code", "s.jsonl", 1, 1, "Bash", {"command": "echo one"}, outcome="completed"),
+        ToolCall("claude-code", "s.jsonl", 2, 2, "Bash", {"command": "echo two"}, outcome="completed"),
+    ])
+
+    def fake_run_rules(sessions, policy):
+        findings = []
+        for _ in range(300):
+            findings.append(Finding(
+                rule="SECRET_IN_COMMAND", severity=Severity.HIGH,
+                category="secret-exposure", title="t", description="d",
+                evidence=Evidence(path="s.jsonl", line=1, location="command",
+                                  tool="Bash", session_id=None, excerpt="x",
+                                  matched="AKIAIOSFODNN7EXAMPLE"),
+                remediation="r", confidence="medium", related=[], finding_id="",
+            ))
+        findings.append(Finding(
+            rule="DESTRUCTIVE_RM", severity=Severity.HIGH,
+            category="destructive-command", title="t", description="d",
+            evidence=Evidence(path="s.jsonl", line=2, location="command",
+                              tool="Bash", session_id=None, excerpt="rm -rf /tmp/x",
+                              matched="rm -rf"),
+            remediation="r", confidence="medium", related=[], finding_id="",
+        ))
+        return findings
+
+    monkeypatch.setattr(replay, "run_rules", fake_run_rules)
+    out = io.StringIO()
+    replay.render_into(out, [session])
+    page = out.getvalue()
+    script = page.split("<script>")[1].split("</script>")[0]
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert');
+let qsaCalls = 0;
+let tick;
+let delay;
+const setTimeout = (fn,ms) => { delay=ms; return tick=fn; };
+const clearTimeout = () => tick = null;
+const makeStrong = (text) => ({style:{}, textContent:text, nextElementSibling:{textContent:'advice'}});
+const events = Array.from({length:2}, (_,i) => ({
+    dataset:{status:'completed'},
+    querySelectorAll(sel){
+      qsaCalls++;
+      if (sel === 'strong') return Array.from({length: i===0 ? 300 : 1}, (_,k)=>makeStrong('rule'+k));
+      return [];
+    },
+    focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){}, querySelector(key){return key==='small'?{nextSibling:{textContent:'echo'}}:null},
+    getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
+  }));
+const buttons = [];
+for (let i=0;i<300;i++) buttons.push({focus(){document.activeElement=this},attrs:{}, dataset:{event:'0',level:'high'}, setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}});
+buttons.push({focus(){document.activeElement=this},attrs:{}, dataset:{event:'1',level:'high'}, setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}});
+const document = {
+  createElement: () => ({}),
+  querySelector: () => ({value:'',options:[{value:'',textContent:'All'}],after(b){document.back=b},focus(){document.activeElement=this},
+    setAttribute(k,v){this[k]=v},replaceChildren(...nodes){this.nodes=nodes},getBoundingClientRect(){return {top:0}}}),
+  querySelectorAll: selector => selector === 'details button' ? [] :
+    [buttons,events].map(children=>({content:{children}}))
+};
+""" + script + r"""
+// 301 findings across 2 events should not trigger one querySelectorAll('strong') per finding.
+assert(qsaCalls <= 10, 'querySelectorAll calls during init: ' + qsaCalls);
+assert.equal(records.length, 301);
+assert.equal(visible.length, 301);
+query.value = 'nosuchmatch';
+query.oninput();
+assert.equal(visible.length, 0);
+reset.onclick();
+assert.equal(visible.length, 301);
+"""], check=True)
