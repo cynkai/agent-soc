@@ -27,6 +27,7 @@ from .engine import (
     expand_inputs,
 )
 from .models import Severity
+from .parsers.bounded import LIMIT_WARNING
 from .policy import Policy
 from .redact import mask_credentials
 from .report import (
@@ -139,6 +140,8 @@ def _scan_paths(paths: list[str], args: dict[str, Any]) -> str:
     diagnostics = ScanDiagnostics()
     sessions, findings, load_warnings = analyze(paths, policy, diagnostics=diagnostics)
     if not sessions:
+        if diagnostics.read_limit:
+            raise ValueError(f"{LIMIT_WARNING} exceeded. No supported transcripts could be parsed.")
         if load_warnings:
             detail = f"{len(load_warnings)} file(s) could not be parsed"
         else:
