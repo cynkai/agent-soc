@@ -85,15 +85,25 @@ _GENERIC_CREDENTIAL_RE = re.compile(
 # larger underscore-delimited key (e.g. aws_secret_access_key). The left
 # boundary allows underscores so the keyword can match mid-token, but the full
 # key must still look like a secret field name.
-_COMPOUND_CREDENTIAL_RE = re.compile(
+#
+# This is intentionally split into "find a key token" + "validate suffix" in
+# Python. A single regex with a nested [a-z0-9]+(?:[_-][a-z0-9]+)* prefix
+# before the keyword alternation backtracks catastrophically on adversarial
+# underscore-heavy tokens (e.g. a_a_a_a_...=value).
+_COMPOUND_CREDENTIAL_KEY_RE = re.compile(
     r"(?i)(?P<key_quote>[\"']?)(?<![A-Za-z0-9])"
-    r"[a-z0-9]+(?:[_-][a-z0-9]+)*(?:[_-](?:secret[_-]?access[_-]?key|secret[_-]?key|access[_-]?key"
-    r"|api[_-]?key|api[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token"
-    r"|private[_-]?token|session[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret"
-    r"|password|passwd|pwd|secret|token|credential|credentials))"
+    r"(?P<key>[a-z0-9][a-z0-9_-]{0,200})"
     r"(?![A-Za-z0-9])(?P=key_quote)\s*[:=]\s*"
+)
+_COMPOUND_CREDENTIAL_VALUE_RE = re.compile(
     r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
     r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
+)
+_COMPOUND_SECRET_SUFFIX_RE = re.compile(
+    r"(?i)(?:^|[_-])(?:secret[_-]?access[_-]?key|secret[_-]?key|access[_-]?key"
+    r"|api[_-]?key|api[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token"
+    r"|private[_-]?token|session[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret"
+    r"|password|passwd|pwd|secret|token|credential|credentials)$"
 )
 
 _AUTHORIZATION_RE = re.compile(
@@ -106,11 +116,27 @@ def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity]]:
     for header in _AUTHORIZATION_RE.finditer(text):
         start, end = header.span(1)
         yield start, end, "authorization", Severity.HIGH
-    for regex in (_GENERIC_CREDENTIAL_RE, _COMPOUND_CREDENTIAL_RE):
-        for assignment in regex.finditer(text):
-            start, end = assignment.span(assignment.lastindex)
-            if end - start >= 8:
-                yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM
+    for assignment in _GENERIC_CREDENTIAL_RE.finditer(text):
+        start, end = assignment.span(assignment.lastindex)
+        if end - start >= 8:
+            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM
+    # Compound keys are validated in Python (not a single backtracking regex)
+    # so hostile underscore-heavy tokens cannot cause catastrophic backtracking.
+    for key_match in _COMPOUND_CREDENTIAL_KEY_RE.finditer(text):
+        key = key_match.group("key")
+        if "_" not in key and "-" not in key:
+            continue
+        if not _COMPOUND_SECRET_SUFFIX_RE.search(key):
+            continue
+        value_match = _COMPOUND_CREDENTIAL_VALUE_RE.match(text, key_match.end())
+        if not value_match:
+            continue
+        group = value_match.lastgroup
+        if group is None:
+            continue
+        start, end = value_match.span(group)
+        if end - start >= 8:
+            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM
 
 
 _PEM_MARKER_RE = re.compile(
@@ -316,6 +342,30 @@ def _mask_assignment(match: re.Match[str]) -> str:
     return prefix + "[REDACTED:credential]" + suffix
 
 
+def _mask_compound_credentials(text: str) -> str:
+    out: list[str] = []
+    cursor = 0
+    for key_match in _COMPOUND_CREDENTIAL_KEY_RE.finditer(text):
+        key = key_match.group("key")
+        if "_" not in key and "-" not in key:
+            continue
+        if not _COMPOUND_SECRET_SUFFIX_RE.search(key):
+            continue
+        value_match = _COMPOUND_CREDENTIAL_VALUE_RE.match(text, key_match.end())
+        if not value_match or value_match.lastgroup is None:
+            continue
+        start, end = value_match.span(value_match.lastgroup)
+        if end - start < 8:
+            continue
+        out.append(text[cursor:start])
+        out.append("[REDACTED:credential]")
+        cursor = end
+    if not out:
+        return text
+    out.append(text[cursor:])
+    return "".join(out)
+
+
 def mask_credentials(snippet: str) -> str:
     """Mask credential shapes without truncating or normalizing metadata."""
     snippet = _mask_pem_blocks(snippet)
@@ -328,7 +378,7 @@ def mask_credentials(snippet: str) -> str:
             lambda m, name=pattern.name: f"[REDACTED:{name}]", snippet
         )
     snippet = _GENERIC_CREDENTIAL_RE.sub(_mask_assignment, snippet)
-    snippet = _COMPOUND_CREDENTIAL_RE.sub(_mask_assignment, snippet)
+    snippet = _mask_compound_credentials(snippet)
     return snippet
 
 
