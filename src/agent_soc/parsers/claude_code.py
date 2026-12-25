@@ -23,7 +23,7 @@ import zstandard
 from ..models import Session
 from .bounded import lines, numbered_lines
 from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
-from .agents import _FrameReader
+from .agents import transcript_stream
 
 
 def _decode_json(raw: str) -> tuple[Any, str | None]:
@@ -94,7 +94,7 @@ def detect_claude_code(path: str | os.PathLike[str]) -> bool:
         return False
     try:
         with p.open("rb") as fh:
-            stream = _FrameReader(fh) if name.endswith(".jsonl.zst") else fh
+            stream = transcript_stream(fh, name)
             checked = 0
             for line in lines(stream, []):
                 line = line.strip()
@@ -149,7 +149,7 @@ class ClaudeCodeParser:
             raise ParseError(f"cannot read transcript {p}: {exc}") from exc
 
         with fh:
-            stream = _FrameReader(fh) if name.endswith(".jsonl.zst") else fh
+            stream = transcript_stream(fh, name)
             try:
                 record_iter = numbered_lines(stream, session.parse_warnings)
             except (ParseError, zstandard.ZstdError) as exc:
