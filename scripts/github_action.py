@@ -340,6 +340,8 @@ def main(
         inputs = parse_inputs(env)
     except InputError as exc:
         print(f"agent-soc action: {exc}", file=err)
+        # Never interpolate unvalidated inputs into the Markdown summary.
+        publish(env, empty_counts(), "unavailable", EXIT_ERROR)
         return EXIT_ERROR
 
     def launch_error(program: str) -> int:

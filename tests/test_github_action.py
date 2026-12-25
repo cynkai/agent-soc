@@ -417,24 +417,38 @@ def test_main_requires_path_when_changed_disabled(tmp_path: Path) -> None:
     assert "Failed" in summary.read_text()
 
 
-def test_main_rejects_bad_input_without_publishing(tmp_path: Path) -> None:
+def test_bad_input_after_success_appends_safe_failure(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
     output = tmp_path / "output"
     summary = tmp_path / "summary"
+    env = {
+        "GITHUB_WORKSPACE": str(tmp_path),
+        "INPUT_PATH": str(FIXTURES / "claude_code_clean.jsonl"),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(summary),
+    }
+    assert action.main(env=env, run=run_cli) == action.EXIT_OK
+    assert outputs(output)["sessions"] == "1"
+    previous_output = output.read_text()
+    previous_summary = summary.read_text()
+    assert "Passed" in previous_summary
+
     err = io.StringIO()
     code = action.main(
-        env={
-            "INPUT_FAIL_ON": "severe",
-            "GITHUB_OUTPUT": str(output),
-            "GITHUB_STEP_SUMMARY": str(summary),
-        },
+        env={**env, "INPUT_FAIL_ON": "severe\nprivate-marker"},
         run=lambda *args, **kwargs: pytest.fail("must not run"),
-        out=io.StringIO(),
         err=err,
     )
     assert code == action.EXIT_ERROR
     assert "fail-on must be one of" in err.getvalue()
-    assert not output.exists()
-    assert not summary.exists()
+    assert output.read_text().startswith(previous_output)
+    assert outputs(output) == action.output_values(action.empty_counts(), action.EXIT_ERROR)
+    assert summary.read_text().startswith(previous_summary)
+    current = summary.read_text()[len(previous_summary):]
+    assert "Failed" in current and "(exit 1)" in current
+    assert "| Coverage | incomplete |" in current
+    assert "| Sessions | 0 |" in current
+    assert "private-marker" not in current + output.read_text() + err.getvalue()
 
 
 def test_main_publishes_when_changed_session_discovery_fails(tmp_path: Path) -> None:
