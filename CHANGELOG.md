@@ -19,6 +19,15 @@ safe.
   `relaxed`, or `strict`) as the lowest-precedence policy layer; explicit and
   discovered config still override preset values and CLI overrides still apply.
 
+### Fixed
+
+- Attribute the calls of a forked Codex subagent to that subagent instead of
+  its parent, and report the parent history copied into its file only once when
+  the parent's own file is part of the scan.
+- Keep evidence line numbers correct after records that cannot be decoded.
+- Report input over the read limit as a skipped file instead of crashing when
+  no record fits within the limit.
+
 ## 0.3.0 - 2026-12-24
 
 ### Fixed
