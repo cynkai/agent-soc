@@ -47,8 +47,8 @@ inputs:
     default: ""
   config:
     description: >-
-      Policy TOML file to apply. Empty ignores any .agent-soc.toml in the
-      repository so a changed policy cannot silently weaken the gate.
+      Policy TOML file to apply. Empty ignores discovered global and project
+      policy files so a changed policy cannot silently weaken the gate.
     required: false
     default: ""
   strict-coverage:

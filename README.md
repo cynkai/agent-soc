@@ -308,7 +308,16 @@ fixture expecting exit `0` and the suspicious fixture expecting exit `2`.
 
 ## Policy configuration
 
-Optional `.agent-soc.toml` in the current directory (or `--config FILE`):
+Optional policy files are discovered automatically:
+
+- Global: `$XDG_CONFIG_HOME/agent-soc/config.toml` (or `~/.config/agent-soc/config.toml`)
+- Project: `.agent-soc.toml` in the current directory
+
+When both exist, project values override global values by key (`severity_overrides`
+are also replaced by key, so a project can clear or replace a global override).
+Conflicting cross-source settings (for example a rule disabled globally but
+severity-overridden by the project) resolve in favor of the higher-precedence
+source.
 
 ```toml
 # Allowed write root; defaults to the transcript's recorded cwd
@@ -330,16 +339,19 @@ min_severity = "low"
 DESTRUCTIVE_RM = "medium"
 ```
 
-`--config FILE` selects a single policy without merging it with the local file.
-`--no-config` skips automatic discovery only, so an explicit `--config` still
-applies in either argument order. After the file passes validation, a nonempty
-`--workspace` and an explicit `--min-severity` override their respective fields.
+`--config FILE` selects a single policy without merging it with discovered
+global/project files. `--no-config` skips automatic discovery only, so an
+explicit `--config` still applies in either argument order. After the file
+passes validation, a nonempty `--workspace` and an explicit `--min-severity`
+override their respective fields.
 
 An empty workspace string uses the transcript cwd. Severity values are
 `info`, `low`, `medium`, `high`, or `critical`. Invalid TOML, unknown top-level
-keys, wrong field types and invalid severities stop the scan with exit code 1,
-even for fields overridden on the command line. Normal scans report config
-errors on stderr. `--summary` suppresses diagnostics and returns zero counts.
+keys, unknown rule IDs, empty list entries, duplicate `disable_rules`, conflicting
+disable/override settings, wrong field types and invalid severities stop the scan
+with exit code 1, even for fields overridden on the command line. Normal scans
+report config errors on stderr. `--summary` suppresses diagnostics and returns
+zero counts.
 
 ## How it works
 

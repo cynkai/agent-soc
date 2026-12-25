@@ -48,11 +48,15 @@ _SOURCE_LABEL = {
 
 def _load_policy(args: argparse.Namespace) -> Policy:
     config_path = getattr(args, "config", None)
-    if config_path is None and not getattr(args, "no_config", False):
-        candidate = Path(".agent-soc.toml")
-        if candidate.is_file():
-            config_path = str(candidate)
-    policy = load_policy(config_path)
+    if config_path is not None:
+        # Explicit config is a single source; do not merge with discovered files.
+        policy = load_policy(config_path)
+    elif getattr(args, "no_config", False):
+        policy = Policy()
+    else:
+        from .policy import load_discovered_policies
+
+        policy = load_discovered_policies()
     if getattr(args, "workspace", None):
         policy.workspace = args.workspace
     if getattr(args, "min_severity", None):
@@ -299,8 +303,10 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             inputs = list(files)
             if args.config:
                 inputs.append(Path(args.config).expanduser())
-            elif not args.no_config and Path(".agent-soc.toml").is_file():
-                inputs.append(Path(".agent-soc.toml"))
+            elif not args.no_config:
+                from .policy import discover_policy_paths
+
+                inputs.extend(discover_policy_paths())
             write_reports(inputs, [(args.json_out, js), (args.md_out, md)])
         except (OSError, ValueError, RuntimeError):
             print("agent-soc: cannot write reports. Choose distinct writable files "
@@ -445,10 +451,11 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument(
         "--config",
         default=None,
-        help="policy TOML file (default: ./.agent-soc.toml if present)",
+        help="policy TOML file (explicit single source; default: discovered global/project policy)",
     )
     scan.add_argument(
-        "--no-config", action="store_true", help="skip policy discovery (explicit --config still applies)"
+        "--no-config", action="store_true",
+        help="skip global/project policy discovery (explicit --config still applies)"
     )
     scan.add_argument(
         "--min-severity",
