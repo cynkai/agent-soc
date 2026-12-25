@@ -413,17 +413,18 @@ def _sarif_uri(path: str) -> str:
 def report_to_sarif(report: dict[str, Any]) -> str:
     """Render a masked agent-soc report as SARIF 2.1.0 JSON."""
     rules_by_id = {r.id: r for r in RULES}
-    rule_ids: list[str] = []
-    seen: set[str] = set()
+    # SARIF has one security score per rule. Use the highest remaining
+    # result severity after policy overrides, filters and baseline suppression.
+    highest: dict[str, Severity] = {}
     for finding in report.get("findings", []):
         rule_id = finding["rule"]
-        if rule_id not in seen:
-            seen.add(rule_id)
-            rule_ids.append(rule_id)
+        severity = Severity(finding["severity"])
+        if rule_id not in highest or severity.rank > highest[rule_id].rank:
+            highest[rule_id] = severity
 
     sarif_rules: list[dict[str, Any]] = []
     rule_index: dict[str, int] = {}
-    for rule_id in rule_ids:
+    for rule_id, severity in highest.items():
         rule_index[rule_id] = len(sarif_rules)
         info = rules_by_id.get(rule_id)
         if info is None:
@@ -440,7 +441,7 @@ def report_to_sarif(report: dict[str, Any]) -> str:
                 "properties": {
                     "category": info.category,
                     "defaultSeverity": info.default_severity.value,
-                    "security-severity": _SARIF_SECURITY_SEVERITY[info.default_severity.value],
+                    "security-severity": _SARIF_SECURITY_SEVERITY[severity.value],
                     "tags": ["security", info.category],
                 },
             }
