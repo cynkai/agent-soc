@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import re
 
 from ..models import Session, ToolCall
+
+_ISO_FRAC_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})\.(\d+)(.*)$")
 
 
 @dataclass(slots=True)
@@ -135,6 +138,11 @@ def parse_timestamp(value: object) -> datetime | None:
     normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     if "T" not in normalized and " " in normalized:
         normalized = normalized.replace(" ", "T", 1)
+    # Python 3.10 fromisoformat only accepts 3 or 6 fractional digits.
+    frac_match = _ISO_FRAC_RE.match(normalized)
+    if frac_match:
+        head, frac, tail = frac_match.groups()
+        normalized = f"{head}.{(frac + '000000')[:6]}{tail}"
     try:
         dt = datetime.fromisoformat(normalized)
     except ValueError:

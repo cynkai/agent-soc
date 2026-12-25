@@ -201,8 +201,8 @@ safe.
   produce a conservative alert or keep a raw suffix.
 - Workspace scope is inferred, network findings are command-level, and
   correlation is order-based.
-- OpenCode support parses only the legacy `session`/`part` tables; newer
-  `session_v2`/`session_part` tables are not parsed yet. Live OpenCode reads
+- OpenCode support parses legacy `session`/`part` tables and newer
+  `session_v2`/`session_message`/`session_part` tables. Live OpenCode reads
   with WAL or journal sidecars are best-effort and may race a concurrent
   writer.
 - JSONL limits can leave large sessions partially scanned.

@@ -124,3 +124,16 @@ def test_session_listing_and_report_are_deterministic_under_varied_tz_locale(tmp
     monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
     rows2 = list_sessions(tmp_path)
     assert rows2 == rows
+
+
+def test_parse_timestamp_accepts_arbitrary_fractional_digits():
+    from datetime import timezone
+    from agent_soc.parsers.base import parse_timestamp, timestamp_sort_key
+
+    dt1 = parse_timestamp("2023-11-14T22:13:20.5Z")
+    dt2 = parse_timestamp("2023-11-14T22:13:20.50Z")
+    dt3 = parse_timestamp("2023-11-14T22:13:21Z")
+    assert dt1 is not None and dt1 == dt2
+    assert dt1.tzinfo == timezone.utc
+    assert timestamp_sort_key("2023-11-14T22:13:20.5Z") < timestamp_sort_key("2023-11-14T22:13:21Z")
+    assert dt3 is not None and dt1 < dt3
