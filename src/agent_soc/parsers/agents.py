@@ -15,8 +15,16 @@ from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 
 def _object(value):
     if isinstance(value, (str, bytes, bytearray, memoryview)):
+        raw = value
+        if isinstance(raw, memoryview):
+            raw = raw.tobytes()
+        if isinstance(raw, (bytes, bytearray)):
+            if raw.startswith(b"\xef\xbb\xbf"):
+                raw = raw[3:]
+        elif isinstance(raw, str) and raw.startswith("\ufeff"):
+            raw = raw[1:]
         try:
-            value = json.loads(value)
+            value = json.loads(raw)
         except (ValueError, RecursionError):
             # Invalid JSON and pathologically nested JSON are both just
             # unreadable records; neither may abort the scan.

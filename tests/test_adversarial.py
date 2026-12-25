@@ -190,23 +190,36 @@ def test_pathological_glob_like_paths_are_handled(tmp_path: Path, make_transcrip
 # ---------------------------------------------------------------------------
 
 
-def test_invalid_utf8_in_claude_transcript_is_replaced(tmp_path: Path) -> None:
+def test_invalid_utf8_in_claude_transcript_is_reported_not_silently_mutated(tmp_path: Path) -> None:
     record = json.dumps(
         _assistant(_tool_use(data={"command": "echo hi"}))
     ).encode("utf-8")
     path = tmp_path / "bad.jsonl"
-    path.write_bytes(record.replace(b"echo hi", b"echo \xff\xfe") + b"\n")
+    # A valid record after the malformed one must still be scanned.
+    good = json.dumps(
+        _assistant(_tool_use(name="Bash", data={"command": "echo ok"}, call_id="t2"), sid="s1"),
+    ).encode("utf-8")
+    path.write_bytes(record.replace(b"echo hi", b"echo \xff\xfe") + b"\n" + good + b"\n")
     session = ClaudeCodeParser().parse(path)
-    assert len(session.tool_calls) == 1
-    assert "\ufffd" in session.tool_calls[0].tool_input["command"]
+    assert [c.tool_use_id for c in session.tool_calls] == ["t2"]
+    assert session.tool_calls[0].tool_input["command"] == "echo ok"
+    assert any("invalid UTF-8 bytes; record skipped" in w for w in session.parse_warnings)
+    assert all("\ufffd" not in w for w in session.parse_warnings)
 
 
-def test_invalid_utf8_in_codex_transcript_is_replaced(tmp_path: Path) -> None:
+def test_invalid_utf8_in_codex_transcript_is_reported_not_silently_mutated(tmp_path: Path) -> None:
     path = tmp_path / "rollout.jsonl"
-    path.write_bytes(b'{"type":"session_meta","payload":{"id":"s","cwd":"/w\xff"}}\n')
+    path.write_bytes(
+        b'{"type":"session_meta","payload":{"id":"s","cwd":"/workspace"}}\n'
+        b'{"type":"response_item","timestamp":"2026-01-01T00:00:01Z","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":{"cmd":"echo \xff"}}}\n'
+        b'{"type":"response_item","timestamp":"2026-01-01T00:00:02Z","payload":{"type":"function_call","name":"exec_command","call_id":"c2","arguments":{"cmd":"echo ok"}}}\n'
+        b'{"type":"response_item","timestamp":"2026-01-01T00:00:03Z","payload":{"type":"function_call_output","call_id":"c2","output":"ok"}}\n'
+    )
     sessions, _, _ = analyze([path])
     assert len(sessions) == 1 and sessions[0].session_id == "s"
-    assert "\ufffd" in (sessions[0].cwd or "")
+    assert [c.tool_use_id for c in sessions[0].tool_calls] == ["c2"]
+    assert sessions[0].tool_calls[0].result_text == "ok"
+    assert any("invalid UTF-8 bytes; record skipped" in w for w in sessions[0].parse_warnings)
 
 
 def test_lone_surrogates_stay_out_of_rendered_reports(tmp_path: Path) -> None:
@@ -359,13 +372,19 @@ def test_truncated_zst_is_skipped_with_warning(tmp_path: Path) -> None:
     assert any("invalid or unreadable" in warning for warning in warnings)
 
 
-def test_valid_zst_with_invalid_utf8_payload_is_parsed(tmp_path: Path) -> None:
+def test_valid_zst_with_invalid_utf8_payload_is_reported_not_treated_as_corrupt_zst(tmp_path: Path) -> None:
     path = tmp_path / "rollout.jsonl.zst"
-    payload = b'{"type":"session_meta","payload":{"id":"s","cwd":"/w\xff"}}\n'
-    path.write_bytes(zstandard.compress(payload))
+    # Valid zstd container, but the decoded line contains invalid UTF-8 bytes.
+    good = b'{"type":"session_meta","payload":{"id":"s","cwd":"/workspace"}}\n'
+    bad = b'{"type":"response_item","timestamp":"2026-01-01T00:00:01Z","payload":{"type":"function_call","name":"exec_command","call_id":"c1","arguments":{"cmd":"echo \xff"}}}\n'
+    good2 = b'{"type":"response_item","timestamp":"2026-01-01T00:00:02Z","payload":{"type":"function_call","name":"exec_command","call_id":"c2","arguments":{"cmd":"echo ok"}}}\n'
+    good3 = b'{"type":"response_item","timestamp":"2026-01-01T00:00:03Z","payload":{"type":"function_call_output","call_id":"c2","output":"ok"}}\n'
+    path.write_bytes(zstandard.compress(good + bad + good2 + good3))
     sessions, _, warnings = analyze([path])
     assert len(sessions) == 1 and sessions[0].session_id == "s"
-    assert not warnings
+    assert [c.tool_use_id for c in sessions[0].tool_calls] == ["c2"]
+    assert not any("zstd" in w.lower() or "compressed" in w.lower() for w in warnings)
+    assert any("invalid UTF-8 bytes; record skipped" in w for w in sessions[0].parse_warnings)
 
 
 # ---------------------------------------------------------------------------
