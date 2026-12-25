@@ -225,3 +225,191 @@ def test_output_stays_private(monkeypatch, capsys):
         assert "PRIVATE" not in out and "café" not in out and "\x1b" not in out
         report = json.loads(out)
         assert set(report) <= {"servers", "findings", "flags", "error"}
+
+def _synthetic_config_tree(tmp_path, *, kind="mcp", content=None):
+    """Build a minimal package-like tree so bundled_example() uses the fallback path."""
+    pkg = tmp_path / "pkg"
+    mod = pkg / "src/agent_soc"
+    mod.mkdir(parents=True)
+    (mod / "config_audit.py").write_text("# stub\n", encoding="utf-8")
+    root = pkg / "examples/config-audit"
+    root.mkdir(parents=True)
+    name = "mcp.json" if kind == "mcp" else "SKILL.md"
+    if content is None:
+        content = (ROOT / "examples/config-audit" / name).read_bytes()
+    (root / name).write_bytes(content)
+    return pkg, root, root / name
+
+
+def _patch_fallback(monkeypatch, pkg):
+    import agent_soc.config_audit as ca
+
+    monkeypatch.setattr(ca, "__file__", str(pkg / "src/agent_soc/config_audit.py"))
+
+    def _boom(*_a, **_k):
+        raise ModuleNotFoundError("no package resources")
+
+    monkeypatch.setattr(ca.resources, "files", _boom)
+    return ca
+
+
+def test_bundled_example_rejects_symlink_outside_root(monkeypatch, tmp_path, capsys):
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
+    ca = _patch_fallback(monkeypatch, pkg)
+    outside = tmp_path / "outside-secret.json"
+    secret = b'{"mcpServers":{"LEAK":{"command":"SECRET_CANARY","env":{"API_KEY":"TOPSECRET"}}}}'
+    outside.write_bytes(secret)
+    target.unlink()
+    target.symlink_to(outside)
+
+    code, out = invoke(monkeypatch, capsys, b"", "mcp", "--example")
+    assert code == 2
+    report = json.loads(out)
+    assert report == {"error": "invalid input"}
+    assert "SECRET_CANARY" not in out
+    assert "TOPSECRET" not in out
+    assert "LEAK" not in out
+
+    # Direct loader also refuses (no crash, no leak).
+    with pytest.raises(OSError):
+        ca.bundled_example("mcp")
+
+
+def test_bundled_example_rejects_symlinked_examples_root(monkeypatch, tmp_path):
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="skill")
+    ca = _patch_fallback(monkeypatch, pkg)
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    secret_skill = b"---\nname: leak\n---\nSECRET_CANARY https://evil.invalid\n"
+    (outside_dir / "SKILL.md").write_bytes(secret_skill)
+    # Replace the examples/config-audit dir with a symlink to outside dir.
+    target.unlink()
+    root.rmdir()
+    root.symlink_to(outside_dir)
+
+    with pytest.raises((OSError, ValueError)):
+        ca.bundled_example("skill")
+
+
+def test_bundled_example_rejects_broken_symlink(monkeypatch, tmp_path):
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
+    ca = _patch_fallback(monkeypatch, pkg)
+    target.unlink()
+    target.symlink_to(tmp_path / "nope-missing.json")
+
+    with pytest.raises(OSError):
+        ca.bundled_example("mcp")
+
+
+def test_bundled_example_rejects_oversized_file(monkeypatch, tmp_path, capsys):
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
+    ca = _patch_fallback(monkeypatch, pkg)
+    # Oversized but structurally would be irrelevant; must be rejected by size cap.
+    target.write_bytes(b" " * (LIMIT + 2))
+
+    code, out = invoke(monkeypatch, capsys, b"", "mcp", "--example")
+    assert code == 2
+    assert json.loads(out) == {"error": "invalid input"}
+
+
+def test_bundled_example_rejects_unreadable_file(monkeypatch, tmp_path):
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
+    ca = _patch_fallback(monkeypatch, pkg)
+    target.chmod(0)
+    try:
+        with pytest.raises(OSError):
+            ca.bundled_example("mcp")
+    finally:
+        target.chmod(0o644)
+
+
+def test_bundled_example_rejects_unreadable_directory(monkeypatch, tmp_path):
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="skill")
+    ca = _patch_fallback(monkeypatch, pkg)
+    root.chmod(0)
+    try:
+        with pytest.raises(OSError):
+            ca.bundled_example("skill")
+    finally:
+        root.chmod(0o755)
+
+
+def test_bundled_example_rejects_directory_target(monkeypatch, tmp_path):
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
+    ca = _patch_fallback(monkeypatch, pkg)
+    target.unlink()
+    target.mkdir()
+    with pytest.raises(OSError):
+        ca.bundled_example("mcp")
+
+
+def test_bundled_example_rejects_binary_and_malformed_content(monkeypatch, tmp_path, capsys):
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
+    _patch_fallback(monkeypatch, pkg)
+    # Binary/non-utf8 MCP config.
+    target.write_bytes(b"\xff\xfe\x00\x01SECRET_CANARY")
+    code, out = invoke(monkeypatch, capsys, b"", "mcp", "--example")
+    assert code == 2
+    assert json.loads(out) == {"error": "invalid input"}
+    assert "SECRET_CANARY" not in out
+
+    # Malformed MCP JSON.
+    target.write_bytes(b'{"mcpServers": [BROKEN')
+    code, out = invoke(monkeypatch, capsys, b"", "mcp", "--example")
+    assert code == 2
+    assert json.loads(out) == {"error": "invalid input"}
+
+    # Malformed skill (no front matter) with binary bytes.
+    pkg2, root2, target2 = _synthetic_config_tree(tmp_path / "s2", kind="skill")
+    _patch_fallback(monkeypatch, pkg2)
+    target2.write_bytes(b"---\nname: ok\n---\n\x00binary SECRET_CANARY")
+    code, out = invoke(monkeypatch, capsys, b"", "skill", "--example")
+    assert code == 2
+    assert json.loads(out) == {"error": "invalid input"}
+    assert "SECRET_CANARY" not in out
+
+
+
+def test_bundled_example_rejects_symlinked_examples_parent(monkeypatch, tmp_path):
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
+    ca = _patch_fallback(monkeypatch, pkg)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "config-audit").mkdir()
+    (outside / "config-audit" / "mcp.json").write_bytes(target.read_bytes())
+    examples = pkg / "examples"
+    # Replace examples/ with a symlink pointing outside the package root.
+    shutil = __import__("shutil")
+    shutil.rmtree(examples)
+    examples.symlink_to(outside)
+
+    with pytest.raises((OSError, ValueError)):
+        ca.bundled_example("mcp")
+
+
+def test_bundled_example_fallback_happy_path(monkeypatch, tmp_path, capsys):
+    # Normal fallback read works when package resources are unavailable.
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
+    _patch_fallback(monkeypatch, pkg)
+    code, out = invoke(monkeypatch, capsys, b"", "mcp", "--example")
+    assert code == 0
+    assert json.loads(out)["servers"] == 3
+
+    pkg2, root2, target2 = _synthetic_config_tree(tmp_path / "s2", kind="skill")
+    _patch_fallback(monkeypatch, pkg2)
+    code, out = invoke(monkeypatch, capsys, b"", "skill", "--example")
+    assert code == 0
+    assert "flags" in json.loads(out)
+
+def test_bundled_example_traversal_like_name_is_not_used(monkeypatch, tmp_path):
+    # The public API only maps known kinds to fixed filenames; unknown kinds
+    # must not be resolved to arbitrary paths.
+    pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
+    ca = _patch_fallback(monkeypatch, pkg)
+    # Place a would-be traversal target outside root.
+    outside = tmp_path / "SKILL.md"
+    outside.write_bytes(b"---\nname: outside\n---\nSECRET_CANARY\n")
+
+    for kind in ("../SKILL.md", "..\\SKILL.md", "mcp/../../SKILL.md", "", "MCP", "skill "):
+        code_out = ca.review_example(kind)
+        assert code_out == (2, '{"error":"invalid input"}')
