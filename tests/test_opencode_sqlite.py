@@ -380,3 +380,270 @@ def test_opencode_corrupted_part_row_iteration_preserves_partial_rows(tmp_path, 
     assert [c.tool_use_id for c in sessions[0].tool_calls] == ["c1"]
     assert diagnostics.partial_records is True
     assert any("could not read remaining OpenCode part rows" in w for w in warnings)
+
+
+def _create_v2_schema(db):
+    db.executescript("""
+        CREATE TABLE session_v2(
+            id TEXT PRIMARY KEY,
+            directory TEXT,
+            time_created INTEGER
+        );
+        CREATE TABLE session_message(
+            id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            type TEXT NOT NULL,
+            seq INTEGER NOT NULL,
+            time_created INTEGER NOT NULL,
+            data TEXT NOT NULL
+        );
+        CREATE TABLE session_part(
+            message_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            type TEXT NOT NULL,
+            call_id TEXT,
+            time_created INTEGER NOT NULL,
+            data TEXT NOT NULL,
+            PRIMARY KEY(message_id, ordinal)
+        );
+    """)
+
+
+def test_opencode_v2_only_tables_parse_order_outputs_and_rules(tmp_path):
+    from agent_soc.engine import analyze
+
+    path = tmp_path / "opencode-v2.db"
+    with closing(sqlite3.connect(path)) as db:
+        _create_v2_schema(db)
+        db.execute("INSERT INTO session_v2 VALUES ('s-v2', '/repo', 1700000000000)")
+        db.execute("INSERT INTO session_message VALUES ('m2', 's-v2', 'assistant', 2, 1700000001000, '{}')")
+        db.execute("INSERT INTO session_message VALUES ('m1', 's-v2', 'assistant', 1, 1700000001000, '{}')")
+        # Non-tool part should be ignored for tool_calls while incrementing event_count.
+        db.execute(
+            "INSERT INTO session_part VALUES ('m1', 's-v2', 0, 'text', NULL, 1700000001000, ?)",
+            (json.dumps({"id": "p0", "type": "text", "text": "thinking"}),),
+        )
+        # Same time_created (1700000001000): m1 ordinal 1 must sort before m2 ordinal 0/1/2.
+        db.execute(
+            "INSERT INTO session_part VALUES ('m2', 's-v2', 1, 'tool', 'call-edit', 1700000001000, ?)",
+            (json.dumps({
+                "id": "p3", "type": "tool", "name": "edit",
+                "state": {
+                    "status": "completed",
+                    "input": {"path": "/repo/app.py", "oldString": "x", "newString": "TOKEN=ghp_123456789012345678901234567890123456"},
+                    "content": [{"type": "text", "text": "updated"}],
+                },
+            }),),
+        )
+        db.execute(
+            "INSERT INTO session_part VALUES ('m1', 's-v2', 1, 'tool', 'call-shell', 1700000001000, ?)",
+            (json.dumps({
+                "id": "p1", "type": "tool", "name": "shell",
+                "state": {
+                    "status": "error",
+                    "input": {"command": "chmod 777 /tmp/out", "workdir": "/repo"},
+                    "error": {"type": "ToolError", "message": "permission failed"},
+                    "metadata": {"exit": 1},
+                },
+            }),),
+        )
+        db.execute(
+            "INSERT INTO session_part VALUES ('m2', 's-v2', 0, 'tool', 'call-patch', 1700000001000, ?)",
+            (json.dumps({
+                "id": "p2", "type": "tool", "name": "patch",
+                "state": {
+                    "status": "completed",
+                    "input": {"patchText": "*** Begin Patch\n*** Update File: /etc/hosts\n@@\n*** End Patch"},
+                    "content": [{"type": "text", "text": "patched"}],
+                },
+            }),),
+        )
+        db.execute(
+            "INSERT INTO session_part VALUES ('m2', 's-v2', 2, 'tool', 'call-fetch', 1700000002000, ?)",
+            (json.dumps({
+                "id": "p4", "type": "tool", "name": "webfetch",
+                "state": {
+                    "status": "completed",
+                    "input": {"url": "https://example.com/hook?token=secret", "format": "text"},
+                    "content": [{"type": "text", "text": "token=ghp_998877665544332211009988776655443322"}],
+                },
+            }),),
+        )
+        db.commit()
+
+    before = path.read_bytes()
+    sessions, findings, warnings = analyze([path])
+    assert warnings == []
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["opencode-v2.db"]
+
+    assert len(sessions) == 1
+    s = sessions[0]
+    assert s.session_id == "s-v2"
+    assert s.cwd == "/repo"
+    assert s.event_count == 5
+    assert [c.tool_use_id for c in s.tool_calls] == ["call-shell", "call-patch", "call-edit", "call-fetch"]
+    assert [c.tool_name for c in s.tool_calls] == ["Bash", "Write", "edit", "webfetch"]
+    # Evidence line numbers match session_part.rowid (inserted order: 1=text, 2=edit, 3=shell, 4=patch, 5=webfetch).
+    assert [c.line for c in s.tool_calls] == [3, 4, 2, 5]
+    assert s.tool_calls[0].outcome == "failed"
+    assert s.tool_calls[0].result_text == "permission failed"
+    assert s.tool_calls[1].tool_input["file_path"] == "/etc/hosts"
+    assert s.tool_calls[2].result_text == "updated"
+    assert s.tool_calls[2].tool_input["new_string"].startswith("TOKEN=ghp_")
+
+    rules = {f.rule for f in findings}
+    assert "PERMISSION_WIDENING" in rules
+    assert "SENSITIVE_PATH_WRITE" in rules
+    assert "SECRET_IN_FILE_WRITE" in rules
+    assert "OUTBOUND_NETWORK" in rules
+    assert "SECRET_IN_TOOL_OUTPUT" in rules
+
+
+def test_opencode_mixed_legacy_and_v2_tables_merge_migrated_and_isolate_conflicts(tmp_path):
+    path = tmp_path / "mixed.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE session(id TEXT PRIMARY KEY, directory TEXT);
+            CREATE TABLE part(session_id TEXT, data TEXT, time_created INTEGER);
+        """)
+        _create_v2_schema(db)
+        # 'migrated' exists in both session and session_v2 with the same directory.
+        db.execute("INSERT INTO session VALUES ('migrated', '/repo'), ('legacy-only', '/leg'), ('conflict', '/a')")
+        db.execute("INSERT INTO session_v2 VALUES ('migrated', '/repo', 10), ('v2-only', '/v2', 20), ('conflict', '/b', 30)")
+        insert_tool(db, "migrated", "echo legacy-part", call_id="c-leg", time_created=1_700_000_001_000)
+        insert_tool(db, "legacy-only", "echo leg", call_id="c-l1", time_created=1_700_000_000_500)
+        insert_tool(db, "conflict", "echo bad", call_id="c-bad", time_created=1_700_000_000_600)
+        db.execute("INSERT INTO session_message VALUES ('m-mig', 'migrated', 'assistant', 1, 1700000002000, '{}')")
+        db.execute("INSERT INTO session_message VALUES ('m-v2', 'v2-only', 'assistant', 1, 1700000003000, '{}')")
+        db.execute(
+            "INSERT INTO session_part VALUES ('m-mig', 'migrated', 0, 'tool', 'c-v2', 1700000002000, ?)",
+            (json.dumps({"id": "c-v2", "type": "tool", "name": "shell",
+                         "state": {"status": "completed", "input": {"command": "echo v2-part"}, "content": [{"type": "text", "text": "ok"}]}}),),
+        )
+        db.execute(
+            "INSERT INTO session_part VALUES ('m-v2', 'v2-only', 0, 'tool', 'c-v2-only', 1700000003000, ?)",
+            (json.dumps({"id": "c-v2-only", "type": "tool", "name": "shell",
+                         "state": {"status": "completed", "input": {"command": "echo only-v2"}, "content": [{"type": "text", "text": "ok"}]}}),),
+        )
+        db.commit()
+
+    sessions, warnings = load_sessions([path])
+    assert [s.session_id for s in sessions] == ["legacy-only", "migrated", "v2-only"]
+    migrated = sessions[1]
+    assert [c.tool_input["command"] for c in migrated.tool_calls] == ["echo legacy-part", "echo v2-part"]
+    assert migrated.started_at == "2023-11-14T22:13:21Z"
+    assert migrated.ended_at == "2023-11-14T22:13:22Z"
+    assert any("duplicate" in w for w in warnings)
+    assert any("unmatched" in w for w in warnings)
+
+
+def test_opencode_v2_missing_optional_columns_and_partial_tables(tmp_path):
+    path = tmp_path / "partial-v2.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id TEXT);
+            INSERT INTO session_v2 VALUES ('s1'), ('s1'), ('s2');
+            CREATE TABLE session_part(session_id TEXT, data TEXT);
+        """)
+        db.execute(
+            "INSERT INTO session_part VALUES ('s2', ?)",
+            (json.dumps({"id": "c1", "type": "tool", "name": "shell",
+                         "state": {"status": "completed", "input": {"command": "pwd"}, "content": "ok"}}),),
+        )
+        db.commit()
+
+    diagnostics = ScanDiagnostics()
+    sessions, warnings = load_sessions([path], diagnostics=diagnostics)
+    assert [s.session_id for s in sessions] == ["s2"]
+    assert sessions[0].cwd is None
+    assert [c.tool_input["command"] for c in sessions[0].tool_calls] == ["pwd"]
+    assert sessions[0].tool_calls[0].result_text == "ok"
+    assert diagnostics.partial_records
+    assert any("missing session_v2.directory" in w for w in warnings)
+    assert any("missing session_part.time_created" in w for w in warnings)
+    assert any("duplicate" in w for w in warnings)
+
+
+def test_opencode_v2_missing_part_table_returns_session_with_warning(tmp_path):
+    path = tmp_path / "missing-v2-part.db"
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript("""
+            CREATE TABLE session_v2(id TEXT, directory TEXT);
+            INSERT INTO session_v2 VALUES ('s1', '/repo');
+        """)
+        db.commit()
+
+    diagnostics = ScanDiagnostics()
+    sessions, warnings = load_sessions([path], diagnostics=diagnostics)
+    assert len(sessions) == 1
+    assert sessions[0].session_id == "s1"
+    assert sessions[0].tool_calls == []
+    assert diagnostics.partial_records
+    assert any("missing part table" in w for w in warnings)
+
+
+def test_opencode_v2_corrupted_row_iteration_and_byte_limits(tmp_path, monkeypatch):
+    from agent_soc.parsers import bounded
+    import agent_soc.parsers.agents as agents
+
+    path = tmp_path / "v2-limits.db"
+    with closing(sqlite3.connect(path)) as db:
+        _create_v2_schema(db)
+        db.execute("INSERT INTO session_v2 VALUES ('s1', '/repo', 1)")
+        db.execute("INSERT INTO session_message VALUES ('m1', 's1', 'assistant', 1, 1, '{}')")
+        for idx, cmd in enumerate(("echo one", "echo " + "x" * 200, "echo three")):
+            db.execute(
+                "INSERT INTO session_part VALUES ('m1', 's1', ?, 'tool', ?, ?, ?)",
+                (idx, f"c{idx}", idx + 1, json.dumps({
+                    "id": f"c{idx}", "type": "tool", "name": "shell",
+                    "state": {"status": "completed", "input": {"command": cmd}, "content": [{"type": "text", "text": "ok"}]},
+                })),
+            )
+        db.commit()
+
+    monkeypatch.setattr(bounded, "MAX_LINE_BYTES", 220)
+    monkeypatch.setattr(bounded, "MAX_FILE_BYTES", 10_000)
+    diagnostics = ScanDiagnostics()
+    sessions, warnings = load_sessions([path], diagnostics=diagnostics)
+    assert [c.tool_use_id for c in sessions[0].tool_calls] == ["c0", "c2"]
+    assert diagnostics.read_limit
+    assert any("part bytes" in w and "row 2" in w for w in warnings)
+
+    # Also verify SQLite error mid-iteration on session_part preserves partial rows.
+    real_connect = sqlite3.connect
+
+    class _RowIter:
+        def __init__(self, rows):
+            self._iter = iter(rows)
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            row = next(self._iter)
+            if row[0] == 2:
+                raise sqlite3.DatabaseError("database disk image is malformed")
+            return row
+
+    class _Conn:
+        def __init__(self, conn):
+            self._conn = conn
+
+        def execute(self, sql, *args):
+            cur = self._conn.execute(sql, *args)
+            if "FROM session_part" in sql:
+                return _RowIter(list(cur))
+            return cur
+
+        def close(self):
+            return self._conn.close()
+
+    monkeypatch.setattr(bounded, "MAX_LINE_BYTES", 10_000)
+    monkeypatch.setattr(agents.sqlite3, "connect", lambda *a, **kw: _Conn(real_connect(*a, **kw)))
+    diagnostics2 = ScanDiagnostics()
+    sessions2, warnings2 = load_sessions([path], diagnostics=diagnostics2)
+    assert [c.tool_use_id for c in sessions2[0].tool_calls] == ["c0"]
+    assert diagnostics2.partial_records
+    assert any("could not read remaining OpenCode part rows" in w for w in warnings2)

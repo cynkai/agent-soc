@@ -467,8 +467,8 @@ Read these before relying on a report:
   and `search` too. For OpenCode, live SQLite databases with `-wal`/`-journal`
   sidecars are opened read-only (`mode=ro`) with a single warning because a
   concurrent writer can race the snapshot; clean backups without sidecars are
-  opened with `mode=ro&immutable=1`. Only legacy `session`/`part` tables are
-  parsed, and `session_v2`/`session_message`/`session_part` tables are also parsed.
+  opened with `mode=ro&immutable=1`. Both legacy `session`/`part` tables and
+  newer `session_v2`/`session_message`/`session_part` tables are parsed.
   Evidence line numbers refer to `part.rowid` (legacy) or `session_part.rowid` (v2). Unknown
   events may be skipped. Shell redirection is heuristic, especially for nested
   scripts and heredocs.
@@ -574,8 +574,9 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
   (및 `--opencode-db`에 지정한 백업 파일/디렉터리)를 탐색합니다.
   WAL/저널이 있는 라이브 OpenCode DB는 `mode=ro`로 읽기 전용 조회하며(동시 쓰기
   경합 가능 경고를 1회 표시), 사이드카가 없는 백업은 `immutable=1`로 엽니다.
-  현재는 레거시 `session`/`part` 테이블만 파싱하며(최신 OpenCode의
-  `session_v2`/`session_part` 미지원), 증거 줄 번호는 `part.rowid`입니다.
+  레거시 `session`/`part` 테이블과 최신 OpenCode의
+  `session_v2`/`session_message`/`session_part` 테이블을 모두 파싱하며,
+  증거 줄 번호는 `part.rowid`(레거시) 또는 `session_part.rowid`(v2)입니다.
   알 수 없는 이벤트는 건너뛸 수 있고 중첩 셸과 heredoc의 리다이렉트 판별에는
   한계가 있습니다.
 

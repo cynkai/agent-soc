@@ -74,6 +74,14 @@ def _add(session, line, name, args, call_id, timestamp=None, pool=None):
             cmd = cmd[-1] if len(cmd) >= 3 and cmd[-2] in ("-c", "-lc") else " ".join(map(str, cmd))
         args = dict(args, command=_text(cmd) or "")
         name = "Bash"
+    elif name in ("edit", "write", "read"):
+        updates = {}
+        if "path" in args and "file_path" not in args:
+            updates["file_path"] = args["path"]
+        if name == "edit" and "newString" in args and "new_string" not in args:
+            updates["new_string"] = args["newString"]
+        if updates:
+            args = dict(args, **updates)
     if pool is not None:
         name = pool(name)
     call = ParsedCall(
@@ -201,10 +209,162 @@ def codex(path: Path) -> Session:
     return session
 
 
+def _opencode_result_text(state: dict) -> str:
+    """Extract tool result or error text from legacy or v2 OpenCode state."""
+    output = _text(state.get("output"))
+    if output:
+        return output
+    content = state.get("content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict):
+                if isinstance(block.get("text"), str):
+                    parts.append(block["text"])
+                elif isinstance(block.get("content"), str):
+                    parts.append(block["content"])
+        if parts:
+            return "\n".join(parts)
+    err = state.get("error")
+    if isinstance(err, str):
+        return err
+    if isinstance(err, dict):
+        return _text(err.get("message")) or ""
+    return ""
+
+
+def _opencode_table_columns(db, table: str) -> set[str]:
+    return {r[1].lower() for r in db.execute(f"PRAGMA table_info({table})")}
+
+
+def _load_opencode_sessions(db, table: str, columns: set[str], path: Path,
+                            sessions: dict, duplicate_ids: set, pool: StringPool,
+                            warnings: list[str]) -> int:
+    """Load sessions from `session` or `session_v2`, isolating duplicates."""
+    directory = "directory" if "directory" in columns else "NULL"
+    try:
+        rows = list(db.execute(f"SELECT id, {directory} FROM {table}"))
+    except sqlite3.Error as exc:
+        raise ParseError(f"OpenCode database missing session table: {exc}") from exc
+    if directory == "NULL":
+        warnings.append(f"missing {table}.directory; workspace unknown")
+    seen_in_table = set()
+    invalid = 0
+    for raw_sid, cwd in rows:
+        sid = _id(raw_sid)
+        if sid is None:
+            invalid += 1
+            continue
+        if sid in seen_in_table or sid in duplicate_ids:
+            duplicate_ids.add(sid)
+            sessions.pop(sid, None)
+            continue
+        seen_in_table.add(sid)
+        cwd_text = pool(_text(cwd))
+        existing = sessions.get(sid)
+        if existing is not None:
+            if existing.cwd and cwd_text and existing.cwd != cwd_text:
+                duplicate_ids.add(sid)
+                sessions.pop(sid, None)
+                continue
+            if existing.cwd is None and cwd_text is not None:
+                existing.cwd = cwd_text
+        else:
+            sessions[sid] = Session("opencode", str(path), sid, cwd_text)
+    return invalid
+
+
+def _update_session_times(session: Session, time_created) -> None:
+    if time_created is None:
+        return
+    dt = parse_timestamp(time_created)
+    if dt is None:
+        return
+    iso = dt.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
+    if session.started_at is None or timestamp_sort_key(iso) < timestamp_sort_key(session.started_at):
+        session.started_at = iso
+    if session.ended_at is None or timestamp_sort_key(iso) >= timestamp_sort_key(session.ended_at):
+        session.ended_at = iso
+
+
+def _consume_opencode_part_rows(rows, sessions: dict, pool: StringPool,
+                                warnings: list[str], state_counts: dict) -> None:
+    """Parse OpenCode legacy `part` or v2 `session_part` rows into sessions."""
+    try:
+        for line, raw_sid, data, time_created, part_type_col, call_id_col in rows:
+            size = _payload_len(data)
+            state_counts["total_bytes"] += size
+            if state_counts["total_bytes"] > bounded.MAX_FILE_BYTES:
+                warnings.insert(
+                    0,
+                    f"{LIMIT_WARNING} exceeded after {bounded.MAX_FILE_BYTES} bytes of OpenCode part data",
+                )
+                state_counts["limit_reached"] = True
+                break
+            session = sessions.get(_id(raw_sid))
+            if not session:
+                state_counts["unmatched"] += 1
+                continue
+            if size > bounded.MAX_LINE_BYTES:
+                session.parse_warnings.append(
+                    f"{LIMIT_WARNING} exceeded at row {line} (part bytes)"
+                )
+                continue
+            session.event_count += 1
+            _update_session_times(session, time_created)
+            part = _object(data)
+            if not part:
+                session.parse_warnings.append(f"invalid part at row {line}")
+                continue
+            part_type = _text(part.get("type")) or _text(part_type_col)
+            tool_name = _text(part.get("tool")) or _text(part.get("name"))
+            if part_type != "tool" or not tool_name:
+                continue
+            call_id = (
+                _id(part.get("callID"))
+                or _id(call_id_col)
+                or _id(part.get("call_id"))
+                or _id(part.get("id"))
+            )
+            state = _object(part.get("state"))
+            tool_input = state.get("input")
+            result_text = _opencode_result_text(state)
+            exit_code = _object(state.get("metadata")).get("exit")
+            if tool_name.strip().lower() == "patch":
+                patch_args = _object(tool_input)
+                patch_text = _text(patch_args.get("patchText") or patch_args.get("patch"))
+                targets = [
+                    header.split(": ", 1)[1]
+                    for header in (patch_text or "").splitlines()
+                    if header.startswith(("*** Add File: ", "*** Update File: ", "*** Move to: "))
+                ]
+                if targets:
+                    for target in targets:
+                        call = _add(session, line, "Write", {"file_path": target}, call_id, pool=pool)
+                        call.result_text = result_text
+                        call.record_status(state.get("status"), exit_code)
+                        if call.result_text or call.outcome in ("completed", "failed", "denied"):
+                            call.result_line = line
+                    continue
+            call = _add(session, line, tool_name, tool_input, call_id, pool=pool)
+            call.result_text = result_text
+            call.record_status(state.get("status"), exit_code)
+            if call.result_text or call.outcome in ("completed", "failed", "denied"):
+                call.result_line = line
+    except sqlite3.Error as exc:
+        warnings.append(f"Incomplete audit: could not read remaining OpenCode part rows: {exc}")
+
+
 def opencode(path: Path) -> list[Session]:
     """Parse an OpenCode SQLite database (live local DB or standalone backup).
 
-    Prefer ``mode=ro`` when a WAL/journal sidecar exists so committed frames are
+    Supports both legacy ``session``/``part`` tables and v2
+    ``session_v2``/``session_message``/``session_part`` tables. Prefer
+    ``mode=ro`` when a WAL/journal sidecar exists so committed frames are
     visible; use ``immutable=1`` for clean backups so opening them does not
     create journal/shm sidecars. Live reads are best-effort if OpenCode is
     writing concurrently.
@@ -214,30 +374,27 @@ def opencode(path: Path) -> list[Session]:
     uri = resolved.as_uri() + ("?mode=ro" if live else "?mode=ro&immutable=1")
     sessions = {}
     pool = StringPool()
+    warnings = []
+    duplicate_ids = set()
+    invalid = 0
+    state_counts = {"total_bytes": 0, "unmatched": 0, "limit_reached": False}
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.execute("PRAGMA trusted_schema=OFF")
         try:
-            columns = {r[1].lower() for r in db.execute("PRAGMA table_info(session)")}
-            directory = "directory" if "directory" in columns else "NULL"
-            rows = list(db.execute(f"SELECT id, {directory} FROM session"))
+            session_cols = _opencode_table_columns(db, "session")
+            v2_cols = _opencode_table_columns(db, "session_v2")
         except sqlite3.Error as exc:
             raise ParseError(f"OpenCode database missing session table: {exc}") from exc
-        warnings = []
-        if directory == "NULL":
-            warnings.append("missing session.directory; workspace unknown")
-        duplicate_ids = set()
-        invalid = 0
-        for raw_sid, cwd in rows:
-            sid = _id(raw_sid)
-            if sid is None:
-                invalid += 1
-                continue
-            if sid in sessions or sid in duplicate_ids:
-                duplicate_ids.add(sid)
-                sessions.pop(sid, None)
-                continue
-            session = Session("opencode", str(path), sid, _text(cwd))
-            sessions[sid] = session
+        if not session_cols and not v2_cols:
+            raise ParseError("OpenCode database missing session table: no such table: session")
+        if session_cols:
+            invalid += _load_opencode_sessions(
+                db, "session", session_cols, path, sessions, duplicate_ids, pool, warnings
+            )
+        if v2_cols:
+            invalid += _load_opencode_sessions(
+                db, "session_v2", v2_cols, path, sessions, duplicate_ids, pool, warnings
+            )
         if invalid:
             warnings.append(f"skipped {invalid} OpenCode sessions with missing or invalid id")
         if duplicate_ids:
@@ -247,64 +404,69 @@ def opencode(path: Path) -> list[Session]:
                 "read live OpenCode SQLite with WAL/journal; snapshot may race a concurrent writer"
             )
         try:
-            columns = {r[1].lower() for r in db.execute("PRAGMA table_info(part)")}
+            part_cols = _opencode_table_columns(db, "part")
+            sp_cols = _opencode_table_columns(db, "session_part")
+            sm_cols = _opencode_table_columns(db, "session_message") if sp_cols else set()
         except sqlite3.Error as exc:
             raise ParseError(f"OpenCode database missing part table: {exc}") from exc
-        unmatched = 0
-        if not columns:
+        if not part_cols and not sp_cols:
             warnings.append("OpenCode database missing part table: no such table: part")
-        else:
+        if part_cols and not state_counts["limit_reached"]:
             order = "time_created, rowid"
-            select = "rowid, session_id, data, time_created"
-            if "time_created" not in columns:
+            select = "rowid, session_id, data, time_created, NULL AS part_type, NULL AS call_id"
+            if "time_created" not in part_cols:
                 order = "rowid"
-                select = "rowid, session_id, data, NULL AS time_created"
+                select = "rowid, session_id, data, NULL AS time_created, NULL AS part_type, NULL AS call_id"
                 warnings.append("missing part.time_created; using rowid order")
             try:
                 rows = db.execute(f"SELECT {select} FROM part ORDER BY {order}")
             except sqlite3.Error as exc:
                 raise ParseError(f"OpenCode database missing part table: {exc}") from exc
-            total_bytes = 0
+            _consume_opencode_part_rows(rows, sessions, pool, warnings, state_counts)
+        if sp_cols and not state_counts["limit_reached"]:
+            join_sm = bool(sm_cols) and "id" in sm_cols and "message_id" in sp_cols
+            if "session_id" in sp_cols and join_sm and "session_id" in sm_cols:
+                sid_expr = "COALESCE(sp.session_id, sm.session_id)"
+            elif "session_id" in sp_cols:
+                sid_expr = "sp.session_id"
+            elif join_sm and "session_id" in sm_cols:
+                sid_expr = "sm.session_id"
+            else:
+                sid_expr = "NULL"
+            if "time_created" in sp_cols and join_sm and "time_created" in sm_cols:
+                tc_expr = "COALESCE(sp.time_created, sm.time_created)"
+            elif "time_created" in sp_cols:
+                tc_expr = "sp.time_created"
+            elif join_sm and "time_created" in sm_cols:
+                tc_expr = "sm.time_created"
+            else:
+                tc_expr = "NULL"
+                warnings.append("missing session_part.time_created; using rowid order")
+            order_terms = []
+            if tc_expr != "NULL":
+                order_terms.append(tc_expr)
+            if join_sm and "seq" in sm_cols:
+                order_terms.append("sm.seq")
+            if "ordinal" in sp_cols:
+                order_terms.append("sp.ordinal")
+            order_terms.append("sp.rowid")
+            type_expr = "sp.type" if "type" in sp_cols else "NULL"
+            call_id_expr = "sp.call_id" if "call_id" in sp_cols else "NULL"
+            from_clause = (
+                "session_part AS sp LEFT JOIN session_message AS sm ON sp.message_id = sm.id"
+                if join_sm
+                else "session_part AS sp"
+            )
             try:
-                for line, raw_sid, data, time_created in rows:
-                    size = _payload_len(data)
-                    total_bytes += size
-                    if total_bytes > bounded.MAX_FILE_BYTES:
-                        warnings.insert(
-                            0,
-                            f"{LIMIT_WARNING} exceeded after {bounded.MAX_FILE_BYTES} bytes of OpenCode part data",
-                        )
-                        break
-                    session = sessions.get(_id(raw_sid))
-                    if not session:
-                        unmatched += 1
-                        continue
-                    if size > bounded.MAX_LINE_BYTES:
-                        session.parse_warnings.append(
-                            f"{LIMIT_WARNING} exceeded at row {line} (part bytes)"
-                        )
-                        continue
-                    session.event_count += 1
-                    if time_created is not None:
-                        dt = parse_timestamp(time_created)
-                        if dt is not None:
-                            iso = dt.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
-                            if session.started_at is None:
-                                session.started_at = iso
-                            session.ended_at = iso
-                    part = _object(data)
-                    if not part:
-                        session.parse_warnings.append(f"invalid part at row {line}")
-                    if part.get("type") != "tool" or not _text(part.get("tool")):
-                        continue
-                    state = _object(part.get("state"))
-                    call = _add(session, line, part["tool"], state.get("input"), part.get("callID"), pool=pool)
-                    call.result_text = _text(state.get("output")) or ""
-                    call.record_status(state.get("status"), _object(state.get("metadata")).get("exit"))
-                    if call.result_text or call.outcome in ("completed", "failed", "denied"):
-                        call.result_line = line
+                rows = db.execute(
+                    f"SELECT sp.rowid, {sid_expr}, sp.data, {tc_expr} AS time_created, "
+                    f"{type_expr}, {call_id_expr} FROM {from_clause} "
+                    f"ORDER BY {', '.join(order_terms)}"
+                )
             except sqlite3.Error as exc:
-                warnings.append(f"Incomplete audit: could not read remaining OpenCode part rows: {exc}")
+                raise ParseError(f"OpenCode database missing session_part table: {exc}") from exc
+            _consume_opencode_part_rows(rows, sessions, pool, warnings, state_counts)
+    unmatched = state_counts["unmatched"]
     if unmatched:
         warnings.append(f"skipped {unmatched} OpenCode parts with unmatched session_id")
     ordered = sorted(
