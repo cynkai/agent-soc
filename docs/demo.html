@@ -151,6 +151,11 @@ function update(i, target) {
     : !visible.length ? 'No matching findings. Reset filter to see all.'
     : active ? `Finding ${current+1} of ${visible.length}: ${active.textContent}`
     : `Nearby findings ${strip+1}–${Math.min(strip+3,visible.length)} of ${visible.length}`;
+  if (!visible.length) {
+    const empty = document.createElement('p');
+    empty.textContent = summary.textContent;
+    aside.replaceChildren(empty);
+  }
   if (focus === next && next.disabled && !prev.disabled) prev.focus();
   if (focus === prev && prev.disabled && !next.disabled) next.focus();
 }
@@ -169,7 +174,7 @@ outcome.onchange = filter.onchange = () => {
   counts();
   visible = matches(filter.value, outcome.value);
   strip = -1;
-  reset.disabled = !query.value && !filter.value && !outcome.value;
+  reset.disabled = !query.value.trim() && !filter.value && !outcome.value;
   show(index);
 };
 reset.disabled = true;

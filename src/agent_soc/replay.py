@@ -81,7 +81,11 @@ def render_into(out, sessions, synthetic=False, warnings=()):
         )
 
     with spool() as rows, spool() as jumps:
-        for number, session in enumerate(sessions, 1):
+        number = 0
+        for session in sessions:
+            if not session.tool_calls:
+                continue
+            number += 1
             alerts = defaultdict(list)
             for finding in run_rules([session], Policy()):
                 e = finding.evidence
@@ -155,7 +159,13 @@ def replay(args):
                     print("Cannot publish replay. Use -o to choose a new file in a "
                           "writable directory that supports hard links.", file=sys.stderr)
                     return 2
-    except (ValueError, OSError, TypeError, AttributeError):
+    except ValueError as exc:
+        if str(exc) == "No tool calls":
+            print("No tool calls found in the selected input.", file=sys.stderr)
+        else:
+            print("Cannot replay input or write output. Check for readable tool calls.", file=sys.stderr)
+        return 2
+    except (OSError, TypeError, AttributeError):
         print("Cannot replay input or write output. Check for readable tool calls.", file=sys.stderr)
         return 2
     print("Offline replay saved. Open the HTML file locally.")
@@ -324,6 +334,11 @@ function update(i, target) {
     : !visible.length ? 'No matching findings. Reset filter to see all.'
     : active ? `Finding ${current+1} of ${visible.length}: ${active.textContent}`
     : `Nearby findings ${strip+1}–${Math.min(strip+3,visible.length)} of ${visible.length}`;
+  if (!visible.length) {
+    const empty = document.createElement('p');
+    empty.textContent = summary.textContent;
+    aside.replaceChildren(empty);
+  }
   if (focus === next && next.disabled && !prev.disabled) prev.focus();
   if (focus === prev && prev.disabled && !next.disabled) next.focus();
 }
@@ -342,7 +357,7 @@ outcome.onchange = filter.onchange = () => {
   counts();
   visible = matches(filter.value, outcome.value);
   strip = -1;
-  reset.disabled = !query.value && !filter.value && !outcome.value;
+  reset.disabled = !query.value.trim() && !filter.value && !outcome.value;
   show(index);
 };
 reset.disabled = true;

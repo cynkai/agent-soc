@@ -162,6 +162,105 @@ def test_shortcuts_stream_in_chunks_after_rollover(monkeypatch):
     replay.render_into(Sink(), iter(sessions))
     assert "".join(pieces) == expected
 
+
+def test_empty_sessions_do_not_shift_numbering():
+    from agent_soc.replay import render
+    from agent_soc.models import Session, ToolCall
+
+    empty = Session("empty", "empty.jsonl")
+    has = Session("has", "has.jsonl")
+    has.tool_calls.append(ToolCall("claude-code", "has.jsonl", 10, 1, "Bash", {"command": "echo hi"}, outcome="completed"))
+    html = render([empty, has])
+    assert "S1 / L10" in html
+    assert "S2 / L10" not in html
+
+
+def test_no_tool_calls_has_clear_error(tmp_path, capsys):
+    source = tmp_path / "empty.jsonl"
+    source.write_text('{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"hi"}]}}\n')
+    out = tmp_path / "out.html"
+    assert main(["replay", str(source), "-o", str(out)]) == 2
+    err = capsys.readouterr().err
+    assert "No tool calls found in the selected input." in err
+    assert not out.exists()
+
+
+def test_replay_empty_state_and_timestamp_safety(tmp_path):
+    from agent_soc.replay import render
+    from agent_soc.models import Session, ToolCall
+
+    s = Session("s", "p.jsonl")
+    s.tool_calls.extend([
+        ToolCall("claude-code", "p.jsonl", 3, 3, "Bash", {"command": "echo ok"},
+                 outcome="completed", timestamp="2026-01-02T01:00:00.999-05:00"),
+        ToolCall("claude-code", "p.jsonl", 1, 1, "Read", {"file_path": "a.txt"},
+                 outcome="failed", timestamp=None),
+        ToolCall("claude-code", "p.jsonl", 2, 2, "Bash", {"command": "ls"},
+                 outcome="unknown", timestamp="bad-time"),
+    ])
+    html = render([s])
+    # no timestamps leak (raw or invalid)
+    for value in ("2026-01-02T01:00:00.999-05:00", "bad-time"):
+        assert value not in html
+    # timeline preserves source order as given
+    assert html.index("S1 / L3") < html.index("S1 / L1") < html.index("S1 / L2")
+    # no-findings empty state is wired in the UI
+    assert "No findings. All events remain available." in html
+    assert "No matching findings. Reset filter to see all." in html
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="optional JS runtime")
+def test_empty_state_and_whitespace_search_controls(tmp_path):
+    out = tmp_path / "demo.html"
+    assert main(["replay", "--demo", "-o", str(out)]) == 0
+    script = out.read_text().split("<script>")[1].split("</script>")[0]
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert');
+let tick;
+let delay;
+const setTimeout = (fn,ms) => { delay=ms; return tick=fn; };
+const clearTimeout = () => tick = null;
+const events = Array.from({length:6}, (_,i) => ({
+    dataset:{status:i===4?'unknown':'denied'},
+    querySelectorAll(){return ['payload','sensitive'].map(textContent=>({
+      style:{},textContent:'rule',nextElementSibling:{textContent}
+    }))},
+    focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){}, querySelector(key){return key==='small'?{nextSibling:{textContent:i===4?'curl':'rm'}}:i===4},
+    getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
+  }));
+const buttons = [4,4,5].map(event => ({focus(){document.activeElement=this},attrs:{}, dataset:{event,level:event===4?'critical':'medium'},
+  setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}}));
+const document = {
+  createElement: () => ({}),
+  querySelector: () => ({value:'',options:[{value:'',textContent:'All'}],after(b){document.back=b},focus(){document.activeElement=this},
+    setAttribute(k,v){this[k]=v},replaceChildren(...nodes){this.nodes=nodes},getBoundingClientRect(){return {top:0}}}),
+  querySelectorAll: selector => selector === 'details button' ? [] :
+    [buttons,events].map(children=>({content:{children}}))
+};
+""" + script + r"""
+// whitespace-only search should not enable reset or change matches
+query.value = '   ';
+query.oninput();
+assert.equal(reset.disabled, true);
+assert.equal(visible.length, 3);
+
+// no matching findings shows explicit empty state in aside
+query.value = 'nosuchmatch';
+query.oninput();
+assert.equal(visible.length, 0);
+assert.equal(reset.disabled, false);
+assert.equal(aside.nodes.length, 1);
+assert.equal(aside.nodes[0].textContent, summary.textContent);
+assert(summary.textContent.includes('Reset filter'));
+
+// reset clears and restores
+reset.onclick();
+assert.equal(query.value, '');
+assert.equal(visible.length, 3);
+assert.equal(reset.disabled, true);
+"""], check=True)
+
+
 def test_adversarial_replay_has_no_script_injection_or_external_resources(tmp_path):
     from agent_soc.replay import render
     from agent_soc.models import Session, ToolCall
