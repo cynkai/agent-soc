@@ -347,6 +347,148 @@ def report_to_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+SARIF_VERSION = "2.1.0"
+
+_SARIF_LEVEL = {
+    "critical": "error",
+    "high": "error",
+    "medium": "warning",
+    "low": "note",
+    "info": "none",
+}
+_SARIF_SECURITY_SEVERITY = {
+    "critical": "9.0",
+    "high": "8.0",
+    "medium": "6.0",
+    "low": "3.0",
+    "info": "0.0",
+}
+
+
+def report_to_sarif(report: dict[str, Any]) -> str:
+    """Render a masked agent-soc report as SARIF 2.1.0 JSON."""
+    rules_by_id = {r.id: r for r in RULES}
+    rule_ids: list[str] = []
+    seen: set[str] = set()
+    for finding in report.get("findings", []):
+        rule_id = finding["rule"]
+        if rule_id not in seen:
+            seen.add(rule_id)
+            rule_ids.append(rule_id)
+
+    sarif_rules: list[dict[str, Any]] = []
+    for rule_id in rule_ids:
+        info = rules_by_id.get(rule_id)
+        if info is None:
+            sarif_rules.append({"id": rule_id})
+            continue
+        sarif_rules.append(
+            {
+                "id": info.id,
+                "name": info.id,
+                "shortDescription": {"text": info.title},
+                "fullDescription": {"text": info.description},
+                "help": {"text": f"{info.remediation} Limitation: {info.limitations}"},
+                "defaultConfiguration": {"level": _SARIF_LEVEL[info.default_severity.value]},
+                "properties": {
+                    "category": info.category,
+                    "defaultSeverity": info.default_severity.value,
+                    "security-severity": _SARIF_SECURITY_SEVERITY[info.default_severity.value],
+                    "tags": ["security", info.category],
+                },
+            }
+        )
+
+    results: list[dict[str, Any]] = []
+    for finding in report.get("findings", []):
+        evidence = finding["evidence"]
+        message_parts = [finding["title"]]
+        matched = evidence.get("matched")
+        if matched:
+            message_parts.append(f"Matched: {matched}")
+        excerpt = evidence.get("excerpt")
+        if excerpt:
+            message_parts.append(f"Excerpt: {excerpt}")
+        result: dict[str, Any] = {
+            "ruleId": finding["rule"],
+            "level": _SARIF_LEVEL[finding["severity"]],
+            "message": {"text": " ".join(message_parts)},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": evidence["transcript"]},
+                        "region": {"startLine": int(evidence["line"])},
+                    }
+                }
+            ],
+            "properties": {
+                "findingId": finding["id"],
+                "category": finding["category"],
+                "confidence": finding["confidence"],
+                "severity": finding["severity"],
+                "locationKind": evidence["location"],
+            },
+        }
+        tool = evidence.get("tool")
+        if tool:
+            result["properties"]["tool"] = tool
+        session_id = evidence.get("session_id")
+        if session_id:
+            result["properties"]["sessionId"] = session_id
+        timestamp = evidence.get("timestamp")
+        if timestamp:
+            result["properties"]["timestamp"] = timestamp
+        related = finding.get("related_evidence") or []
+        if related:
+            result["relatedLocations"] = []
+            for index, rel in enumerate(related):
+                related_loc: dict[str, Any] = {
+                    "id": index,
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": rel["transcript"]},
+                        "region": {"startLine": int(rel["line"])},
+                    },
+                    "message": {"text": rel.get("excerpt", "") or rel.get("matched", "")},
+                    "properties": {"locationKind": rel["location"]},
+                }
+                rel_tool = rel.get("tool")
+                if rel_tool:
+                    related_loc["properties"]["tool"] = rel_tool
+                result["relatedLocations"].append(related_loc)
+        results.append(result)
+
+    sarif = {
+        "$schema": SARIF_SCHEMA,
+        "version": SARIF_VERSION,
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": report["tool"]["name"],
+                        "version": report["tool"]["version"],
+                        "informationUri": "https://github.com/cyntrisec/agent-soc",
+                        "rules": sarif_rules,
+                    }
+                },
+                "results": results,
+                "invocations": [
+                    {
+                        "executionSuccessful": True,
+                        "endTimeUtc": report["generated_at"],
+                    }
+                ],
+                "properties": {
+                    "coverage": report.get("coverage", {}),
+                    "warnings": report.get("warnings", []),
+                },
+            }
+        ],
+    }
+    text = json.dumps(sarif, indent=2, ensure_ascii=False)
+    return text.encode("utf-8", "replace").decode("utf-8") + "\n"
+
+
 def rules_as_dicts() -> list[dict[str, Any]]:
     return [
         {

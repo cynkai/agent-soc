@@ -176,9 +176,9 @@ agent-soc sessions --limit 10
 # 2. Audit the most recent Claude Code session (Markdown to stdout)
 agent-soc scan --latest
 
-# 3. Audit specific files/directories and write both report formats
+# 3. Audit specific files/directories and write report files
 agent-soc scan ~/.claude/projects/<project>/<session>.jsonl \
-  --json report.json --md report.md --format json
+  --json report.json --md report.md --sarif report.sarif --format json
 
 # 4. CI / pre-commit gate: exit 2 if high or critical findings exist
 agent-soc scan <transcript.jsonl> --quiet --fail-on high

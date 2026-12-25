@@ -10,6 +10,7 @@ from agent_soc.report import (
     build_report,
     report_to_json,
     report_to_markdown,
+    report_to_sarif,
     rules_as_dicts,
 )
 from agent_soc.rules import RULES
@@ -145,3 +146,48 @@ def test_build_report_coverage_reflects_sessions_and_no_finding_case(clean_fixtu
     parsed = json.loads(report_to_json(report))
     assert parsed["coverage"] == coverage
     assert list(parsed["summary"]["by_severity"].keys()) == ["critical", "high", "medium", "low", "info"]
+
+def test_report_to_sarif_schema_and_masking(suspicious_fixture: Path) -> None:
+    sessions, findings, warnings = analyze([suspicious_fixture])
+    report = build_report(sessions, findings, warnings=warnings, generated_at="2026-01-01T00:00:00Z")
+    sarif_text = report_to_sarif(report)
+    sarif = json.loads(sarif_text)
+    assert sarif["$schema"] == "https://json.schemastore.org/sarif-2.1.0.json"
+    assert sarif["version"] == "2.1.0"
+    assert len(sarif["runs"]) == 1
+    run = sarif["runs"][0]
+    driver = run["tool"]["driver"]
+    assert driver["name"] == report["tool"]["name"]
+    assert driver["version"] == report["tool"]["version"]
+    assert driver["informationUri"]
+    assert run["invocations"][0]["executionSuccessful"] is True
+    assert run["invocations"][0]["endTimeUtc"] == report["generated_at"]
+    rule_ids = [r["id"] for r in driver["rules"]]
+    assert rule_ids == sorted(set(rule_ids), key=rule_ids.index)
+    assert len(run["results"]) == len(report["findings"])
+    for result, finding in zip(run["results"], report["findings"]):
+        assert result["ruleId"] == finding["rule"]
+        assert result["ruleId"] in rule_ids
+        assert result["level"] in {"error", "warning", "note", "none"}
+        assert result["message"]["text"]
+        loc = result["locations"][0]["physicalLocation"]
+        assert loc["artifactLocation"]["uri"] == finding["evidence"]["transcript"]
+        assert loc["region"]["startLine"] == finding["evidence"]["line"]
+        assert result["properties"]["findingId"] == finding["id"]
+        assert result["properties"]["severity"] == finding["severity"]
+    # Masked report means no raw secret-like markers from fixture should leak.
+    assert "AKIAIOSFODNN7EXAMPLE" not in sarif_text
+    assert "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" not in sarif_text
+    # Deterministic.
+    assert report_to_sarif(report) == sarif_text
+
+
+def test_report_to_sarif_empty_report() -> None:
+    report = build_report([], [], generated_at="2026-01-01T00:00:00Z")
+    sarif = json.loads(report_to_sarif(report))
+    assert sarif["version"] == "2.1.0"
+    run = sarif["runs"][0]
+    assert run["results"] == []
+    assert run["tool"]["driver"]["rules"] == []
+    assert run["properties"]["coverage"]["sessions"] == 0
+
