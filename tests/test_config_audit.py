@@ -98,6 +98,16 @@ def test_skill_clean_and_scoping(monkeypatch, capsys):
         "flags": []}
 
 
+def test_skill_broad_tool_wildcard_and_case(monkeypatch, capsys):
+    for tools in ("Read*", "Write*", "*foo", "foo*", "Tool*", "mcp__server__tool*"):
+        data = f"---\nallowed-tools: {tools}\n---\nbody\n".encode()
+        assert run(monkeypatch, capsys, data, "skill") == {"flags": ["broad-tools"]}
+    mixed_case = b"---\nAllowed-Tools: Bash(*)\n---\nbody\n"
+    assert run(monkeypatch, capsys, mixed_case, "skill") == {"flags": ["broad-tools"]}
+    listed = b"---\nallowed-tools:\n  - Read*\n---\nbody\n"
+    assert run(monkeypatch, capsys, listed, "skill") == {"flags": ["broad-tools"]}
+
+
 @pytest.mark.parametrize("data", [
     b"", b"{}", b"null", b"[]", b"[", b"\xff", b"[" * 5000, b"x" * (LIMIT + 1),
     b'{"mcpServers":{},"mcpServers":{}}', b'{"mcpServers":NaN}',

@@ -10,7 +10,7 @@ LIMIT = 256 * 1024
 INVALID = '{"error":"invalid input"}'
 SECRET = re.compile(r"token|secret|password|api[-_]?key|authorization|credential|private[-_]?key", re.I)
 REMOTE = re.compile(r"https?://", re.I)
-BROAD = re.compile(r"(?<![\w-])(?:bash|shell|exec|mcp__\S*?\*|\*)(?![\w-])", re.I)
+BROAD = re.compile(r"(?<![\w-])(?:bash|shell|exec)(?![\w-])|\*", re.I)
 
 
 def unique(pairs):
@@ -34,7 +34,7 @@ def audit(kind: str, data: bytes) -> dict:
         if not lines or lines[0] != "---" or "---" not in lines[1:] or "\0" in text:
             raise ValueError
         header = "\n".join(lines[1:lines.index("---", 1)])
-        tools = re.search(r"(?m)^allowed-tools[ \t]*:(.*(?:\n[ \t]+.*)*)", header)
+        tools = re.search(r"(?im)^allowed-tools[ \t]*:(.*(?:\n[ \t]+.*)*)", header)
         if tools and BROAD.search(tools.group(1)):
             flags.add("broad-tools")
         if SECRET.search(text):
