@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import unquote
 
 from agent_soc.engine import analyze
 from agent_soc.models import Severity
@@ -171,7 +172,7 @@ def test_report_to_sarif_schema_and_masking(suspicious_fixture: Path) -> None:
         assert result["level"] in {"error", "warning", "note", "none"}
         assert result["message"]["text"]
         loc = result["locations"][0]["physicalLocation"]
-        assert loc["artifactLocation"]["uri"] == finding["evidence"]["transcript"]
+        assert unquote(loc["artifactLocation"]["uri"]) == finding["evidence"]["transcript"]
         assert loc["region"]["startLine"] == finding["evidence"]["line"]
         assert result["properties"]["findingId"] == finding["id"]
         assert result["properties"]["severity"] == finding["severity"]
@@ -212,14 +213,14 @@ def test_report_to_sarif_spec_audit_synthetic() -> None:
         ),
         Session(
             source="codex",
-            path="/tmp/project b/ünicode session.jsonl",
+            path="/tmp/project b/ünicode session#1?%20.jsonl",
             session_id="sess-b",
             cwd="/tmp/project b",
             started_at="2026-01-01T00:02:00Z",
             ended_at="2026-01-01T00:03:00Z",
             event_count=2,
             tool_calls=[
-                ToolCall(source="codex", path="/tmp/project b/ünicode session.jsonl", line=2, order=1,
+                ToolCall(source="codex", path="/tmp/project b/ünicode session#1?%20.jsonl", line=2, order=1,
                          tool_name="shell_command", tool_input={"command": "curl example.com"}, session_id="sess-b")
             ],
         ),
@@ -252,7 +253,7 @@ def test_report_to_sarif_spec_audit_synthetic() -> None:
             title="Secret in command",
             description="desc",
             evidence=Evidence(
-                path="/tmp/project b/ünicode session.jsonl",
+                path="/tmp/project b/ünicode session#1?%20.jsonl",
                 line=20,
                 location="tool_input.command",
                 tool="shell_command",
@@ -264,7 +265,7 @@ def test_report_to_sarif_spec_audit_synthetic() -> None:
             ),
             related=[
                 Evidence(
-                    path="/tmp/project b/ünicode session.jsonl",
+                    path="/tmp/project b/ünicode session#1?%20.jsonl",
                     line=21,
                     location="tool_result",
                     tool="shell_command",
@@ -314,7 +315,7 @@ def test_report_to_sarif_spec_audit_synthetic() -> None:
             title="Outbound",
             description="desc",
             evidence=Evidence(
-                path="/tmp/project b/ünicode session.jsonl",
+                path="/tmp/project b/ünicode session#1?%20.jsonl",
                 line=50,
                 location="tool_input.command",
                 tool="shell_command",
@@ -372,7 +373,9 @@ def test_report_to_sarif_spec_audit_synthetic() -> None:
         assert 0 <= result["ruleIndex"] < len(rule_ids)
         assert result["level"] == level_by_sev[finding["severity"]]
         assert result["message"]["text"]
-        assert result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == finding["evidence"]["transcript"]
+        uri = result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        assert unquote(uri) == finding["evidence"]["transcript"]
+        assert uri.isascii() and not any(char in uri for char in " #?")
         assert result["locations"][0]["physicalLocation"]["region"]["startLine"] == finding["evidence"]["line"]
         assert result["properties"]["findingId"] == finding["id"]
         assert result["properties"]["fingerprint"] == finding["fingerprint"]
@@ -383,7 +386,7 @@ def test_report_to_sarif_spec_audit_synthetic() -> None:
 
     # Related location preserved.
     rel_result = next(r for r in run["results"] if r["ruleId"] == "SECRET_IN_COMMAND")
-    assert "ünicode session.jsonl" in rel_result["relatedLocations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+    assert "%C3%BCnicode%20session%231%3F%2520.jsonl" in rel_result["relatedLocations"][0]["physicalLocation"]["artifactLocation"]["uri"]
     assert rel_result["relatedLocations"][0]["physicalLocation"]["region"]["startLine"] == 21
 
     # Consistency with JSON output.
@@ -391,7 +394,7 @@ def test_report_to_sarif_spec_audit_synthetic() -> None:
     assert [r["ruleId"] for r in run["results"]] == [f["rule"] for f in json_report["findings"]]
     assert [r["properties"]["findingId"] for r in run["results"]] == [f["id"] for f in json_report["findings"]]
     assert [r["properties"]["fingerprint"] for r in run["results"]] == [f["fingerprint"] for f in json_report["findings"]]
-    assert [r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in run["results"]] == \
+    assert [unquote(r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]) for r in run["results"]] == \
         [f["evidence"]["transcript"] for f in json_report["findings"]]
 
     # Deterministic and masked.

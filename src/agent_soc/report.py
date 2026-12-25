@@ -6,6 +6,7 @@ import json
 import re
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 
 from . import SCHEMA_VERSION, TOOL_NAME, __version__
 from .models import Finding, Session, Severity
@@ -405,6 +406,10 @@ _SARIF_SECURITY_SEVERITY = {
 }
 
 
+def _sarif_uri(path: str) -> str:
+    return quote(path, safe="/", errors="surrogatepass")
+
+
 def report_to_sarif(report: dict[str, Any]) -> str:
     """Render a masked agent-soc report as SARIF 2.1.0 JSON."""
     rules_by_id = {r.id: r for r in RULES}
@@ -465,7 +470,7 @@ def report_to_sarif(report: dict[str, Any]) -> str:
             "locations": [
                 {
                     "physicalLocation": {
-                        "artifactLocation": {"uri": evidence["transcript"]},
+                        "artifactLocation": {"uri": _sarif_uri(evidence["transcript"])},
                         "region": {"startLine": start_line},
                     }
                 }
@@ -503,7 +508,7 @@ def report_to_sarif(report: dict[str, Any]) -> str:
                 related_loc: dict[str, Any] = {
                     "id": index,
                     "physicalLocation": {
-                        "artifactLocation": {"uri": rel["transcript"]},
+                        "artifactLocation": {"uri": _sarif_uri(rel["transcript"])},
                         "region": {"startLine": rel_line},
                     },
                     "message": {"text": rel.get("excerpt", "") or rel.get("matched", "")},
