@@ -353,7 +353,7 @@ def _as_response(
         result = call_tool(tool_name, arguments, claude_dir_default=claude_dir_default)
         return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
-    return _error(msg_id, -32601, f"Method not found: {method}")
+    return _error(msg_id, -32601, "Method not found")
 
 
 def _read_lines(in_stream: IO[str]):
