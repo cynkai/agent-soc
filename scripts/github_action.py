@@ -264,7 +264,12 @@ def render_summary(
 ) -> str:
     """Markdown job summary built from aggregate counts only."""
     if exit_code == EXIT_OK:
-        result = f"Passed: {NO_CHANGES}" if no_changes else "Passed"
+        if no_changes:
+            result = f"Passed: {NO_CHANGES}"
+        elif counts.get("incomplete"):
+            result = "Passed with incomplete coverage"
+        else:
+            result = "Passed"
     elif exit_code == EXIT_FINDINGS:
         result = f"Failed: a finding reached `{fail_on}`"
     else:
@@ -291,6 +296,14 @@ def render_summary(
         "",
         f"**{result}** (exit {exit_code}).",
         "",
+    ]
+    if counts.get("partial_records"):
+        lines.extend([
+            "> **Incomplete audit: some records could not be parsed.** "
+            "Check for truncated or malformed data.",
+            "",
+        ])
+    lines += [
         "Aggregate counts only. This action does not publish transcript "
         "content, evidence excerpts or audited file paths.",
         "",
