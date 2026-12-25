@@ -414,7 +414,7 @@ raw secret values.
    lightweight shell splitter for `Bash` commands.
 3. **Report** — `src/agent_soc/report.py` emits JSON (schema `1.0`) and
    Markdown with severity, confidence, transcript path/line/timestamp/tool,
-   masked excerpt, related evidence, remediation, warnings, and limitations.
+   masked excerpt, related evidence, rule-specific remediation guidance, warnings, and limitations.
 
 All processing is local. The package contains no telemetry and makes no
 outbound network connections; `mcp` only speaks JSON-RPC over stdio.
