@@ -127,15 +127,19 @@ def iter_sessions(
     paths: list[str | Path], warnings: list[str] | None = None,
     *, diagnostics: ScanDiagnostics | None = None,
 ) -> Iterator[Session]:
-    """Yield parsed sessions one at a time; warnings accumulate in `warnings`.
+    """Parse each physical file once and yield all its sessions, collecting warnings.
 
     Callers that only need one session at a time (such as replay rendering) can
     keep peak memory to the largest single session instead of the whole input.
     """
     parser = ClaudeCodeParser()
+    seen: set[tuple[int, int] | str] = set()
     for raw in paths:
         p = Path(raw)
         try:
+            key = file_identity(p, p.stat())
+            if key in seen:
+                continue
             if p.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
                 parsed = opencode(p)
                 if not parsed:
@@ -154,6 +158,8 @@ def iter_sessions(
             if warnings is not None:
                 warnings.append(f"skipped {p}: {detail}")
             continue
+        # A failed parse must not hide a later alias with a supported extension.
+        seen.add(key)
         for session in parsed:
             if diagnostics is not None and session.parse_warnings:
                 diagnostics.partial_records = True
