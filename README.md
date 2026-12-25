@@ -187,6 +187,10 @@ agent-soc scan <transcript.jsonl> --quiet --fail-on high
 agent-soc rules --json
 ```
 
+SARIF percent-encodes transcript paths in primary and related locations so
+filenames containing spaces, `#`, `?`, or literal `%` survive URI parsing.
+JSON and Markdown retain the display paths.
+
 Example report excerpt (generated from the synthetic fixture
 `tests/fixtures/claude_code_suspicious.jsonl`):
 
