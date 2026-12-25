@@ -29,7 +29,7 @@ class SecretPattern:
 SECRET_PATTERNS: tuple[SecretPattern, ...] = (
     SecretPattern(
         "private_key_block",
-        re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"),
+        re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"),
         Severity.CRITICAL,
     ),
     SecretPattern(
@@ -69,6 +69,11 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
         re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
         Severity.HIGH,
     ),
+    SecretPattern(
+        "jwt",
+        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+        Severity.HIGH,
+    ),
 )
 
 GENERIC_CREDENTIAL_NAME = "generic_credential_assignment"
@@ -76,7 +81,8 @@ _GENERIC_CREDENTIAL_RE = re.compile(
     r"(?i)(?P<key_quote>[\"']?)\b(?:password|passwd|pwd|secret|token|api[_-]?key|api[_-]?secret|"
     r"secret[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|"
     r"id[_-]?token|session[_-]?token|private[_-]?token|client[_-]?secret|"
-    r"webhook[_-]?secret|signing[_-]?secret|credentials?)\b(?P=key_quote)\s*[:=]\s*"
+    r"webhook[_-]?secret|signing[_-]?secret|account[_-]?key|shared[_-]?access[_-]?key|"
+    r"sas[_-]?token|credentials?)\b(?P=key_quote)\s*[:=]\s*"
     r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
     r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
 )
@@ -100,9 +106,9 @@ _COMPOUND_CREDENTIAL_VALUE_RE = re.compile(
     r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
 )
 _COMPOUND_SECRET_SUFFIX_RE = re.compile(
-    r"(?i)(?:^|[_-])(?:secret[_-]?access[_-]?key|secret[_-]?key|access[_-]?key"
+    r"(?i)(?:^|[_-])(?:secret[_-]?access[_-]?key|shared[_-]?access[_-]?key|secret[_-]?key|access[_-]?key|account[_-]?key"
     r"|api[_-]?key|api[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token"
-    r"|private[_-]?token|session[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret"
+    r"|private[_-]?token|session[_-]?token|sas[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret"
     r"|password|passwd|pwd|secret|token|credential|credentials)$"
 )
 
@@ -140,8 +146,8 @@ def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity]]:
 
 
 _PEM_MARKER_RE = re.compile(
-    r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
-    r"|-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----"
+    r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"
+    r"|-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"
 )
 _PEM_REDACTED = "[REDACTED:private_key_block]"
 
@@ -279,19 +285,26 @@ def find_secrets(text: str) -> list[SecretMatch]:
 
 def mask_for_excerpts(text: str, matches: list[SecretMatch]) -> tuple[str, list[int]]:
     """Mask before slicing and map each finding to its marker in the safe text."""
-    spans = [(m.start, m.end, m.name) for m in matches]
-    spans.extend((start, end, "private_key_block") for start, end in _pem_spans(text))
+    # Spans are (start, end, replacement). Match spans use named markers so
+    # offsets point at a stable redaction label; other spans mask secrets that
+    # may not be represented as SecretMatch objects (userinfo URLs, PEM blocks,
+    # credential assignments/placeholders).
+    spans: list[tuple[int, int, str]] = [
+        (m.start, m.end, f"[REDACTED:{m.name}]") for m in matches
+    ]
+    spans.extend((start, end, _PEM_REDACTED) for start, end in _pem_spans(text))
     # A credential may contain a more specific token, or be a placeholder
     # suppressed by detection. Its entire value still needs masking.
-    spans.extend((start, end, name) for start, end, name, _ in _credential_spans(text))
+    spans.extend((start, end, f"[REDACTED:{name}]") for start, end, name, _ in _credential_spans(text))
+    # Never copy a URL path back over an overlapping credential span.
+    spans.extend((m.start(), m.end(), "[REDACTED:url]") for m in _URL_RE.finditer(text))
 
     pieces = []
     offsets = []
     cursor = length = index = 0
-    for start, end, name in sorted(spans):
+    for start, end, marker in sorted(spans):
         if start >= cursor:
             pieces.append(text[cursor:start])
-            marker = f"[REDACTED:{name}]"
             pieces.append(marker)
             position = length + start - cursor
             length = position + len(marker)
@@ -315,21 +328,17 @@ def _mask_value(value: str, keep: int = 4) -> str:
 _SAFE_PREFIX_RE_CACHE: dict[str, re.Pattern[str]] = {}
 
 
-_URL_RE = re.compile(r"(?i)https?://[^\s'\"<>)\]]+")
+# Anchor scheme starts to avoid retrying every suffix of long identifiers.
+_URL_RE = re.compile(
+    r"""(?i)(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://|(?<!:)//)"""
+    # Require @ in the authority before consuming the rest. This also finds
+    # credentialed URLs embedded in an ordinary URL's query string.
+    r"""[^\s'"<>/?#@]*@[^\s'"<>]*"""
+)
 
 
 def _mask_url_userinfo(text: str) -> str:
-    def repl(m: re.Match[str]) -> str:
-        url = m.group(0)
-        try:
-            parts = urlsplit(url)
-        except ValueError:
-            return url
-        if not (parts.username or parts.password):
-            return url
-        return redact_url(url)
-
-    return _URL_RE.sub(repl, text)
+    return _URL_RE.sub(lambda m: redact_url(m[0]), text)
 
 
 def _mask_assignment(match: re.Match[str]) -> str:
@@ -415,11 +424,17 @@ def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None
 
 def redact_url(url: str) -> str:
     """Keep scheme/host/path only; drop userinfo, query, and fragment."""
+    raw = url.strip()
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(raw)
     except ValueError:
         return "[unparseable-url]"
-    if not parts.scheme or not parts.hostname:
+    # Scheme-relative URLs (//host/...) parse with an empty scheme but a valid
+    # hostname; preserve them without reintroducing userinfo.
+    scheme = parts.scheme
+    if not parts.hostname:
+        return "[unparseable-url]"
+    if not scheme and not raw.startswith("//"):
         return "[unparseable-url]"
     try:
         port = parts.port
@@ -433,7 +448,7 @@ def redact_url(url: str) -> str:
     # A shortened token may no longer match its credential pattern.
     path = redact_text(parts.path, max_len=60)
     query_marker = "?[redacted]" if parts.query else ""
-    out = urlunsplit((parts.scheme, netloc, path, "", "")) + query_marker
+    out = urlunsplit((scheme, netloc, path, "", "")) + query_marker
     for pattern in SECRET_PATTERNS:
         out = pattern.regex.sub(
             lambda m, name=pattern.name: f"[REDACTED:{name}]", out
