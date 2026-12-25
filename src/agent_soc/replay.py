@@ -237,7 +237,7 @@ strong{display:block;color:#ffaf83;font:14px monospace;margin-top:.6rem;overflow
 CONTROLS = """
 <p>Filter findings below. Playback keeps all events. From the timeline, press Escape to return to the selected finding. Tool status reflects the log;
 unknown means no reliable status. Side effects are unverified.</p>
-<section>
+<section aria-label="Finding controls">
 <label>Search findings <input id="query" type="search" autocomplete="off" spellcheck="false"
  placeholder="Rule, tool, line or advice" aria-describedby="hint"></label>
 <div id="hint">Use words from the masked replay. Enter jumps to the first match.</div>
@@ -250,9 +250,9 @@ unknown means no reliable status. Side effects are unverified.</p>
 <button id="prev">Previous finding</button><button id="next">Next finding</button>
 <button id="reset">Reset filter</button>
 </section>
-<div role="status" aria-atomic="true"></div><aside aria-label="Nearby findings"></aside>
-<nav><button>Play</button><input type=range min=0 value=0 aria-label="Event"><output></output></nav>
-<div id="events"></div><template>
+<div role="status" aria-live="polite" aria-atomic="true"></div><aside aria-label="Findings"></aside>
+<nav aria-label="Playback"><button>Play</button><input type=range min=0 value=0 aria-label="Event"><output></output></nav>
+<div id="events" role="region" aria-label="Event timeline" tabindex="0"></div><template>
 """
 FOOT = """
 </template></main><footer><p>S = session · L = source line · File names and arguments masked</p></footer>
