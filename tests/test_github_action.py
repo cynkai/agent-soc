@@ -662,6 +662,35 @@ def test_dash_prefixed_policy_paths_match_cli(tmp_path, monkeypatch, fixture, fa
     assert f"| Findings | {counts['findings']} |" in summary.read_text()
 
 
+@pytest.mark.parametrize(
+    ("fixture", "strict", "expected"),
+    [("clean", False, 0), ("clean", True, 1), ("suspicious", False, 2), ("suspicious", True, 2)],
+)
+def test_partial_scan_warns_alongside_gate_result(tmp_path, monkeypatch, fixture, strict, expected):
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
+    target = tmp_path / "private-canary.jsonl"
+    source = FIXTURES / f"claude_code_{fixture}.jsonl"
+    target.write_bytes(source.read_bytes() + b"\n{malformed-canary\n")
+    summary = tmp_path / "summary"
+    output = tmp_path / "output"
+    env = {
+        "INPUT_PATH": str(target),
+        "INPUT_STRICT_COVERAGE": str(strict).lower(),
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "GITHUB_OUTPUT": str(output),
+    }
+    log = io.StringIO()
+    assert action.main(env=env, run=run_cli, out=log, err=log) == expected
+    values = outputs(output)
+    assert values["coverage"] == "incomplete"
+    assert values["exit-code"] == str(expected)
+    assert (int(values["findings"]) > 0) == (fixture == "suspicious")
+    text = summary.read_text()
+    assert "Incomplete audit: some records could not be parsed" in text
+    assert "**Passed**" not in text
+    assert "canary" not in text + output.read_text() + log.getvalue()
+
+
 def test_main_scans_suspicious_fixture_offline(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
     output = tmp_path / "output"
