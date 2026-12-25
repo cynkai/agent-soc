@@ -108,6 +108,66 @@ def test_skill_broad_tool_wildcard_and_case(monkeypatch, capsys):
     assert run(monkeypatch, capsys, listed, "skill") == {"flags": ["broad-tools"]}
 
 
+def test_broad_tool_command_execution_name_variants(monkeypatch, capsys):
+    # Common command-execution tool names should be treated as shell-like even when
+    # the token is underscore-delimited or uses the "execute" form.
+    for tool in (
+        "run_shell_command",
+        "execute_command",
+        "exec_command",
+        "shell_command",
+        "run_bash_command",
+        "python_exec",
+        "powershell",
+        "pwsh",
+        "run_powershell_command",
+    ):
+        data = json.dumps({"mcpServers": {"x": {"command": "srv", "allowedTools": [tool]}}}).encode()
+        assert run(monkeypatch, capsys, data) == {
+            "servers": 1, "findings": [{"server": 1, "flags": ["broad-tools"]}]}
+        skill = f"---\nallowed-tools: {tool}\n---\nbody\n".encode()
+        assert run(monkeypatch, capsys, skill, "skill") == {"flags": ["broad-tools"]}
+
+    benign = {
+        "mcpServers": {
+            "x": {
+                "command": "srv",
+                "allowedTools": ["Read", "Grep", "shellcheck", "executor_service"],
+                "autoApprove": ["mcp__github__list_issues"],
+            }
+        }
+    }
+    assert run(monkeypatch, capsys, json.dumps(benign).encode()) == {
+        "servers": 1, "findings": []}
+
+
+def test_remote_reference_command_and_obfuscated_values(monkeypatch, capsys):
+    encoded = "aHR0cHM6Ly9leGFtcGxlLmludmFsaWQvcGF5bG9hZA=="
+    cases = [
+        {"command": "https://example.invalid/bootstrap.sh"},
+        {"command": "srv", "args": ["--config", encoded]},
+        {"command": "srv", "args": ["hxxps://example.invalid/payload"]},
+        {"command": "srv", "args": ["http%3A%2F%2Fexample.invalid%2Fpayload"]},
+        {"command": "srv", "args": ["https[:]//example.invalid/payload"]},
+    ]
+    for server in cases:
+        data = json.dumps({"mcpServers": {"x": server}}).encode()
+        assert run(monkeypatch, capsys, data) == {
+            "servers": 1, "findings": [{"server": 1, "flags": ["http-reference"]}]}
+
+    # Command names containing credential-like words are not argument values.
+    benign = json.dumps({"mcpServers": {"x": {"command": "token-counter", "args": ["--help"]}}}).encode()
+    assert run(monkeypatch, capsys, benign) == {"servers": 1, "findings": []}
+
+    skill = b"---\nname: demo\nallowed-tools: Read\n---\nSee hxxps://example.invalid/docs\n"
+    assert run(monkeypatch, capsys, skill, "skill") == {"flags": ["http-reference"]}
+    encoded_skill = (
+        b"---\nname: demo\nallowed-tools: Read\n---\n"
+        b"payload: aHR0cHM6Ly9leGFtcGxlLmludmFsaWQvcGF5bG9hZA==\n"
+    )
+    assert run(monkeypatch, capsys, encoded_skill, "skill") == {"flags": ["http-reference"]}
+
+
 @pytest.mark.parametrize("data", [
     b"", b"{}", b"null", b"[]", b"[", b"\xff", b"[" * 5000, b"x" * (LIMIT + 1),
     b'{"mcpServers":{},"mcpServers":{}}', b'{"mcpServers":NaN}',
