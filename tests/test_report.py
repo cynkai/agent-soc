@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from agent_soc.engine import analyze
-from agent_soc.models import Finding, Severity
+from agent_soc.models import Severity
 from agent_soc.report import (
     LIMITATIONS,
     build_report,
@@ -428,8 +428,15 @@ def test_report_to_sarif_no_findings_consistency() -> None:
     assert sarif["version"] == "2.1.0"
     assert run["tool"]["driver"]["informationUri"] == "https://github.com/cynkai/agent-soc"
     assert run["results"] == []
-
     assert run["tool"]["driver"]["rules"] == []
+    assert run["invocations"][0]["executionSuccessful"] is True
+    assert run["properties"]["coverage"]["sessions"] == 1
+    assert run["properties"]["coverage"]["tool_calls"] == 1
+    # Consistent with JSON.
+    json_report = json.loads(report_to_json(report))
+    assert json_report["summary"]["findings"] == 0
+    assert json_report["findings"] == []
+    assert report_to_sarif(report) == sarif_text
 
 
 def test_remediation_guidance_is_rule_specific_and_surfaces_in_outputs(suspicious_fixture: Path) -> None:
@@ -480,15 +487,6 @@ def test_remediation_guidance_is_rule_specific_and_surfaces_in_outputs(suspiciou
 def _md_line_for_test(text: str) -> str:
     from agent_soc.report import _md_line
     return _md_line(text)
-    assert run["tool"]["driver"]["rules"] == []
-    assert run["invocations"][0]["executionSuccessful"] is True
-    assert run["properties"]["coverage"]["sessions"] == 1
-    assert run["properties"]["coverage"]["tool_calls"] == 1
-    # Consistent with JSON.
-    json_report = json.loads(report_to_json(report))
-    assert json_report["summary"]["findings"] == 0
-    assert json_report["findings"] == []
-    assert report_to_sarif(report) == sarif_text
 
 
 def test_multisession_dedupe_ordering_and_aggregate_counts() -> None:

@@ -67,7 +67,7 @@ def test_explicit_policy_precedence(options, tmp_path, monkeypatch):
     assert policy.allow_write == ["logs"]
     assert not policy.disable_rules
 
-from agent_soc.policy import discover_policy_paths, global_config_path, load_discovered_policies
+from agent_soc.policy import discover_policy_paths, load_discovered_policies
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "policy"

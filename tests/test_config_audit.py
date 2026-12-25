@@ -363,7 +363,7 @@ def test_bundled_example_rejects_broken_symlink(monkeypatch, tmp_path):
 
 def test_bundled_example_rejects_oversized_file(monkeypatch, tmp_path, capsys):
     pkg, root, target = _synthetic_config_tree(tmp_path, kind="mcp")
-    ca = _patch_fallback(monkeypatch, pkg)
+    _patch_fallback(monkeypatch, pkg)
     # Oversized but structurally would be irrelevant; must be rejected by size cap.
     target.write_bytes(b" " * (LIMIT + 2))
 
