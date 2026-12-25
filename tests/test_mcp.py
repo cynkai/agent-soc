@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 from agent_soc.mcp_server import handle_message, serve
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -516,8 +518,6 @@ def test_mcp_scan_transcript_rejects_too_many_expanded_files(tmp_path: Path) -> 
 
 
 def test_cli_and_mcp_keep_calls_around_oversized_integer(tmp_path, capsys):
-    import pytest
-
     from agent_soc.cli import main
 
     limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
@@ -538,6 +538,66 @@ def test_cli_and_mcp_keep_calls_around_oversized_integer(tmp_path, capsys):
     assert "private-marker" not in output.err
     for report in (json.loads(output.out), json.loads(response["result"]["content"][0]["text"])):
         assert report["coverage"]["tool_calls"] == 2
+        assert report["coverage"]["partial_records"] is True
+        assert report["coverage"]["incomplete"] is True
+        assert report["warnings"] == [
+            "Incomplete audit: some records could not be parsed. Check for truncated or malformed data."
+        ]
+
+
+@pytest.mark.parametrize("source", ["codex", "opencode"])
+@pytest.mark.parametrize("nested", [False, True])
+@pytest.mark.parametrize("oversized", [False, True])
+def test_partial_agent_records(tmp_path, capsys, source, nested, oversized):
+    import sqlite3
+    from contextlib import closing
+
+    from agent_soc.cli import main
+
+    bad = '{"private-marker":'
+    if oversized:
+        limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+        if not limit or limit > 100_000:
+            pytest.skip("requires a bounded integer conversion limit")
+        bad += "9" * (limit + 1) + "}"
+
+    records = []
+    for key in ("first", "middle", "last"):
+        if key == "middle" and not nested:
+            records.append(bad)
+            continue
+        args = bad if key == "middle" else json.dumps({"command": f"echo {key}"})
+        if source == "codex":
+            payload = {"type": "function_call", "name": "shell_command", "call_id": key, "arguments": args}
+            records.append(json.dumps({"type": "response_item", "payload": payload}))
+        else:
+            records.append(json.dumps({"type": "tool", "tool": "bash", "callID": key, "state": {"input": args}}))
+
+    if source == "codex":
+        path = tmp_path / "rollout.jsonl"
+        path.write_text("\n".join(records), encoding="utf-8")
+    else:
+        path = tmp_path / "opencode.db"
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("""
+                CREATE TABLE session(id, directory);
+                INSERT INTO session VALUES ('s', '/repo');
+                CREATE TABLE part(session_id, time_created, data);
+            """)
+            db.executemany("INSERT INTO part VALUES ('s', ?, ?)", enumerate(records))
+            db.commit()
+
+    response = handle_message(
+        _call(1, "tools/call", {"name": "scan_transcript", "arguments": {"path": str(path), "format": "json"}})
+    )
+    assert response["result"]["isError"] is False
+    main(["scan", str(path), "--format", "json"])
+    output = capsys.readouterr()
+    assert "private-marker" not in output.err
+    for raw in (output.out, response["result"]["content"][0]["text"]):
+        assert "private-marker" not in raw
+        report = json.loads(raw)
+        assert report["coverage"]["tool_calls"] == (3 if nested else 2)
         assert report["coverage"]["partial_records"] is True
         assert report["coverage"]["incomplete"] is True
         assert report["warnings"] == [

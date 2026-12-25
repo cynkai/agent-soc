@@ -23,7 +23,7 @@ from .base import (
 )
 
 
-def _object(value):
+def _object(value, *, warnings=None, line=None):
     if isinstance(value, (str, bytes, bytearray, memoryview)):
         raw = value
         if isinstance(raw, memoryview):
@@ -38,6 +38,8 @@ def _object(value):
         except (ValueError, RecursionError):
             # Invalid JSON and pathologically nested JSON are both just
             # unreadable records; neither may abort the scan.
+            if warnings is not None:
+                warnings.append(f"invalid tool arguments at record {line}")
             return {}
     return value if isinstance(value, dict) else {}
 
@@ -275,6 +277,8 @@ def codex(path: Path) -> Session:
                             session, line, "Write", {"file_path": header.split(": ", 1)[1]}, key, timestamp
                         ))
                 continue
+            if kind == "function_call" and "arguments" in item:
+                args = _object(args, warnings=session.parse_warnings, line=line)
             call = _add(session, line, item["name"], args, key, timestamp, pool)
             calls.add(session.session_id, key, call)
             if item["name"] in ("exec", "wait"):
@@ -425,7 +429,7 @@ def _consume_opencode_part_rows(rows, sessions: dict, pool: StringPool,
                 or _id(part.get("id"))
             )
             state = _object(part.get("state"))
-            tool_input = state.get("input")
+            tool_input = _object(state.get("input"), warnings=session.parse_warnings, line=line)
             result_text = _opencode_result_text(state)
             exit_code = _object(state.get("metadata")).get("exit")
             if tool_name.strip().lower() == "patch":
