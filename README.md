@@ -468,8 +468,8 @@ Read these before relying on a report:
   sidecars are opened read-only (`mode=ro`) with a single warning because a
   concurrent writer can race the snapshot; clean backups without sidecars are
   opened with `mode=ro&immutable=1`. Only legacy `session`/`part` tables are
-  parsed (`session_v2`/`session_part` tables used by newer OpenCode builds are
-  not yet parsed), and evidence line numbers refer to `part.rowid`. Unknown
+  parsed, and `session_v2`/`session_message`/`session_part` tables are also parsed.
+  Evidence line numbers refer to `part.rowid` (legacy) or `session_part.rowid` (v2). Unknown
   events may be skipped. Shell redirection is heuristic, especially for nested
   scripts and heredocs.
 
