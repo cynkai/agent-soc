@@ -58,10 +58,14 @@ class InputDiscoveryError(FileNotFoundError):
     """A path-free discovery diagnostic safe to display to MCP clients."""
 
 
+def _supported_name(path: Path) -> bool:
+    return path.name.endswith((".jsonl", ".jsonl.zst")) or path.suffix.lower() in (".db", ".sqlite", ".sqlite3")
+
+
 def expand_inputs(paths: list[str]) -> list[Path]:
     """Expand files and directories into transcript paths (deduplicated)."""
     result: list[Path] = []
-    seen: set[tuple[int, int] | str] = set()
+    positions: dict[tuple[int, int] | str, int] = {}
     for raw in paths:
         p = Path(os.path.expanduser(raw))
         if not p.exists():
@@ -103,9 +107,13 @@ def expand_inputs(paths: list[str]) -> list[Path]:
                 continue
             found = True
             key = file_identity(child, info)
-            if key in seen:
+            if key in positions:
+                # Keep the slot, but don't let an unknown suffix hide a parseable alias.
+                index = positions[key]
+                if not _supported_name(result[index]) and _supported_name(child):
+                    result[index] = child
                 continue
-            seen.add(key)
+            positions[key] = len(result)
             result.append(child)
         if directory and not found:
             raise InputDiscoveryError(

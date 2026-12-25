@@ -61,3 +61,23 @@ def test_sessions_rejects_non_positive_limit(tmp_path: Path, capsys) -> None:
     assert main(["sessions", "--claude-dir", str(tmp_path), "--limit=-1"]) == EXIT_ERROR
     err = capsys.readouterr().err
     assert "--limit requires a positive count" in err
+
+
+def test_latest_codex_keeps_supported_path_despite_explicit_alias(tmp_path: Path, capsys) -> None:
+    root = tmp_path / "sessions"
+    root.mkdir()
+    for name in ("one", "two"):
+        (root / f"{name}.jsonl").write_text(
+            json.dumps({"type": "session_meta", "payload": {"id": name, "cwd": "/repo"}}) + "\n"
+        )
+    original = root / "one.jsonl"
+    alias = tmp_path / "a.txt"
+    alias.hardlink_to(original)
+    for paths in ([alias, original, alias], [original, alias], [alias]):
+        rc = main([
+            "scan", *map(str, paths), "--latest", "2", "--source", "codex",
+            "--codex-dir", str(root), "--format", "json",
+        ])
+        output = capsys.readouterr()
+        assert json.loads(output.out)["summary"]["sessions_scanned"] == 2
+        assert rc == EXIT_OK
