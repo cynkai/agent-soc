@@ -64,3 +64,14 @@ def test_readme_links_work_outside_the_repository() -> None:
         if not target.startswith(("https://", "http://", "#", "mailto:"))
     ]
     assert relative == []
+
+def test_python_version_metadata_matches_supported_range() -> None:
+    data = project()
+    assert data["requires-python"] == ">=3.10"
+    versions = [
+        c.split("::")[-1].strip()
+        for c in data["classifiers"]
+        if c.startswith("Programming Language :: Python :: 3.")
+    ]
+    assert versions == ["3.10", "3.11", "3.12", "3.13"]
+
