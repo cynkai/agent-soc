@@ -95,12 +95,31 @@ def review(kind: str, data: bytes) -> tuple[int, str]:
     return 0, json.dumps(report)
 
 
+def _read_capped(path: Path, limit: int = LIMIT + 1) -> bytes:
+    with path.open("rb") as fh:
+        return fh.read(limit)
+
+
 def bundled_example(kind: str) -> bytes:
     name = "mcp.json" if kind == "mcp" else "SKILL.md"
     try:
-        return (resources.files("agent_soc") / "examples/config-audit" / name).read_bytes()
+        data = (resources.files("agent_soc") / "examples/config-audit" / name).read_bytes()
     except (FileNotFoundError, ModuleNotFoundError, OSError):
-        return (Path(__file__).resolve().parents[2] / "examples/config-audit" / name).read_bytes()
+        root = Path(__file__).resolve().parents[2] / "examples/config-audit"
+        path = root / name
+        # Refuse symlinks in the bundled example tree (root components or file).
+        for candidate in (root.parent, root, path):
+            if candidate.is_symlink():
+                raise OSError("bundled example must not be a symlink")
+        root_resolved = root.resolve()
+        resolved = path.resolve()
+        resolved.relative_to(root_resolved)
+        if not resolved.is_file():
+            raise OSError("bundled example is not a regular file")
+        data = _read_capped(resolved)
+    if len(data) > LIMIT + 1:
+        data = data[: LIMIT + 1]
+    return data
 
 
 def review_example(kind: str) -> tuple[int, str]:
@@ -108,7 +127,7 @@ def review_example(kind: str) -> tuple[int, str]:
         return 2, INVALID
     try:
         data = bundled_example(kind)
-    except OSError:
+    except (OSError, ValueError):
         return 2, INVALID
     return review(kind, data)
 
