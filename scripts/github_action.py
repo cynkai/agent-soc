@@ -205,6 +205,7 @@ def empty_counts() -> dict:
         "tool_calls": 0,
         "skipped_files": 0,
         "partial_records": False,
+        "read_limit": False,
         "incomplete": True,
         "findings": 0,
         "by_severity": {level: 0 for level in SEVERITIES},
@@ -235,6 +236,7 @@ def parse_counts(stdout: str) -> dict:
         sessions_without_tool_calls=_count(data.get("sessions_without_tool_calls")),
         tool_calls=_count(data.get("tool_calls")),
         skipped_files=_count(data.get("skipped_files")),
+        read_limit=data.get("read_limit") is True,
         partial_records=data.get("partial_records") is True,
         incomplete=data.get("incomplete") is not False,
         findings=_count(data.get("findings")),
@@ -297,7 +299,12 @@ def render_summary(
         f"**{result}** (exit {exit_code}).",
         "",
     ]
-    if counts.get("partial_records"):
+    if counts.get("read_limit"):
+        lines.extend([
+            "> **Incomplete audit: read limit exceeded.** Remaining records were not scanned.",
+            "",
+        ])
+    elif counts.get("partial_records"):
         lines.extend([
             "> **Incomplete audit: some records could not be parsed.** "
             "Check for truncated or malformed data.",

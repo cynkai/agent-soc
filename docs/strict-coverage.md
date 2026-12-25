@@ -9,7 +9,9 @@ agent-soc scan --summary --strict-coverage --no-config --fail-on high tests/fixt
 The synthetic fixture exits 0 with `"incomplete": false`. Replace the fixture
 with a trusted input to apply the same check. `--no-config` skips automatic
 project policy loading. `--summary` prints aggregate JSON only; counts may
-still reveal sensitive information. Keep detailed reports private.
+still reveal sensitive information. When a read limit stops scanning, the
+summary includes `"read_limit": true` and the GitHub Action identifies the
+cutoff in its job summary. Otherwise the field is omitted. Keep detailed reports private.
 
 | Exit | Meaning for this command |
 | --- | --- |

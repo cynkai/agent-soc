@@ -979,3 +979,44 @@ def test_action_script_imports_are_stdlib_only() -> None:
         elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
             names.add(node.module.split(".")[0])
     assert names <= set(sys.stdlib_module_names)
+
+
+@pytest.mark.parametrize("limit", ["MAX_FILE_BYTES", "MAX_LINE_BYTES"])
+@pytest.mark.parametrize("exceeded", [False, True])
+def test_action_matches_cli_read_limit_warning(tmp_path, monkeypatch, limit, exceeded):
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
+    target = tmp_path / "private-canary.jsonl"
+    record = (FIXTURES / "claude_code_clean.jsonl").read_bytes().splitlines()[1]
+    last = b'{"type":"user","message":{"content":"private-canary"}}'.ljust(len(record) + 10)
+    data = record + b"\n" + last
+    target.write_bytes(data)
+    size = len(data if limit == "MAX_FILE_BYTES" else last) - int(exceeded)
+    # Override only in this child process, leaving production bounds untouched.
+    script = (
+        "from agent_soc.parsers import bounded; from agent_soc.cli import main; "
+        f"bounded.{limit} = {size}; raise SystemExit(main())"
+    )
+
+    def bounded_cli(cmd, **kwargs):
+        return subprocess.run([sys.executable, "-c", script, *cmd[1:]], **kwargs)
+
+    report = bounded_cli(
+        ["agent-soc", "scan", "--format", "json", str(target)], capture_output=True, text=True
+    )
+    assert report.returncode == 0
+    warning = "Incomplete audit: read limit exceeded"
+    assert any(warning in item for item in json.loads(report.stdout)["warnings"]) == exceeded
+    summary = tmp_path / "summary"
+    output = tmp_path / "output"
+    env = {
+        "INPUT_PATH": str(target),
+        "INPUT_STRICT_COVERAGE": "true",
+        "GITHUB_STEP_SUMMARY": str(summary),
+        "GITHUB_OUTPUT": str(output),
+    }
+    log = io.StringIO()
+    assert action.main(env=env, run=bounded_cli, out=log, err=log) == int(exceeded)
+    assert outputs(output)["coverage"] == ("incomplete" if exceeded else "complete")
+    assert (warning in summary.read_text()) == exceeded
+    assert "malformed data" not in summary.read_text()
+    assert "canary" not in summary.read_text() + output.read_text() + log.getvalue()
