@@ -48,6 +48,10 @@ def _text(value):
     return value if isinstance(value, str) else None
 
 
+def _tool_name(value):
+    return value if isinstance(value, str) and value.strip() else None
+
+
 def _id(value):
     if isinstance(value, str):
         return value or None
@@ -264,8 +268,11 @@ def codex(path: Path) -> Session:
             continue
         kind = item.get("type")
         key = _text(item.get("call_id"))
-        if kind in ("function_call", "custom_tool_call") and _text(item.get("name")):
+        if kind in ("function_call", "custom_tool_call"):
             recognized = True
+            if not _tool_name(item.get("name")):
+                session.parse_warnings.append(f"invalid tool name at line {line}")
+                continue
             args = item.get("arguments", item.get("input"))
             if item["name"] == "apply_patch":
                 calls.add(session.session_id, key, None)
@@ -419,8 +426,11 @@ def _consume_opencode_part_rows(rows, sessions: dict, pool: StringPool,
                 session.parse_warnings.append(f"invalid part at row {line}")
                 continue
             part_type = _text(part.get("type")) or _text(part_type_col)
-            tool_name = _text(part.get("tool")) or _text(part.get("name"))
-            if part_type != "tool" or not tool_name:
+            if part_type != "tool":
+                continue
+            tool_name = _tool_name(part.get("tool")) or _tool_name(part.get("name"))
+            if not tool_name:
+                session.parse_warnings.append(f"invalid tool name at row {line}")
                 continue
             call_id = (
                 _id(part.get("callID"))

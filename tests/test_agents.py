@@ -92,3 +92,44 @@ def test_invalid_opencode_sqlite_reports_missing_table(tmp_path):
     (tmp_path / "opencode.db-wal").touch()
     sessions, _, warnings = analyze([path])
     assert not sessions and "missing session table" in warnings[0]
+
+
+@pytest.mark.parametrize("source", ["codex", "opencode"])
+@pytest.mark.parametrize("malformed", [False, True])
+def test_tool_name_coverage(tmp_path, capsys, source, malformed):
+    if source == "codex":
+        path = tmp_path / "session.jsonl"
+        items = [{"type": "function_call", "name": "Read", "call_id": "a"},
+                 {"type": "function_call_output", "call_id": "a", "output": "ok"},
+                 {"type": "message"}]
+        if malformed:
+            items.extend([{"type": "function_call", "arguments": "private-marker"},
+                          {"type": "custom_tool_call", "name": " \t", "input": "private-marker"}])
+        items.append({"type": "custom_tool_call", "name": "List", "call_id": "b"})
+        path.write_text("\n".join(json.dumps({"type": "response_item", "payload": item})
+                                  for item in items))
+    else:
+        path = tmp_path / "opencode.db"
+        parts = [{"type": "tool", "tool": "Read"}, {"type": "text", "text": "ok"}]
+        if malformed:
+            parts.extend([{"type": "tool", "state": {"output": "private-marker"}},
+                          {"type": "tool", "tool": " \t"}])
+        parts.append({"type": "tool", "tool": " ", "name": "List"})
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("""
+                CREATE TABLE session(id, directory);
+                INSERT INTO session VALUES ('s', '/repo');
+                CREATE TABLE part(session_id, time_created, data);
+            """)
+            db.executemany("INSERT INTO part VALUES ('s', ?, ?)", enumerate(map(json.dumps, parts)))
+            db.commit()
+
+    sessions, _, _ = analyze([path])
+    session, = sessions
+    assert len(session.parse_warnings) == (2 if malformed else 0)
+    assert [call.tool_name for call in session.tool_calls] == ["Read", "List"]
+    status = main(["scan", "--no-config", "--strict-coverage", "--format", "json", str(path)])
+    captured = capsys.readouterr()
+    assert "private-marker" not in captured.out + captured.err + str(session.parse_warnings)
+    assert json.loads(captured.out)["coverage"]["partial_records"] is malformed
+    assert status == int(malformed)
