@@ -26,6 +26,12 @@ safe.
 
 ### Fixed
 
+- Check shell commands after `then`, `do`, `else`, a `case` label or `&`, in
+  function bodies, and in `eval` and `<(...)`. The delete, permission, disk,
+  sudo and network rules skipped them.
+- Check the commands after a comment that contains a quote (`# don't ...`), an
+  escaped quote or a continued line. They were read as quoted text.
+- Finish the scan when a command nests thousands of `$(...)`.
 - Check Codex outputs that are stored as a list of text blocks.
 - Report a command or patch that was declined in Codex as `denied` instead of
   `unknown`.
