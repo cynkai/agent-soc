@@ -647,3 +647,15 @@ def test_mcp_read_limit_matches_cli(tmp_path, monkeypatch, capsys, limit, latest
         assert report["warnings"] == cli["warnings"]
         assert report["summary"]["findings"] == cli["summary"]["findings"]
         assert bool(report["summary"]["findings"]) is not exceeded
+
+
+def test_unknown_method_does_not_echo_private_or_oversized_input() -> None:
+    from agent_soc.mcp_server import MAX_ERROR_CHARS
+
+    method = "sk-proj-AbCdEf1234567890XyZ9876543210" + " " * MAX_ERROR_CHARS
+    response = handle_message(_call(7, method))
+    assert response == {
+        "jsonrpc": "2.0",
+        "id": 7,
+        "error": {"code": -32601, "message": "Method not found"},
+    }
