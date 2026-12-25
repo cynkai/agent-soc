@@ -7,7 +7,7 @@ import stat
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .redact import compact_path
+from .redact import compact_path, mask_credentials
 
 SOURCES = ("claude-code", "codex", "opencode", "all")
 DEFAULT_CLAUDE_DIR = "~/.claude/projects"
@@ -161,8 +161,11 @@ def list_sessions(
     matches: list[tuple[int, str, str, int]] = []
 
     def _add_file(path: Path, agent: str) -> None:
-        display = compact_path(str(path))
-        if needle not in display.casefold():
+        raw = str(path)
+        display = mask_credentials(compact_path(raw))
+        search_text = compact_path(raw)
+        # Search should still match the visible path, but never expose secrets.
+        if needle and needle not in search_text.casefold() and needle not in display.casefold():
             return
         try:
             info = path.lstat()

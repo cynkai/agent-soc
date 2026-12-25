@@ -25,7 +25,7 @@ from .parsers.bounded import LIMIT_WARNING
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
 from .models import Severity
 from .policy import Policy, load_policy
-from .redact import compact_path
+from .redact import compact_path, mask_credentials
 from .report import (
     LIMITATIONS,
     build_report,
@@ -143,13 +143,19 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     if args.json:
         data: dict = {"sessions": records}
         if args.source in ("claude-code", "all"):
-            data["claude_dir"] = compact_path(str(claude_dir))
+            data["claude_dir"] = mask_credentials(compact_path(str(claude_dir)))
         if args.source in ("codex", "all"):
-            data["codex_dir"] = compact_path(os.path.expanduser(str(args.codex_dir)))
+            data["codex_dir"] = mask_credentials(
+                compact_path(os.path.expanduser(str(args.codex_dir)))
+            )
         if args.source in ("opencode", "all"):
-            data["opencode_db"] = compact_path(
-                os.path.expanduser(
-                    str(args.opencode_db) if args.opencode_db is not None else str(default_opencode_db())
+            data["opencode_db"] = mask_credentials(
+                compact_path(
+                    os.path.expanduser(
+                        str(args.opencode_db)
+                        if args.opencode_db is not None
+                        else str(default_opencode_db())
+                    )
                 )
             )
         print(json.dumps(data, indent=2))

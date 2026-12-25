@@ -73,8 +73,25 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
 
 GENERIC_CREDENTIAL_NAME = "generic_credential_assignment"
 _GENERIC_CREDENTIAL_RE = re.compile(
-    r"(?i)(?P<key_quote>[\"']?)\b(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?token|"
-    r"auth[_-]?token|client[_-]?secret)\b(?P=key_quote)\s*[:=]\s*"
+    r"(?i)(?P<key_quote>[\"']?)\b(?:password|passwd|pwd|secret|token|api[_-]?key|api[_-]?secret|"
+    r"secret[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|"
+    r"id[_-]?token|session[_-]?token|private[_-]?token|client[_-]?secret|"
+    r"webhook[_-]?secret|signing[_-]?secret|credentials?)\b(?P=key_quote)\s*[:=]\s*"
+    r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
+    r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
+)
+
+# Catch compound provider field names where the secret keyword is embedded in a
+# larger underscore-delimited key (e.g. aws_secret_access_key). The left
+# boundary allows underscores so the keyword can match mid-token, but the full
+# key must still look like a secret field name.
+_COMPOUND_CREDENTIAL_RE = re.compile(
+    r"(?i)(?P<key_quote>[\"']?)(?<![A-Za-z0-9])"
+    r"[a-z0-9]+(?:[_-][a-z0-9]+)*(?:[_-](?:secret[_-]?access[_-]?key|secret[_-]?key|access[_-]?key"
+    r"|api[_-]?key|api[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token"
+    r"|private[_-]?token|session[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret"
+    r"|password|passwd|pwd|secret|token|credential|credentials))"
+    r"(?![A-Za-z0-9])(?P=key_quote)\s*[:=]\s*"
     r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
     r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
 )
@@ -89,10 +106,11 @@ def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity]]:
     for header in _AUTHORIZATION_RE.finditer(text):
         start, end = header.span(1)
         yield start, end, "authorization", Severity.HIGH
-    for assignment in _GENERIC_CREDENTIAL_RE.finditer(text):
-        start, end = assignment.span(assignment.lastindex)
-        if end - start >= 8:
-            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM
+    for regex in (_GENERIC_CREDENTIAL_RE, _COMPOUND_CREDENTIAL_RE):
+        for assignment in regex.finditer(text):
+            start, end = assignment.span(assignment.lastindex)
+            if end - start >= 8:
+                yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM
 
 
 _PEM_MARKER_RE = re.compile(
@@ -271,6 +289,23 @@ def _mask_value(value: str, keep: int = 4) -> str:
 _SAFE_PREFIX_RE_CACHE: dict[str, re.Pattern[str]] = {}
 
 
+_URL_RE = re.compile(r"(?i)https?://[^\s'\"<>)\]]+")
+
+
+def _mask_url_userinfo(text: str) -> str:
+    def repl(m: re.Match[str]) -> str:
+        url = m.group(0)
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            return url
+        if not (parts.username or parts.password):
+            return url
+        return redact_url(url)
+
+    return _URL_RE.sub(repl, text)
+
+
 def _mask_assignment(match: re.Match[str]) -> str:
     # The last group is the value, excluding any surrounding quotes.
     start, end = match.span(match.lastindex)
@@ -284,6 +319,7 @@ def _mask_assignment(match: re.Match[str]) -> str:
 def mask_credentials(snippet: str) -> str:
     """Mask credential shapes without truncating or normalizing metadata."""
     snippet = _mask_pem_blocks(snippet)
+    snippet = _mask_url_userinfo(snippet)
     snippet = _AUTHORIZATION_RE.sub(
         lambda m: m[0][:m.start(1) - m.start()] + "[REDACTED:authorization]", snippet
     )
@@ -292,6 +328,7 @@ def mask_credentials(snippet: str) -> str:
             lambda m, name=pattern.name: f"[REDACTED:{name}]", snippet
         )
     snippet = _GENERIC_CREDENTIAL_RE.sub(_mask_assignment, snippet)
+    snippet = _COMPOUND_CREDENTIAL_RE.sub(_mask_assignment, snippet)
     return snippet
 
 
