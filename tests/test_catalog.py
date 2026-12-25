@@ -89,3 +89,68 @@ def test_malformed_record_does_not_hide_next_session(tmp_path):
     sessions, warnings = load_sessions([bad, good])
     assert [session.session_id for session in sessions] == ["valid"]
     assert len(warnings) == 1 and "bad.jsonl" in warnings[0]
+
+def test_list_sessions_dedupes_hardlinks(tmp_path):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    original = claude / "a.jsonl"
+    original.write_text("{}\n")
+    os.utime(original, (100, 100))
+    alias_dir = claude / "nested"
+    alias_dir.mkdir()
+    os.link(original, alias_dir / "a-link.jsonl")
+
+    rows = list_sessions(str(claude), source="claude-code")
+    assert len(rows) == 1
+    assert rows[0]["transcript"].endswith("a.jsonl") or rows[0]["transcript"].endswith("a-link.jsonl")
+
+
+def test_list_sessions_source_aliases_and_casefold(tmp_path):
+    claude = tmp_path / "claude"
+    codex = tmp_path / "codex"
+    claude.mkdir()
+    codex.mkdir()
+    (claude / "a.jsonl").write_text("{}\n")
+    (codex / "r.jsonl").write_text("{}\n")
+    os.utime(claude / "a.jsonl", (100, 100))
+    os.utime(codex / "r.jsonl", (200, 200))
+
+    assert [r["source"] for r in list_sessions(str(claude), source="claude")] == ["claude-code"]
+    assert [r["source"] for r in list_sessions(str(claude), source="Claude_Code")] == ["claude-code"]
+    rows = list_sessions(str(claude), source="all", codex_dir=str(codex), opencode_db=str(tmp_path / "no-opencode.db"))
+    assert [r["source"] for r in rows] == ["codex", "claude-code"]
+
+
+def test_list_sessions_ignores_unused_source_roots(tmp_path):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    (claude / "a.jsonl").write_text("{}\n")
+    # Unused codex/opencode settings should not block claude-only listing.
+    rows = list_sessions(str(claude), source="claude-code", codex_dir="", opencode_db="")
+    assert len(rows) == 1 and rows[0]["source"] == "claude-code"
+
+
+def test_list_sessions_rejects_non_positive_limit(tmp_path):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    (claude / "a.jsonl").write_text("{}\n")
+    for bad in (0, -1):
+        try:
+            list_sessions(str(claude), source="claude-code", limit=bad)
+        except ValueError as exc:
+            assert "limit" in str(exc)
+        else:
+            raise AssertionError(f"expected ValueError for limit={bad}")
+
+
+def test_list_sessions_newest_first_then_path(tmp_path):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    first = claude / "b.jsonl"
+    second = claude / "a.jsonl"
+    first.write_text("{}\n")
+    second.write_text("{}\n")
+    os.utime(first, (200, 200))
+    os.utime(second, (200, 200))  # same mtime: tie-break by path
+    rows = list_sessions(str(claude), source="claude-code")
+    assert [r["transcript"].rsplit("/", 1)[-1] for r in rows] == ["a.jsonl", "b.jsonl"]

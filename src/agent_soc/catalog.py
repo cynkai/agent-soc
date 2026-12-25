@@ -10,6 +10,16 @@ from pathlib import Path
 from .redact import compact_path, mask_credentials
 
 SOURCES = ("claude-code", "codex", "opencode", "all")
+SOURCE_ALIASES = {
+    "claude": "claude-code",
+    "claude_code": "claude-code",
+    "claude-code": "claude-code",
+    "codex": "codex",
+    "opencode": "opencode",
+    "open-code": "opencode",
+    "open_code": "opencode",
+    "all": "all",
+}
 DEFAULT_CLAUDE_DIR = "~/.claude/projects"
 DEFAULT_CODEX_DIR = "~/.codex/sessions"
 DEFAULT_OPENCODE_DB = "~/.local/share/opencode/opencode.db"
@@ -108,6 +118,16 @@ def discover_opencode_dbs(opencode_db: str | Path | None = None) -> list[Path]:
     return resolve_opencode_db_paths(opencode_db)
 
 
+def normalize_source(source: str) -> str:
+    """Normalize a session source name, accepting common aliases."""
+    if not isinstance(source, str):
+        raise ValueError("invalid session source")
+    normalized = SOURCE_ALIASES.get(source.strip().casefold())
+    if normalized is None:
+        raise ValueError("invalid session source")
+    return normalized
+
+
 def discover_latest(
     *,
     source: str = "claude-code",
@@ -116,8 +136,7 @@ def discover_latest(
     opencode_db: str | Path | None = None,
 ) -> list[Path]:
     """Return newest transcript/DB paths for ``scan --latest`` / MCP ``scan_latest``."""
-    if source not in SOURCES:
-        raise ValueError("invalid session source")
+    source = normalize_source(source)
     found: list[Path] = []
     if source in ("claude-code", "all"):
         found.extend(discover_claude_sessions(claude_dir))
@@ -151,14 +170,23 @@ def list_sessions(
     search: str = "",
     limit: int = 20,
 ) -> list[dict]:
-    if source not in SOURCES:
-        raise ValueError("invalid session source")
-    if not isinstance(search, str) or not isinstance(codex_dir, str) or not codex_dir.strip():
-        raise ValueError("expected string search and nonempty codex_dir")
-    if opencode_db is not None and (not isinstance(opencode_db, str) or not opencode_db.strip()):
-        raise ValueError("expected nonempty opencode_db string when provided")
+    source = normalize_source(source)
+    if not isinstance(search, str):
+        raise ValueError("expected string search")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    if source in ("claude-code", "all") and not isinstance(claude_dir, (str, Path)):
+        raise ValueError("expected claude_dir path")
+    if source in ("codex", "all"):
+        if not isinstance(codex_dir, str) or not codex_dir.strip():
+            raise ValueError("expected nonempty codex_dir string")
+    if source in ("opencode", "all"):
+        if opencode_db is not None and (not isinstance(opencode_db, str) or not opencode_db.strip()):
+            raise ValueError("expected nonempty opencode_db string when provided")
+
     needle = search.casefold()
     matches: list[tuple[int, str, str, int]] = []
+    seen: set[tuple[int, int] | str] = set()
 
     def _add_file(path: Path, agent: str) -> None:
         raw = str(path)
@@ -171,18 +199,23 @@ def list_sessions(
             info = path.lstat()
         except OSError:
             return
-        if stat.S_ISREG(info.st_mode):
-            matches.append((info.st_mtime_ns, display, agent, info.st_size))
+        if not stat.S_ISREG(info.st_mode):
+            return
+        key = file_identity(path, info)
+        if key in seen:
+            return
+        seen.add(key)
+        matches.append((info.st_mtime_ns, display, agent, info.st_size))
 
     if source in ("claude-code", "all"):
-        root = Path(claude_dir).expanduser()
-        if root.is_dir():
+        root = Path(os.path.expanduser(str(claude_dir)))
+        if _has_type(root, stat.S_IFDIR):
             for path in root.rglob("*.jsonl"):
                 _add_file(path, "claude-code")
 
     if source in ("codex", "all"):
-        root = Path(codex_dir).expanduser()
-        if root.is_dir():
+        root = Path(os.path.expanduser(str(codex_dir)))
+        if _has_type(root, stat.S_IFDIR):
             for path in root.rglob("*"):
                 if path.name.endswith((".jsonl", ".jsonl.zst")):
                     _add_file(path, "codex")
@@ -201,5 +234,5 @@ def list_sessions(
                 modified // 1_000_000_000, tz=timezone.utc
             ).strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
-        for modified, path, agent, size in matches[: limit if limit > 0 else None]
+        for modified, path, agent, size in matches[:limit]
     ]
