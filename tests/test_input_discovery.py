@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from agent_soc.engine import discover_latest, expand_inputs
+from agent_soc.engine import analyze, discover_latest, expand_inputs
 
 
 def test_overlapping_inputs_keep_first_alias_and_distinct_files(tmp_path):
@@ -202,3 +202,20 @@ def test_discover_skips_symlinked_root_dir(tmp_path):
     assert discover_claude_sessions(root_link) == []
     assert discover_codex_sessions(root_link) == []
     assert resolve_opencode_db_paths(root_link) == []
+
+
+def test_analyze_counts_file_aliases_once_and_identical_copies_separately(tmp_path, suspicious_fixture):
+    first = tmp_path / "first.jsonl"
+    first.write_bytes(suspicious_fixture.read_bytes())
+    copy = tmp_path / "copy.jsonl"
+    copy.write_bytes(first.read_bytes())
+    alias = tmp_path / "alias.jsonl"
+    alias.hardlink_to(first)
+    link = tmp_path / "link.jsonl"
+    link.symlink_to(first)
+
+    expected = analyze([first, copy])
+    sessions, findings, warnings = analyze([first, str(first), alias, link, copy])
+    assert len(sessions) == 2
+    assert findings and findings == expected[1]
+    assert warnings == expected[2]
