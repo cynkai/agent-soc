@@ -36,7 +36,18 @@ def _decode_line(raw: bytearray | bytes, number: int, first: bool, warnings: lis
 
 
 def lines(stream, warnings):
-    """Yield complete UTF-8 records, preserving universal newline semantics."""
+    """Yield complete UTF-8 records without their line numbers."""
+    for _, text in numbered_lines(stream, warnings):
+        yield text
+
+
+def numbered_lines(stream, warnings):
+    """Yield (line number, text) records, preserving universal newline semantics.
+
+    An undecodable record is skipped but still counted, so callers must take
+    the number from here: counting the yielded records would point every later
+    finding at the wrong transcript line.
+    """
     remaining = MAX_FILE_BYTES
     pending = bytearray()
     after_cr = False
@@ -49,7 +60,7 @@ def lines(stream, warnings):
             if pending:
                 decoded = _decode_line(pending, number, first, warnings)
                 if decoded is not None:
-                    yield decoded
+                    yield number, decoded
             return
         overflow = len(chunk) > remaining
         if overflow:
@@ -67,7 +78,7 @@ def lines(stream, warnings):
             if first:
                 first = False
             if decoded is not None:
-                yield decoded
+                yield number, decoded
             number += 1
             start = match.end()
         pending.extend(chunk[start:])

@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+import zstandard
 
 from agent_soc.engine import analyze, load_sessions
 from agent_soc.parsers import ClaudeCodeParser, detect_claude_code
@@ -179,6 +180,25 @@ class TestClaudeCodeEncodingSafety:
         # The raw malformed bytes must not be copied into warnings.
         assert all("SECRET_TOKEN" not in w and "\xff" not in w for w in session.parse_warnings)
 
+    @pytest.mark.parametrize("compressed", [False, True])
+    def test_skipped_records_keep_evidence_lines(self, tmp_path: Path, compressed: bool) -> None:
+        # Lines 1 and 3 cannot be decoded and line 4 is blank; all still count.
+        data = b"\n".join([
+            b"\xff first",
+            _claude_tool_call(tid="t1", command="rm -rf /").encode(),
+            b"\xff\xfe third",
+            b"",
+            _claude_tool_result(tid="t1", content="done").encode(),
+        ])
+        path = tmp_path / ("shifted.jsonl.zst" if compressed else "shifted.jsonl")
+        path.write_bytes(zstandard.ZstdCompressor().compress(data) if compressed else data)
+
+        _, findings, _ = analyze([path])
+        call, = ClaudeCodeParser().parse(path).tool_calls
+
+        assert (call.line, call.result_line) == (2, 5)
+        assert [f.evidence.line for f in findings if f.rule == "DESTRUCTIVE_RM"] == [2]
+
     def test_raw_nul_byte_does_not_crash_and_warns(self, tmp_path: Path) -> None:
         path = tmp_path / "nul.jsonl"
         bad = (
@@ -308,6 +328,24 @@ class TestCodexEncodingSafety:
         assert session.tool_calls[1].result_text == "two"
         assert any("invalid UTF-8 bytes; record skipped" in w for w in session.parse_warnings)
         assert all("SECRET_TOKEN" not in w for w in session.parse_warnings)
+
+    @pytest.mark.parametrize("compressed", [False, True])
+    def test_skipped_records_keep_evidence_lines(self, tmp_path: Path, compressed: bool) -> None:
+        data = b"\n".join([
+            _codex_meta("cs1").encode(),
+            b"\xff second",
+            _codex_call("c1", cmd="rm -rf /").encode(),
+            b"\xff\xfe fourth",
+            _codex_output("c1", "done").encode(),
+        ])
+        path = tmp_path / ("shifted.jsonl.zst" if compressed else "shifted.jsonl")
+        path.write_bytes(zstandard.ZstdCompressor().compress(data) if compressed else data)
+
+        _, findings, _ = analyze([path])
+        call, = codex(path).tool_calls
+
+        assert (call.line, call.result_line) == (3, 5)
+        assert [f.evidence.line for f in findings if f.rule == "DESTRUCTIVE_RM"] == [3]
 
     def test_raw_nul_byte_does_not_crash_and_warns(self, tmp_path: Path) -> None:
         path = tmp_path / "nul.jsonl"

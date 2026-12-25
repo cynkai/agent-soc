@@ -21,7 +21,7 @@ from typing import Any
 import zstandard
 
 from ..models import Session
-from .bounded import lines
+from .bounded import lines, numbered_lines
 from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 from .agents import _FrameReader
 
@@ -148,7 +148,7 @@ class ClaudeCodeParser:
         with fh:
             stream = _FrameReader(fh) if name.endswith(".jsonl.zst") else fh
             try:
-                record_iter = enumerate(lines(stream, session.parse_warnings), start=1)
+                record_iter = numbered_lines(stream, session.parse_warnings)
             except (ParseError, zstandard.ZstdError) as exc:
                 raise ParseError(
                     f"invalid or unreadable compressed transcript: {p}"

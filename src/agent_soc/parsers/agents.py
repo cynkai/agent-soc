@@ -9,7 +9,7 @@ import zstandard
 
 from ..models import Session
 from . import bounded
-from .bounded import LIMIT_WARNING, lines
+from .bounded import LIMIT_WARNING, numbered_lines
 from .base import (
     CallIndex,
     ParseError,
@@ -126,7 +126,7 @@ def _codex_lines(path, session):
     with path.open("rb") as raw:
         stream = _FrameReader(raw) if path.suffix == ".zst" else raw
         try:
-            yield from lines(stream, session.parse_warnings)
+            yield from numbered_lines(stream, session.parse_warnings)
         except (ParseError, zstandard.ZstdError):
             if not session.event_count:
                 raise
@@ -140,7 +140,7 @@ def codex(path: Path) -> Session:
     named_calls = CallIndex()
     calls = CallIndex()
     recognized = False
-    for line, value in enumerate(_codex_lines(path, session), 1):
+    for line, value in _codex_lines(path, session):
         row = _object(value)
         if not row:
             session.parse_warnings.append(f"invalid record at line {line}")
