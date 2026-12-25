@@ -31,7 +31,7 @@ and pattern-based. See [limitations](#limitations).
 
 ### Try the audit without a checkout
 
-`agent-soc` 0.3.0 is [published on PyPI](https://pypi.org/project/agent-soc/0.3.0/).
+`agent-soc` is [published on PyPI](https://pypi.org/project/agent-soc/).
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) and Python
 3.10+ available, audit 6 synthetic calls in a temporary environment.
 No Git checkout or permanent `agent-soc` installation is needed.
@@ -157,14 +157,14 @@ uvx --from agent-soc agent-soc --version
 python -m pip install .
 
 # Or directly from GitHub
-python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.3.0"
+python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.4.0"
 
 # Verify
 agent-soc --version
 agent-soc --help
 ```
 
-`agent-soc` 0.3.0 is published on PyPI (2026-12-24): <https://pypi.org/project/agent-soc/0.3.0/>.
+Releases are published on PyPI: <https://pypi.org/project/agent-soc/>.
 No npm package is published; the npm name is a separate decision.
 
 ## Quick start
@@ -321,7 +321,7 @@ publishes aggregate counts only:
   with:
     fetch-depth: 0
     persist-credentials: false
-- uses: cynkai/agent-soc@v0.3.0
+- uses: cynkai/agent-soc@v0.4.0
   with:
     fail-on: high
 ```
@@ -510,7 +510,7 @@ data are committed.
 Competitive research, the gap this project targets, transcript format notes,
 and distribution rationale live in [`docs/RESEARCH.md`](https://github.com/cynkai/agent-soc/blob/main/docs/RESEARCH.md).
 
-Download [v0.3.0](https://github.com/cynkai/agent-soc/releases/tag/v0.3.0). See the release runbook in
+Download [v0.4.0](https://github.com/cynkai/agent-soc/releases/tag/v0.4.0). See the release runbook in
 [`docs/releasing.md`](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md).
 
 ## License

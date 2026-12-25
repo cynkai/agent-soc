@@ -114,7 +114,7 @@ If a draft adds a claim that is not in this table, verify it first or cut it.
 
 ## Known funnel gaps (accept or fix before launch)
 
-- **Keep install paths current.** `agent-soc` 0.3.0 is published on PyPI, so
+- **Keep install paths current.** `agent-soc` is published on PyPI, so
   `pip install agent-soc` and `uvx --from agent-soc agent-soc demo` work.
   Keep versioned quickstart, action, and release references in sync when
   cutting a new release.
