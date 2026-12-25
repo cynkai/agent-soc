@@ -18,9 +18,12 @@ import os
 from pathlib import Path
 from typing import Any
 
+import zstandard
+
 from ..models import Session
 from .bounded import lines
 from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
+from .agents import _FrameReader
 
 
 def _decode_json(raw: str) -> tuple[Any, str | None]:
@@ -83,12 +86,14 @@ def _stringify_tool_use_result(value: Any) -> str:
 def detect_claude_code(path: str | os.PathLike[str]) -> bool:
     """Cheap detection: does this JSONL look like a Claude Code transcript?"""
     p = Path(path)
-    if p.suffix.lower() != ".jsonl":
+    name = p.name.lower()
+    if not (name.endswith(".jsonl") or name.endswith(".jsonl.zst")):
         return False
     try:
         with p.open("rb") as fh:
+            stream = _FrameReader(fh) if name.endswith(".jsonl.zst") else fh
             checked = 0
-            for line in lines(fh, []):
+            for line in lines(stream, []):
                 line = line.strip()
                 if not line:
                     continue
@@ -108,7 +113,7 @@ def detect_claude_code(path: str | os.PathLike[str]) -> bool:
                     return True
                 if checked >= 10:
                     return False
-    except OSError:
+    except (OSError, ParseError, zstandard.ZstdError):
         return False
     return False
 
@@ -122,10 +127,9 @@ class ClaudeCodeParser:
         p = Path(path)
         if not p.exists():
             raise ParseError(f"transcript not found: {p}")
-        if p.suffix.lower() == ".zst":
-            raise ParseError(
-                f"compressed transcripts are not supported in v0.1: {p}"
-            )
+        name = p.name.lower()
+        if not (name.endswith(".jsonl") or name.endswith(".jsonl.zst")):
+            raise ParseError(f"unsupported transcript extension: {p.suffix}")
 
         session = Session(source=self.source, path=str(p))
         path_str = session.path
@@ -142,113 +146,129 @@ class ClaudeCodeParser:
             raise ParseError(f"cannot read transcript {p}: {exc}") from exc
 
         with fh:
-            for line_no, raw in enumerate(lines(fh, session.parse_warnings), start=1):
-                raw = raw.strip()
-                if not raw:
-                    continue
-                obj, json_error = _decode_json(raw)
-                if json_error is not None:
-                    session.parse_warnings.append(
-                        f"line {line_no}: invalid JSON ({json_error})"
-                    )
-                    continue
-                if not isinstance(obj, dict):
-                    session.parse_warnings.append(
-                        f"line {line_no}: expected JSON object"
-                    )
-                    continue
-
-                session.event_count += 1
-                ts = obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None
-                if ts:
-                    if first_ts is None:
-                        first_ts = ts
-                    last_ts = ts
-                raw_sid = obj.get("sessionId")
-                sid = pool(raw_sid if isinstance(raw_sid, str) else None)
-                if session.session_id is None and sid is not None:
-                    session.session_id = sid
-                raw_cwd = obj.get("cwd")
-                cwd = pool(raw_cwd if isinstance(raw_cwd, str) else None)
-                if cwd is not None:
-                    directories[sid] = cwd
-                if session.cwd is None and cwd is not None:
-                    session.cwd = cwd
-
-                obj_type = obj.get("type")
-                message = obj.get("message")
-                if not isinstance(message, dict):
-                    continue
-                content = message.get("content")
-
-                if obj_type == "assistant" and isinstance(content, list):
-                    for block in content:
-                        if not isinstance(block, dict):
-                            continue
-                        if block.get("type") != "tool_use":
-                            continue
-                        name = block.get("name")
-                        if not isinstance(name, str) or not name:
-                            continue
-                        name = pool(name)
-                        tool_input = block.get("input")
-                        if not isinstance(tool_input, dict):
-                            tool_input = {"_raw": tool_input}
-                        call = ParsedCall(
-                            source=self.source,
-                            path=path_str,
-                            line=line_no,
-                            order=order,
-                            tool_name=name,
-                            tool_input=tool_input,
-                            session_id=sid,
-                            timestamp=ts,
-                            uuid=obj.get("uuid")
-                            if isinstance(obj.get("uuid"), str)
-                            else None,
-                            cwd=directories.get(sid),
-                            tool_use_id=block.get("id")
-                            if isinstance(block.get("id"), str)
-                            else None,
+            stream = _FrameReader(fh) if name.endswith(".jsonl.zst") else fh
+            try:
+                record_iter = enumerate(lines(stream, session.parse_warnings), start=1)
+            except (ParseError, zstandard.ZstdError) as exc:
+                raise ParseError(
+                    f"invalid or unreadable compressed transcript: {p}"
+                ) from exc
+            try:
+                for line_no, raw in record_iter:
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    obj, json_error = _decode_json(raw)
+                    if json_error is not None:
+                        session.parse_warnings.append(
+                            f"line {line_no}: invalid JSON ({json_error})"
                         )
-                        order += 1
-                        session.tool_calls.append(call)
-                        pending.add(sid, call.tool_use_id, call)
+                        continue
+                    if not isinstance(obj, dict):
+                        session.parse_warnings.append(
+                            f"line {line_no}: expected JSON object"
+                        )
+                        continue
 
-                elif obj_type == "user" and isinstance(content, list):
-                    for block in content:
-                        if not isinstance(block, dict):
-                            continue
-                        if block.get("type") != "tool_result":
-                            continue
-                        tool_use_id = block.get("tool_use_id")
-                        if not isinstance(tool_use_id, str):
-                            continue
-                        call = pending.get(sid, tool_use_id)
-                        text = _stringify_result_content(block.get("content"))
-                        if not text:
-                            text = _stringify_tool_use_result(obj.get("toolUseResult"))
-                        if call is None:
-                            if pending.blocked(sid, tool_use_id):
+                    session.event_count += 1
+                    ts = obj.get("timestamp") if isinstance(obj.get("timestamp"), str) else None
+                    if ts:
+                        if first_ts is None:
+                            first_ts = ts
+                        last_ts = ts
+                    raw_sid = obj.get("sessionId")
+                    sid = pool(raw_sid if isinstance(raw_sid, str) else None)
+                    if session.session_id is None and sid is not None:
+                        session.session_id = sid
+                    raw_cwd = obj.get("cwd")
+                    cwd = pool(raw_cwd if isinstance(raw_cwd, str) else None)
+                    if cwd is not None:
+                        directories[sid] = cwd
+                    if session.cwd is None and cwd is not None:
+                        session.cwd = cwd
+
+                    obj_type = obj.get("type")
+                    message = obj.get("message")
+                    if not isinstance(message, dict):
+                        continue
+                    content = message.get("content")
+
+                    if obj_type == "assistant" and isinstance(content, list):
+                        for block in content:
+                            if not isinstance(block, dict):
+                                continue
+                            if block.get("type") != "tool_use":
+                                continue
+                            name = block.get("name")
+                            if not isinstance(name, str) or not name:
+                                continue
+                            name = pool(name)
+                            tool_input = block.get("input")
+                            if not isinstance(tool_input, dict):
+                                tool_input = {"_raw": tool_input}
+                            call = ParsedCall(
+                                source=self.source,
+                                path=path_str,
+                                line=line_no,
+                                order=order,
+                                tool_name=name,
+                                tool_input=tool_input,
+                                session_id=sid,
+                                timestamp=ts,
+                                uuid=obj.get("uuid")
+                                if isinstance(obj.get("uuid"), str)
+                                else None,
+                                cwd=directories.get(sid),
+                                tool_use_id=block.get("id")
+                                if isinstance(block.get("id"), str)
+                                else None,
+                            )
+                            order += 1
+                            session.tool_calls.append(call)
+                            pending.add(sid, call.tool_use_id, call)
+
+                    elif obj_type == "user" and isinstance(content, list):
+                        for block in content:
+                            if not isinstance(block, dict):
+                                continue
+                            if block.get("type") != "tool_result":
+                                continue
+                            tool_use_id = block.get("tool_use_id")
+                            if not isinstance(tool_use_id, str):
+                                continue
+                            call = pending.get(sid, tool_use_id)
+                            text = _stringify_result_content(block.get("content"))
+                            if not text:
+                                text = _stringify_tool_use_result(obj.get("toolUseResult"))
+                            if call is None:
+                                if pending.blocked(sid, tool_use_id):
+                                    retain_output(session, sid, line_no, text)
+                                continue
+                            if call.result_text and text != call.result_text:
                                 retain_output(session, sid, line_no, text)
-                            continue
-                        if call.result_text and text != call.result_text:
-                            retain_output(session, sid, line_no, text)
-                        if not call.result_text:
-                            call.result_text = text
-                            call.result_line = line_no
-                            call.result_timestamp = ts
-                            call.result_uuid = obj.get("uuid") if isinstance(obj.get("uuid"), str) else None
-                        status = block.get("status")
-                        call.record_status(status)
-                        if block.get("is_error") is True and status not in (
-                            "denied", "declined", "rejected"
-                        ):
-                            call.record_status("failed")
-                        elif block.get("is_error") is False and status not in (
-                            "pending", "running", "in_progress"
-                        ):
-                            call.record_status("completed")
+                            if not call.result_text:
+                                call.result_text = text
+                                call.result_line = line_no
+                                call.result_timestamp = ts
+                                call.result_uuid = obj.get("uuid") if isinstance(obj.get("uuid"), str) else None
+                            status = block.get("status")
+                            call.record_status(status)
+                            if block.get("is_error") is True and status not in (
+                                "denied", "declined", "rejected"
+                            ):
+                                call.record_status("failed")
+                            elif block.get("is_error") is False and status not in (
+                                "pending", "running", "in_progress"
+                            ):
+                                call.record_status("completed")
+            except (ParseError, zstandard.ZstdError):
+                if not session.event_count:
+                    raise ParseError(
+                        f"invalid or unreadable compressed transcript: {p}"
+                    )
+                session.parse_warnings.insert(
+                    0, "Incomplete audit: damaged compressed zstd frame"
+                )
 
         session.started_at = first_ts
         session.ended_at = last_ts

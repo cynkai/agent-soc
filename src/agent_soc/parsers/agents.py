@@ -247,36 +247,39 @@ def opencode(path: Path) -> list[Session]:
             except sqlite3.Error as exc:
                 raise ParseError(f"OpenCode database missing part table: {exc}") from exc
             total_bytes = 0
-            for line, raw_sid, data in rows:
-                size = _payload_len(data)
-                total_bytes += size
-                if total_bytes > bounded.MAX_FILE_BYTES:
-                    warnings.insert(
-                        0,
-                        f"{LIMIT_WARNING} exceeded after {bounded.MAX_FILE_BYTES} bytes of OpenCode part data",
-                    )
-                    break
-                session = sessions.get(_id(raw_sid))
-                if not session:
-                    unmatched += 1
-                    continue
-                if size > bounded.MAX_LINE_BYTES:
-                    session.parse_warnings.append(
-                        f"{LIMIT_WARNING} exceeded at row {line} (part bytes)"
-                    )
-                    continue
-                session.event_count += 1
-                part = _object(data)
-                if not part:
-                    session.parse_warnings.append(f"invalid part at row {line}")
-                if part.get("type") != "tool" or not _text(part.get("tool")):
-                    continue
-                state = _object(part.get("state"))
-                call = _add(session, line, part["tool"], state.get("input"), part.get("callID"), pool=pool)
-                call.result_text = _text(state.get("output")) or ""
-                call.record_status(state.get("status"), _object(state.get("metadata")).get("exit"))
-                if call.result_text or call.outcome in ("completed", "failed", "denied"):
-                    call.result_line = line
+            try:
+                for line, raw_sid, data in rows:
+                    size = _payload_len(data)
+                    total_bytes += size
+                    if total_bytes > bounded.MAX_FILE_BYTES:
+                        warnings.insert(
+                            0,
+                            f"{LIMIT_WARNING} exceeded after {bounded.MAX_FILE_BYTES} bytes of OpenCode part data",
+                        )
+                        break
+                    session = sessions.get(_id(raw_sid))
+                    if not session:
+                        unmatched += 1
+                        continue
+                    if size > bounded.MAX_LINE_BYTES:
+                        session.parse_warnings.append(
+                            f"{LIMIT_WARNING} exceeded at row {line} (part bytes)"
+                        )
+                        continue
+                    session.event_count += 1
+                    part = _object(data)
+                    if not part:
+                        session.parse_warnings.append(f"invalid part at row {line}")
+                    if part.get("type") != "tool" or not _text(part.get("tool")):
+                        continue
+                    state = _object(part.get("state"))
+                    call = _add(session, line, part["tool"], state.get("input"), part.get("callID"), pool=pool)
+                    call.result_text = _text(state.get("output")) or ""
+                    call.record_status(state.get("status"), _object(state.get("metadata")).get("exit"))
+                    if call.result_text or call.outcome in ("completed", "failed", "denied"):
+                        call.result_line = line
+            except sqlite3.Error as exc:
+                warnings.append(f"Incomplete audit: could not read remaining OpenCode part rows: {exc}")
     if unmatched:
         warnings.append(f"skipped {unmatched} OpenCode parts with unmatched session_id")
     if warnings:
