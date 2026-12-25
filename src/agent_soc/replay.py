@@ -98,7 +98,7 @@ def render_into(out, sessions, synthetic=False, warnings=()):
                 status = call.outcome if call.outcome in STATUSES else "unknown"
                 flags = alerts.pop((call.line, call.tool_use_id, False), [])
                 flags += alerts.pop((call.result_line or call.line, call.tool_use_id, True), [])
-                badges = ""
+                badge_parts = []
                 for flag in flags:
                     line = int(flag.evidence.line)
                     level = flag.severity.value
@@ -110,8 +110,11 @@ def render_into(out, sessions, synthetic=False, warnings=()):
                         "DESTRUCTIVE_RM": "Recursive forced removal can erase a directory without confirmation.",
                     }.get(flag.rule, "")
                     related = "".join(f" Related: S{number} L{int(ev.line)}." for ev in flag.related)
-                    badges += (f"<strong>{escape(level.upper())} · {escape(flag.rule)} · L{line}</strong>"
-                               f"<span>{reason}{related} {escape(advice.get(flag.rule, 'Review the cited transcript lines.'))}</span>")
+                    badge_parts.append(
+                        f"<strong>{escape(level.upper())} · {escape(flag.rule)} · L{line}</strong>"
+                        f"<span>{reason}{related} {escape(advice.get(flag.rule, 'Review the cited transcript lines.'))}</span>"
+                    )
+                badges = "".join(badge_parts)
                 rows.write(
                     f'<button data-status="{escape(status)}"><small>S{number} / L{int(call.line)}</small>'
                     f"{escape(label(call, files))} · Tool: {escape(status)}{badges}</button>"
@@ -270,14 +273,17 @@ const summary = document.querySelector('[role=status]');
 // Keep each bucket in timeline order for binary search and same-event navigation.
 const buckets = new Map();
 let badge = 0;
+let marks;
+let markedEvent;
 const records = findings.map((button,j) => {
   const {event, level} = button.dataset;
   if (event !== findings[j-1]?.dataset.event) badge = 0;
   button.dataset.badge = badge++;
   const row = rows[event];
+  if (event !== markedEvent) { marks = row.querySelectorAll('strong'); markedEvent = event; }
   // Only the masked tool label and this finding's own badge and advice.
   const tool = row.querySelector('small').nextSibling.textContent;
-  const mark = row.querySelectorAll('strong')[button.dataset.badge];
+  const mark = marks[button.dataset.badge];
   const text = [button.textContent, tool, mark.textContent, mark.nextElementSibling.textContent];
   return {button, level, status: row.dataset.status, text: text.join(' ').toLowerCase()};
 });
