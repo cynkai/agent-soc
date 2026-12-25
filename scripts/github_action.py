@@ -183,9 +183,9 @@ def resolve_base(
 def scan_command(targets: Sequence[str], inputs: Inputs) -> list[str]:
     command = ["agent-soc", "scan", "--summary", "--fail-on", inputs.fail_on]
     if inputs.workspace:
-        command += ["--workspace", inputs.workspace]
+        command.append(f"--workspace={inputs.workspace}")
     if inputs.config:
-        command += ["--config", inputs.config]
+        command.append(f"--config={inputs.config}")
     else:
         # Ignore an ambient .agent-soc.toml so a changed policy file cannot
         # silently weaken the gate. Pass config to apply a reviewed policy.
