@@ -9,6 +9,7 @@ from typing import Any
 
 from . import SCHEMA_VERSION, TOOL_NAME, __version__
 from .models import Finding, Session, Severity
+from .parsers.bounded import LIMIT_WARNING
 from .redact import compact_path, mask_credentials
 from .rules import RULES
 
@@ -65,11 +66,59 @@ def _finding_to_dict(finding: Finding) -> dict[str, Any]:
     return record
 
 
+def build_coverage(
+    sessions: list[Session],
+    *,
+    skipped_files: int = 0,
+    partial_records: bool = False,
+) -> dict[str, Any]:
+    empty = sum(not s.tool_calls for s in sessions)
+    return {
+        "sessions": len(sessions),
+        "sessions_without_tool_calls": empty,
+        "tool_calls": sum(len(s.tool_calls) for s in sessions),
+        "skipped_files": skipped_files,
+        "partial_records": partial_records,
+        "incomplete": not sessions or bool(skipped_files or partial_records or empty),
+    }
+
+
+def build_scan_warnings(
+    pre_scan_warnings: list[str] | None = None,
+    *,
+    skipped_files: int = 0,
+    partial_records: bool = False,
+    read_limit: bool = False,
+    sessions_without_tool_calls: int = 0,
+) -> list[str]:
+    warnings = list(pre_scan_warnings or [])
+    if read_limit:
+        warnings.append(LIMIT_WARNING + " exceeded. Remaining records were not scanned.")
+    if skipped_files:
+        warnings.append(
+            f"Incomplete audit: {skipped_files} input file(s) skipped. "
+            "Check format and permissions, then retry individually."
+        )
+    if partial_records:
+        warnings.append(
+            "Incomplete audit: some records could not be parsed. "
+            "Check for truncated or malformed data."
+        )
+    if sessions_without_tool_calls:
+        warnings.append(
+            f"{sessions_without_tool_calls} session(s) had no recognized tool calls. "
+            "Check the selected files and recording format before relying on results."
+        )
+    return warnings
+
+
 def build_report(
     sessions: list[Session],
     findings: list[Finding],
     warnings: list[str] | None = None,
     generated_at: str | None = None,
+    *,
+    coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     ordered = sorted(
         findings,
@@ -82,7 +131,7 @@ def build_report(
     for finding in ordered:
         by_severity[finding.severity.value] += 1
 
-    return {
+    report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "tool": {"name": TOOL_NAME, "version": __version__},
         "generated_at": generated_at
@@ -98,7 +147,9 @@ def build_report(
         "findings": [_finding_to_dict(f) for f in ordered],
         "limitations": list(LIMITATIONS),
         "warnings": [mask_credentials(warning) for warning in warnings or []],
+        "coverage": coverage if coverage is not None else build_coverage(sessions),
     }
+    return report
 
 
 def report_to_json(report: dict[str, Any]) -> str:
