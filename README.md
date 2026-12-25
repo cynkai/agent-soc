@@ -452,6 +452,10 @@ Read these before relying on a report:
 - CLI `scan` and MCP `scan_transcript` accept Claude Code JSONL, Codex
   `session_meta` and `response_item` calls/results in JSONL or JSONL.zst,
   and OpenCode SQLite databases (`.db`, `.sqlite`, `.sqlite3`).
+  A Codex `exec` script is listed as the commands, file changes and MCP calls
+  that Codex recorded for it. Older rollouts and the history copied into a
+  subagent's file have no such records, so there only the text that a script
+  printed is checked for secrets. Commands typed by the user are not listed.
   A forked Codex subagent's file starts with a copy of its parent's history.
   Those calls keep the parent's session ID, and are reported from the parent's
   file alone when the same scan includes it.
@@ -568,6 +572,10 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
   증거가 아닙니다.
 - CLI `scan`과 MCP `scan_transcript`에 Codex `.jsonl`, `.jsonl.zst` 또는
   OpenCode SQLite(`.db`, `.sqlite`, `.sqlite3`) 경로를 지정할 수 있습니다.
+  Codex의 `exec` 스크립트는 Codex가 기록한 명령, 파일 변경, MCP 호출로 나누어
+  표시합니다. 옛 버전의 기록과 서브에이전트 파일에 복사된 부모 기록에는 이 정보가
+  없으므로 스크립트가 출력한 텍스트에서 비밀값만 검사합니다. 사용자가 직접 입력한
+  명령은 포함하지 않습니다.
   포크된 Codex 서브에이전트 파일은 부모 기록의 복사본으로 시작합니다. 이 호출들은
   부모의 세션 ID를 유지하며, 부모 파일을 함께 스캔하면 부모 파일에서만 보고합니다.
   일반 디렉터리 스캔(`scan <dir>`)은 JSONL, JSONL.zst와 `opencode.db`를 찾습니다.

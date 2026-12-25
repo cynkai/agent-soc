@@ -19,8 +19,16 @@ safe.
   `relaxed`, or `strict`) as the lowest-precedence policy layer; explicit and
   discovered config still override preset values and CLI overrides still apply.
 
+- Audit what Codex runs from `exec` scripts: commands with their directory,
+  status and output, file changes and MCP calls, as recorded in the rollout.
+  These sessions were reported as clean before because no rule looked inside a
+  script.
+
 ### Fixed
 
+- Check Codex outputs that are stored as a list of text blocks.
+- Report a command or patch that was declined in Codex as `denied` instead of
+  `unknown`.
 - Attribute the calls of a forked Codex subagent to that subagent instead of
   its parent, and report the parent history copied into its file only once when
   the parent's own file is part of the scan.
