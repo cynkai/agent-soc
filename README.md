@@ -54,25 +54,25 @@ agent-soc demo
 ```
 
 **Prefer a pinned archive?** To run a reviewable snapshot instead, use the
-`v0.3.0` release commit from the GitHub archive. This downloads and executes
+`v0.4.0` release commit from the GitHub archive. This downloads and executes
 code with your user permissions, and each run needs network access to GitHub
 and your package index. The pin covers the project, not its build or runtime
 dependencies.
 
 ```sh
-uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/f54788220b6c697724eb045c1363d42f865621ec.zip agent-soc demo
+uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/223732e74120ead8cf3fe0b1bb3e69ea5086be98.zip agent-soc demo
 ```
 
 In an activated, disposable Python 3.10+ virtual environment, you can install
 the same snapshot instead. It stays installed in that environment.
 
 ```sh
-python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/f54788220b6c697724eb045c1363d42f865621ec.zip
+python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/223732e74120ead8cf3fe0b1bb3e69ea5086be98.zip
 agent-soc demo
 ```
 
 Before running either archive command, review the
-[pinned revision](https://github.com/cynkai/agent-soc/tree/f54788220b6c697724eb045c1363d42f865621ec)
+[pinned revision](https://github.com/cynkai/agent-soc/tree/223732e74120ead8cf3fe0b1bb3e69ea5086be98)
 and trust the package sources you use.
 
 Already [installed](#install)? Run:

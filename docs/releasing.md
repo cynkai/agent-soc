@@ -1,9 +1,9 @@
 # Releasing agent-soc
 
-Status: 0.3.0 was published to PyPI on 2026-12-24 via the GitHub
-`PYPI_API_TOKEN` repository secret, and GitHub release `v0.3.0` is published.
+Status: 0.4.0 was published to PyPI on 2026-12-26 via the GitHub
+`PYPI_API_TOKEN` repository secret, and GitHub release `v0.4.0` is published.
 Trusted publishing (OIDC) was the planned upload method, but the pending
-publisher failed with `invalid-publisher`, so the workflow used the
+publisher failed with `invalid-publisher` for 0.3.0, so the workflow uses the
 API-token fallback. Only the owner performs the steps that need credentials,
 account access or PyPI settings.
 
@@ -33,7 +33,7 @@ It does not change the version, commit, tag or create a GitHub release.
 
 `agent-soc` is claimed on PyPI: 0.3.0 was the first upload on 2026-12-24, so
 the project name is taken permanently and the project page is
-<https://pypi.org/project/agent-soc/0.3.0/>.
+<https://pypi.org/project/agent-soc/>.
 
 The `agent-soc` npm name was unclaimed when checked on 2026-12-23 and again
 on 2026-12-24. Claiming it is a separate decision and is not covered by this
@@ -51,7 +51,7 @@ exist. For future releases, keep these in place:
 1. **PyPI access.** Confirm you can still sign in to the PyPI account with
    2FA enabled and manage the existing `agent-soc` project.
 2. **Upload credentials.** The GitHub `pypi` environment exists and the
-   `PYPI_API_TOKEN` repository secret was used for 0.3.0, so the workflow
+   `PYPI_API_TOKEN` repository secret was used so far, so the workflow
    will keep preferring that token. The trusted-publishing pending publisher
    failed with `invalid-publisher`; if you want to switch to OIDC, add or fix
    the publisher on the existing `agent-soc` PyPI project (not a pending
@@ -65,8 +65,12 @@ exist. For future releases, keep these in place:
 
 1. Start from latest `main` with green CI:
    `git switch main && git pull --ff-only`
-2. Bump `__version__` in `src/agent_soc/__init__.py` in a small PR and merge
-   it (patch for fixes, minor for features; 0.x while pre-1.0).
+2. In one PR, bump `__version__` in `src/agent_soc/__init__.py` (patch for
+   fixes, minor for features; 0.x while pre-1.0), complete `CHANGELOG.md` from
+   `git log --oneline vPREVIOUS..main`, and name the new tag in the install and
+   Action examples (`README.md`, `docs/action.md`, `examples/`). Leave out bugs
+   that appeared after the previous release. Merge it right before step 5,
+   because the examples need the tag.
 3. Verify locally from that commit:
    ```sh
    python -m venv .venv
@@ -106,9 +110,8 @@ exist. For future releases, keep these in place:
    ```
    Check <https://pypi.org/project/agent-soc/> and publish the GitHub
    release.
-9. If the version is pinned in `README.md` (quickstart archive, install
-   examples, action example or release link), update those references and
-   verify the archive pin matches the new release commit.
+9. Point the quickstart archive in `README.md` at the release commit. Its SHA is
+   only known now. Verify it with `python tests/test_quickstart.py FULL_SHA`.
 
 ## Rollback and yanking
 
@@ -138,7 +141,7 @@ upload step and does not replace the old files.
 
 ## What remains for the owner
 
-Nothing remains to publish 0.3.0: PyPI has 0.3.0 and GitHub release `v0.3.0`
+Nothing remains to publish 0.4.0: PyPI has 0.4.0 and GitHub release `v0.4.0`
 is live. For each future release only:
 
 - Confirm access to the PyPI account with 2FA and the existing `agent-soc`
