@@ -513,3 +513,33 @@ def test_mcp_scan_transcript_rejects_too_many_expanded_files(tmp_path: Path) -> 
     text = resp["result"]["content"][0]["text"]
     assert "too many transcript files" in text
     assert str(tmp_path) not in text
+
+
+def test_cli_and_mcp_keep_calls_around_oversized_integer(tmp_path, capsys):
+    import pytest
+
+    from agent_soc.cli import main
+
+    limit = getattr(sys, "get_int_max_str_digits", lambda: 0)()
+    if not limit or limit > 100_000:
+        pytest.skip("requires a bounded integer conversion limit")
+
+    path = tmp_path / "private-session.jsonl"
+    call = (FIXTURES / "claude_code_clean.jsonl").read_text(encoding="utf-8").splitlines()[1]
+    bad = '{"private-marker":' + "9" * (limit + 1) + "}"
+    path.write_text("\n".join([call, bad, call.replace("ctu-01", "ctu-02")]), encoding="utf-8")
+
+    response = handle_message(
+        _call(1, "tools/call", {"name": "scan_transcript", "arguments": {"path": str(path), "format": "json"}})
+    )
+    assert response["result"]["isError"] is False
+    main(["scan", str(path), "--format", "json"])
+    output = capsys.readouterr()
+    assert "private-marker" not in output.err
+    for report in (json.loads(output.out), json.loads(response["result"]["content"][0]["text"])):
+        assert report["coverage"]["tool_calls"] == 2
+        assert report["coverage"]["partial_records"] is True
+        assert report["coverage"]["incomplete"] is True
+        assert report["warnings"] == [
+            "Incomplete audit: some records could not be parsed. Check for truncated or malformed data."
+        ]

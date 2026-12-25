@@ -36,6 +36,9 @@ def _decode_json(raw: str) -> tuple[Any, str | None]:
         return json.loads(raw), None
     except json.JSONDecodeError as exc:
         return None, exc.msg
+    except ValueError:
+        # Integer conversion limits raise plain ValueError. Keep decoder details private.
+        return None, "invalid value"
     except RecursionError:
         return None, "nesting too deep"
 
