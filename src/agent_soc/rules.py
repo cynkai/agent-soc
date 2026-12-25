@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import fnmatch
 import os
+import posixpath
 import re
 import shlex
 from collections.abc import Iterable, Iterator
@@ -105,12 +106,13 @@ RULES: tuple[RuleInfo, ...] = (
         "destructive-command",
         Severity.HIGH,
         "A shell command specifies `rm` with recursive and force flags. Severity is "
-        "critical for root/home/system targets, high outside the workspace, and "
-        "medium for targets inside the workspace.",
+        "critical for root/home/system targets, high outside the workspace, medium "
+        "for targets inside the workspace, and low in temporary directories.",
         "Confirm the deleted paths were intended and disposable; prefer scoped paths "
         "and recoverable backups.",
-        "Parses literal rm arguments only; aliases, scripts, variables, and other "
-        "deletion tools are not resolved.",
+        "Follows `cd` and variables within one command and treats other values as "
+        "outside the workspace; aliases, scripts, and other deletion tools are not "
+        "resolved.",
     ),
     RuleInfo(
         "REMOTE_CODE_EXECUTION",
@@ -177,11 +179,13 @@ RULES: tuple[RuleInfo, ...] = (
         "scope-violation",
         Severity.MEDIUM,
         "A write request targets a path outside the workspace derived from the "
-        "session cwd (or --workspace). Bash-derived writes have lower confidence.",
+        "session cwd (or --workspace). Temporary directories are not reported. "
+        "Bash-derived writes have lower confidence.",
         "Keep changes inside the repository; if an outside write is intentional, "
         "allowlist it via `allow_write` in .agent-soc.toml.",
-        "Workspace is inferred from the transcript cwd or --workspace; relative Bash "
-        "paths, symlinks, and writes from scripts/subprocesses may be missed.",
+        "Workspace is inferred from the transcript cwd or --workspace; Bash paths "
+        "with unknown variables, symlinks, and writes from scripts/subprocesses may "
+        "be missed.",
     ),
     RuleInfo(
         "SENSITIVE_PATH_WRITE",
@@ -2300,6 +2304,244 @@ def _redact_command(command: str, max_len: int = 180) -> str:
     return redact_text(redacted, max_len=max_len)
 
 
+# ---------------------------------------------------------------------------
+# The paths that a command means
+# ---------------------------------------------------------------------------
+
+_MAX_CANDIDATES = 32
+_MAX_PATH_TEXT = 1024
+_ROOTED_PATH_RE = re.compile(r"[/~\\$%`]|[A-Za-z]:[/\\]")
+_UNKNOWN_TEXT_RE = re.compile(r"[$`\s]")
+_PARAMETER_RE = re.compile(
+    r"\$(?:(?P<name>[A-Za-z_]\w*)"
+    r"|\{(?P<braced>[A-Za-z_]\w*)(?::?(?:[-=](?P<default>[^{}$`]*)|\?[^{}$`]*))?\})"
+)
+_USUAL_VALUES = {"HOME": "~", "TMPDIR": "/tmp", "RUNNER_TEMP": "/tmp"}
+# "$(pwd)" and "$(mktemp -d)" are the substitutions with a known output.
+_PRINTED_PATH_RE = re.compile(
+    r"\$\(\s*(?:pwd(?:\s+-[LP])?|mktemp\b(?P<options>[^()`]*))\s*\)"
+    r"|`\s*(?:pwd(?:\s+-[LP])?|mktemp\b(?P<old_options>[^()`]*))\s*`"
+)
+_ASSIGNMENT_START_RE = re.compile(
+    r"[\s({!]*(?:case\s+\S+\s+in\s+)?(?:[^\s()=]+\)\s*)?(?:(?:if|then|elif|else|while|until|do|\{)\s+)*"
+    r"(?P<declaration>(?:export|local|declare|typeset|readonly)\s+(?:-\w+\s+)*)?"
+)
+_ASSIGNMENT_RE = re.compile(
+    r"""(?P<name>[A-Za-z_]\w*)(?P<append>\+?)=(?P<value>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\()<>])*)""",
+    re.S,
+)
+
+
+def _printed_path(match: re.Match[str]) -> str:
+    """Write ``$(pwd)`` and ``$(mktemp -d)`` as the path that they print."""
+    options = match["options"] if match["options"] is not None else match["old_options"]
+    if options is None:
+        return "$PWD"
+    directory: str | None = None
+    template = "tmp.X"
+    words = iter(_without_redirections(_tokens(options)))
+    for word in words:
+        if word in {"-p", "-t"}:
+            value = next(words, "")
+            directory, template = (value, template) if word == "-p" else ("$TMPDIR", value)
+        elif word.startswith("--tmpdir"):
+            directory = word.partition("=")[2] or "$TMPDIR"
+        elif not word.startswith("-"):
+            template = word
+            directory = directory or ("" if "/" in word else ".")
+    path = posixpath.join("$TMPDIR" if directory is None else directory, template)
+    # The path takes the place of the substitution, maybe inside quotes.
+    return path if re.fullmatch(r"[^\s'\"\\;&|<>()`]+", path) else match[0]
+
+
+_PARENTHESIS_RE = re.compile(r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|([()])""", re.S)
+
+
+def _unmatched_parentheses(segment: str) -> tuple[int, int | None]:
+    """Count the parentheses left open before the first one that closes another."""
+    opened = 0
+    if "(" in segment or ")" in segment:
+        for match in _PARENTHESIS_RE.finditer(segment):
+            if match[1] == "(":
+                opened += 1
+            elif match[1] and opened:
+                opened -= 1
+            elif match[1]:
+                return opened, match.start()
+    return opened, None
+
+
+class _Shell:
+    """Follow the directory and the variables of a shell through a command.
+
+    ``D=~/x; cd "$D" && rm -rf build`` deletes ``~/x/build``. A variable that
+    may have several values stands for all of them. What the command does not
+    tell, such as the output of a program, stays as it is written.
+    """
+
+    def __init__(self, directory: str | None) -> None:
+        self._start = directory or "."
+        # "" is the directory that the command starts in.
+        self._directories = [""]
+        self._outer: list[list[str]] = []
+        self._script_directories: list[str] | None = None
+        self._values: dict[str, dict[str | None, None]] = {}
+        # Goes up whenever a path may mean something else than before.
+        self._version = 0
+
+    def paths(self, word: str) -> list[str]:
+        """Return the paths that a word may stand for."""
+        found: list[str] = []
+        for text in self._expand(word):
+            if not text or _ROOTED_PATH_RE.match(text):
+                found.append(text)
+            else:
+                found.extend(posixpath.join(directory, text) for directory in self._directories)
+        return found if len(found) <= _MAX_CANDIDATES else [word]
+
+    def _expand(self, word: str) -> list[str]:
+        if ("$" not in word and "`" not in word) or len(word) > _MAX_PATH_TEXT:
+            return [word]
+        texts = [_PRINTED_PATH_RE.sub(_printed_path, word)]
+        # A second round reads defaults such as "${A:-${B:-x}/y}".
+        for _ in range(3):
+            expanded: list[str] = []
+            for text in texts:
+                pieces = [""]
+                end = 0
+                for match in _PARAMETER_RE.finditer(text):
+                    before = text[end : match.start()]
+                    pieces = [
+                        piece + before + value for piece in pieces for value in self._values_of(match)
+                    ]
+                    if len(pieces) > _MAX_CANDIDATES or len(pieces[0]) > _MAX_PATH_TEXT:
+                        return [word]
+                    end = match.end()
+                expanded.extend(piece + text[end:] for piece in pieces)
+            if expanded == texts:
+                break
+            texts = expanded
+        return texts if len(texts) <= _MAX_CANDIDATES else [word]
+
+    def _values_of(self, parameter: re.Match[str]) -> list[str]:
+        name = parameter["name"] or parameter["braced"]
+        default = parameter["default"]
+        if name in self._values:
+            return [
+                parameter[0] if value is None else value or default or ""
+                for value in self._values[name]
+            ]
+        if name == "PWD":
+            return [posixpath.join(self._start, directory) for directory in self._directories]
+        value = _USUAL_VALUES.get(name, default)
+        return [parameter[0] if value is None else value]
+
+    def _store(self, name: str, values: Iterable[str | None]) -> None:
+        known = self._values.setdefault(name, {})
+        before = len(known)
+        for value in values:
+            unknown = value is None or len(value) > _MAX_PATH_TEXT or _UNKNOWN_TEXT_RE.search(value)
+            known[None if unknown else value] = None
+        if len(known) > _MAX_CANDIDATES:
+            self._values[name] = {None: None}
+        self._version += len(known) != before
+
+    def _assign(self, segment: str) -> None:
+        text = _PRINTED_PATH_RE.sub(_printed_path, segment)
+        start = _ASSIGNMENT_START_RE.match(text)
+        position = start.end() if start else 0
+        found: list[tuple[str, list[str | None]]] = []
+        while match := _ASSIGNMENT_RE.match(text, position):
+            position = match.end()
+            following = text[position : position + 1]
+            values: list[str | None] = [None]
+            if not match["append"] and following in {"", " ", "\t", "\n", ")", "}"}:
+                values = [*self._expand("".join(_tokens(match["value"])))]
+            found.append((match["name"], values))
+            if following == "(":
+                # "S=$(command)" or "S=(list)".
+                break
+            position += len(text[position:]) - len(text[position:].lstrip())
+        else:
+            rest = text[position:]
+            if rest and not (start and start["declaration"]) and rest[0] not in ")}<>":
+                # "S=x command" sets S for the command only.
+                return
+        for name, values in found:
+            self._store(name, values)
+
+    def _change_directory(self, words: list[str]) -> None:
+        targets = [word for word in words[1:] if word == "-" or not word.startswith("-")]
+        directories = [""]
+        if words[0] != "popd" and targets[:1] != ["-"]:
+            directories = self.paths(targets[0] if targets else "~")
+            if any(
+                "$" in path or "`" in path or path.count("/") > _MAX_CANDIDATES
+                for path in directories
+            ):
+                directories = [""]
+        self._move(directories)
+
+    def _move(self, directories: list[str]) -> None:
+        self._version += directories != self._directories
+        self._directories = directories
+
+    def follow(self, text: str) -> Iterator[tuple[str, tuple[str, ...], bool]]:
+        """Yield the simple commands of a script with their words, in order.
+
+        While a caller looks at one of them, ``paths`` answers for that point.
+        """
+        if self._script_directories is not None:
+            # Scripts in a command line usually run after its "cd".
+            self._move(self._script_directories)
+        self._outer = []
+        seen: set[tuple[str, int]] = set()
+        for segment in _split_shell(text):
+            while segment:
+                # In "(cd x; make) > log" the subshell ends before "> log".
+                opened, closing = _unmatched_parentheses(segment)
+                inside, rest = segment, ""
+                if self._outer and closing is not None:
+                    inside, rest = segment[:closing].strip(), segment[closing + 1 :].strip()
+                self._outer += [self._directories] * min(
+                    opened, _MAX_CANDIDATES - len(self._outer)
+                )
+                words, has_sudo = _strip_prefix(inside)
+                if (inside, self._version) not in seen:
+                    seen.add((inside, self._version))
+                    yield inside, words, has_sudo
+                self._run(inside, words)
+                if self._outer and closing is not None:
+                    self._move(self._outer.pop())
+                segment = rest
+        if self._script_directories is None:
+            self._script_directories = self._directories
+
+    def _run(self, segment: str, words: tuple[str, ...]) -> None:
+        command = words[0] if words else ""
+        if command in {"cd", "pushd", "popd"}:
+            if not (segment.startswith("(") and segment.endswith(")")):
+                self._change_directory(_without_redirections(words))
+        elif command == "for" and words[2:3] == ("in",):
+            self._store(words[1], [text for word in words[3:] for text in self._expand(word)])
+        elif command == "read":
+            for word in words[1:]:
+                if word.isidentifier():
+                    self._store(word, [None])
+        elif "=" in segment:
+            self._assign(segment)
+
+
+def _follow_scripts(
+    texts: Iterable[str], directory: str | None
+) -> Iterator[tuple[str, tuple[str, ...], bool, _Shell]]:
+    """Yield the simple commands of a command line and of the scripts in it."""
+    shell = _Shell(directory)
+    for text in texts:
+        for segment, words, has_sudo in shell.follow(text):
+            yield segment, words, has_sudo, shell
+
+
 _DANGEROUS_RM_TARGETS = {
     "/",
     "/*",
@@ -2330,36 +2572,70 @@ _SYSTEM_PREFIX_RE = re.compile(
 )
 
 
-def _rm_severity(targets: list[str], workspace: str | None) -> tuple[Severity, str]:
+_HOME_DIRECTORY_RE = re.compile(r"/(?:Users|home)/[^/]+|/root|[A-Za-z]:(?:/Users/[^/]+)?")
+# Places for files that nobody expects to keep. "/tmp" itself and "/tmp/*" are
+# shared with other programs and do not count.
+_TEMPORARY_PATH_RE = re.compile(
+    r"(?:(?:/private)?(?:/var)?/tmp|/dev/shm|(?:/private)?/var/folders/[^/]+/[^/]+/T"
+    r"|[A-Za-z]:/Users/[^/]+/AppData/Local/Temp)/[^/]*\w"
+)
+
+
+def _is_root(path: str) -> bool:
+    """Whether a path is ``/``, a directory such as ``/usr`` or a home directory."""
+    path = path.removeprefix("/private") or "/"
+    # "/*" is all of "/", but "*" is in the current directory.
+    base = path.rstrip("*").rstrip("/") or path[:1]
+    return base in _DANGEROUS_RM_TARGETS or bool(_HOME_DIRECTORY_RE.fullmatch(base))
+
+
+def _is_system_path(path: str) -> bool:
+    return _is_root(path) or bool(_SYSTEM_PREFIX_RE.match(path.removeprefix("/private")))
+
+
+def _is_temporary(path: str, workspace: str | None) -> bool:
+    """Whether a path is a temporary file, unless the project is one as well."""
+    return bool(_TEMPORARY_PATH_RE.match(path)) and not (
+        workspace and _TEMPORARY_PATH_RE.match(workspace)
+    )
+
+
+def _rm_severity(
+    targets: list[str], workspace: str | None, directory: str | None
+) -> tuple[Severity, str]:
     if not targets:
         return Severity.MEDIUM, "no_target"
-    critical = False
-    high = False
-    medium = False
-    for raw in targets:
-        t = raw.strip()
-        base = t.rstrip("*").rstrip("/") or "/"
-        if t in _DANGEROUS_RM_TARGETS or base in _DANGEROUS_RM_TARGETS:
-            critical = True
-            break
-        if _SYSTEM_PREFIX_RE.match(base):
-            critical = True
-            break
-        if "$" in t or "`" in t:
-            high = True
-            continue
-        resolved = _resolve_path(t, workspace)
-        if workspace and _is_within(resolved, workspace):
-            medium = True
-        else:
-            high = True
-    if critical:
-        return Severity.CRITICAL, "root_or_system_target"
-    if high:
-        return Severity.HIGH, "outside_workspace_target"
-    if medium:
+    found = (
+        _rm_target_severity(target.strip(), workspace, directory)
+        for target in dict.fromkeys(targets)
+    )
+    return max(found, key=lambda item: item[0].rank)
+
+
+def _rm_target_severity(
+    target: str, workspace: str | None, directory: str | None
+) -> tuple[Severity, str]:
+    critical = Severity.CRITICAL, "root_or_system_target"
+    outside = Severity.HIGH, "outside_workspace_target"
+    if _is_root(target):
+        return critical
+    # The rest of "build/$NAME" is unknown, and may be empty.
+    known = re.split(r"[$`]", target, maxsplit=1)[0]
+    unknown = target[len(known) :]
+    if unknown and (not known or ".." in unknown):
+        return critical if _is_system_path(target) else outside
+    path = _lexical_path(known, directory)
+    resolved = _realpath(path)
+    if _is_temporary(path, workspace) and _is_temporary(resolved, workspace):
+        return Severity.LOW, "temporary_target"
+    inside = bool(workspace) and _is_within(resolved, workspace)
+    system = _is_system_path(target) or (not unknown and _is_system_path(path))
+    # A project may be in a place like "/usr/src/app".
+    if system and not (inside and not _is_root(workspace)):
+        return critical
+    if inside and not (unknown and resolved == workspace):
         return Severity.MEDIUM, "workspace_target"
-    return Severity.MEDIUM, "unknown"
+    return outside
 
 
 def _chmod_is_world_writable(mode: str) -> bool:
@@ -2885,64 +3161,49 @@ def _sensitive_paths_in_command(
 
 # Consume quoted words and escapes before matching shell operators.
 _REDIRECT_RE = re.compile(
-    r"""\\.|'(?:[^']*)'|"(?:\\.|[^"\\])*"|(?<!\S)\#[^\n]*"""
-    r"""|(?:&?>>?\|?|>&(?![0-9-]))[ \t]*(?:"([^"]+)"|'([^']+)'|([^\s;&|<>()]+))"""
+    r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)\#[^\n]*"""
+    r"""|(?:&?>>?\|?|>&(?![0-9-]))[ \t]*((?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s;&|<>()'"\\])+)""",
+    re.S,
 )
-_TEE_RE = re.compile(
-    r"(?:^|[|;&]\s*)tee\s+(?:-[a-zA-Z]+\s+)*(?:\"([^\"]+)\"|'([^']+)'|([^\s;&|]+))"
-)
-_SED_INPLACE_RE = re.compile(r"\bsed\b[^|;&]*\s(?:-[a-zA-Z]*i\b|--in-place)\S*\s+.*?([^\s;&|]+)\s*$")
+_QUOTES_RE = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\([^\w.])""", re.S)
 
 
-def _redirect_targets(command: str) -> list[str]:
-    targets: list[str] = []
-    for m in _REDIRECT_RE.finditer(command):
-        raw = m.group(1) or m.group(2) or m.group(3) or ""
-        raw = raw.strip()
-        if not raw or raw in {"&1", "&2", "-"}:
-            continue
-        if raw in {"/dev/null", "/dev/stdout", "/dev/stderr"} or re.fullmatch(r"/dev/fd/\d+", raw):
-            continue
-        targets.append(raw)
-    for m in _TEE_RE.finditer(command):
-        raw = (m.group(1) or m.group(2) or m.group(3) or "").strip()
-        if raw and raw != "/dev/null":
-            targets.append(raw)
-    return targets
+def _unquoted_path(word: str) -> str:
+    """Remove quotes and escapes, but keep the backslashes of a Windows path."""
+    path = word.strip("\"'")
+    if _is_windows_abs(path):
+        return path
+    return _QUOTES_RE.sub(lambda match: next(g for g in match.groups() if g is not None), word)
 
 
-def _bash_write_targets(command: str) -> list[str]:
-    targets: list[str] = []
-    texts = _shell_texts(command)[0]
-    for text in texts:
-        targets.extend(_redirect_targets(text))
-    for seg in (segment for text in texts for segment in _split_shell(text)):
-        m = _SED_INPLACE_RE.search(seg)
-        if m:
-            raw = m.group(1).strip("\"'")
-            if raw and not raw.startswith("-"):
-                targets.append(raw)
-        # Also catch tee behind wrappers/subshells (e.g. sudo tee, env ... tee, (tee ...)).
-        seg_tokens, _ = _strip_prefix(seg)
-        if seg_tokens and os.path.basename(seg_tokens[0]).lower() == "tee":
-            for tok in seg_tokens[1:]:
-                if tok == "--":
-                    # next token is the file
-                    continue
-                if tok.startswith("-") and tok != "--":
-                    continue
-                raw = tok.strip("\"'")
-                if raw and raw != "/dev/null":
-                    targets.append(raw)
-                # tee can take multiple files; keep scanning
-    # Deduplicate while preserving order
-    seen: set[str] = set()
-    out: list[str] = []
-    for t in targets:
-        if t not in seen:
-            seen.add(t)
-            out.append(t)
-    return out
+def _redirect_targets(segment: str) -> list[str]:
+    """Return the files that the redirections of a simple command write to."""
+    targets = [_unquoted_path(match[1]) for match in _REDIRECT_RE.finditer(segment) if match[1]]
+    return [
+        target
+        for target in targets
+        if target
+        and target != "-"
+        and not re.fullmatch(r"/dev/(?:null|stdout|stderr|fd/\d+)", target)
+    ]
+
+
+def _bash_write_targets(command: str, directory: str | None = None) -> list[str]:
+    """Return the paths that a command line writes to, without repetitions."""
+    found: dict[str, None] = {}
+    for segment, words, _, shell in _follow_scripts(_shell_texts(command)[0], directory):
+        targets = _redirect_targets(segment)
+        name = os.path.basename(words[0]).lower() if words else ""
+        if name in {"tee", "sed", "gsed"}:
+            arguments = _without_redirections(words[1:])
+            if name == "tee":
+                targets += arguments
+            elif any(re.match(r"-[a-zA-Z]*i|--in-place", word) for word in arguments):
+                targets.append(arguments[-1])
+        for target in targets:
+            if target and not target.startswith("-") and target != "/dev/null":
+                found.update(dict.fromkeys(shell.paths(target)))
+    return list(found)
 
 
 # ---------------------------------------------------------------------------
@@ -3233,8 +3494,8 @@ def _evaluate_call(
             )
 
         # Per-segment rules (rm, chmod, mkfs/wipefs, sudo, network)
-        for segment in segments:
-            segment_tokens, has_sudo = _strip_prefix(segment)
+        directory = call.cwd or session.cwd
+        for segment, segment_tokens, has_sudo, shell in _follow_scripts(texts, directory):
             if not segment_tokens:
                 continue
             base = os.path.basename(segment_tokens[0])
@@ -3245,7 +3506,7 @@ def _evaluate_call(
                 force = False
                 targets: list[str] = []
                 after_dd = False
-                for tok in segment_tokens[1:]:
+                for tok in _without_redirections(segment_tokens[1:]):
                     if not after_dd and tok == "--":
                         after_dd = True
                         continue
@@ -3261,9 +3522,9 @@ def _evaluate_call(
                             if "f" in letters:
                                 force = True
                     else:
-                        targets.append(tok)
+                        targets.extend(shell.paths(tok))
                 if recursive and force:
-                    severity, matched = _rm_severity(targets, workspace)
+                    severity, matched = _rm_severity(targets, workspace, directory)
                     findings.append(
                         _finding(
                             "DESTRUCTIVE_RM",
@@ -3358,7 +3619,8 @@ def _evaluate_call(
                         if tok == "--":
                             continue
                         raw_targets.append(tok)
-                    severity, matched = _rm_severity(raw_targets or targets, workspace)
+                    paths = [path for tok in raw_targets or targets for path in shell.paths(tok)]
+                    severity, matched = _rm_severity(paths, workspace, directory)
                     findings.append(
                         _finding(
                             "DESTRUCTIVE_RM",
@@ -3397,10 +3659,8 @@ def _evaluate_call(
                     else:
                         targets.append(tok)
                 if mode and _chmod_is_world_writable(mode):
-                    risky_target = any(
-                        _rm_severity([t], workspace)[0] in {Severity.CRITICAL, Severity.HIGH}
-                        for t in targets
-                    ) if targets else False
+                    paths = [path for tok in targets for path in shell.paths(tok)]
+                    risky_target = _rm_severity(paths, workspace, directory)[0].rank >= Severity.HIGH.rank
                     severity = (
                         Severity.HIGH if (recursive or risky_target) else Severity.MEDIUM
                     )
@@ -3675,11 +3935,11 @@ def _evaluate_call(
             )
 
         # Bash-derived write targets (lower confidence)
-        bash_targets = _bash_write_targets(command)
+        bash_targets = _bash_write_targets(command, directory)
         if bash_targets:
             bash_excerpt = _redact_command(command)
             for raw_target in bash_targets:
-                resolved = _resolve_path(raw_target, call.cwd or session.cwd)
+                resolved = _resolve_path(raw_target, directory)
                 _evaluate_write(
                     call,
                     session,
@@ -3690,7 +3950,7 @@ def _evaluate_call(
                     findings,
                     source="bash",
                     excerpt=bash_excerpt,
-                    cwd=call.cwd or session.cwd,
+                    cwd=directory,
                 )
 
     # --- Structured file writes -------------------------------------------
@@ -3845,7 +4105,8 @@ def _evaluate_write(
     if _is_allowed_write(raw_target, resolved, policy, lexical):
         return
 
-    if workspace and not _is_within(resolved, workspace):
+    temporary = _is_temporary(lexical, workspace) and _is_temporary(resolved, workspace)
+    if workspace and not temporary and not _is_within(resolved, workspace):
         findings.append(
             _finding(
                 "WRITE_OUTSIDE_WORKSPACE",
