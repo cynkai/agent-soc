@@ -348,6 +348,47 @@ def _workspace_for(session: Session, policy: Policy) -> str | None:
     return _realpath(_expand_path(raw))
 
 
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:[/\\]")
+_WIN_ENV_RE = re.compile(r"%([A-Za-z_][A-Za-z0-9_]*)%")
+
+
+def _is_windows_abs(text: str) -> bool:
+    return bool(_WINDOWS_DRIVE_RE.match(text)) or text.startswith(("\\\\", "//"))
+
+
+def _normalize_windows_path(text: str) -> str:
+    """Normalize a Windows absolute path to a stable slash form.
+
+    On POSIX, os.path.realpath() prepends the cwd to drive-letter paths and
+    os.path.normpath() preserves backslashes, so we normalize these ourselves.
+    """
+    normalized = text.replace("\\", "/")
+    # Collapse duplicate separators after drive/UNC prefix, keep UNC prefix.
+    if normalized.startswith("//"):
+        prefix = "//"
+        rest = normalized[2:]
+    elif _WINDOWS_DRIVE_RE.match(normalized):
+        prefix = normalized[:2]
+        rest = normalized[2:]
+    else:
+        prefix = ""
+        rest = normalized
+    # normpath on the slash form
+    normed = os.path.normpath(prefix + rest)
+    # os.path.normpath can turn //server/share into /server/share on some forms;
+    # preserve UNC/drive intent.
+    normed = normed.replace("\\", "/")
+    if text.startswith(("\\\\", "//")) and not normed.startswith("//"):
+        if normed.startswith("/"):
+            normed = "/" + normed
+    if _WINDOWS_DRIVE_RE.match(text):
+        if not _WINDOWS_DRIVE_RE.match(normed) and normed.startswith("/"):
+            normed = normed.lstrip("/")
+        if len(normed) >= 2 and normed[1] == ":":
+            normed = normed[0].upper() + normed[1:]
+    return normed
+
+
 def _expand_path(text: str) -> str:
     """expandvars+expanduser that tolerates hostile text.
 
@@ -355,9 +396,26 @@ def _expand_path(text: str) -> str:
     surrogates or embedded NUL bytes; transcript paths are untrusted.
     """
     try:
-        return os.path.expanduser(os.path.expandvars(text))
+        expanded = os.path.expanduser(os.path.expandvars(text))
     except (OSError, ValueError):
-        return text
+        expanded = text
+    # Normalize ~\foo (Windows home form) which POSIX expanduser misses.
+    if expanded.startswith("~\\"):
+        try:
+            expanded = os.path.expanduser("~") + expanded[1:].replace("\\", "/")
+        except (OSError, ValueError):
+            pass
+    # Expand Windows-style %VAR% when running on POSIX (expandvars left them).
+    if "%" in expanded:
+        def repl(match: re.Match[str]) -> str:
+            name = match.group(1)
+            value = os.environ.get(name)
+            if value is None:
+                value = os.environ.get(name.upper())
+            return value if value is not None else match.group(0)
+
+        expanded = _WIN_ENV_RE.sub(repl, expanded)
+    return expanded
 
 
 def _realpath(path: str) -> str:
@@ -367,6 +425,8 @@ def _realpath(path: str) -> str:
     os.path.realpath raise ValueError/OSError. Transcript paths are untrusted,
     so fall back to a purely lexical normalization instead.
     """
+    if _is_windows_abs(path):
+        return _normalize_windows_path(path)
     try:
         return os.path.realpath(path)
     except (OSError, ValueError):
@@ -375,8 +435,16 @@ def _realpath(path: str) -> str:
 
 def _lexical_path(raw: str, cwd: str | None) -> str:
     p = _expand_path(raw.strip())
+    if _is_windows_abs(p):
+        return _normalize_windows_path(p)
     if not os.path.isabs(p):
         base = _expand_path(cwd) if cwd else os.getcwd()
+        # If base is a Windows absolute path (Windows session analyzed on POSIX),
+        # join using slash semantics instead of os.path.join.
+        if _is_windows_abs(base):
+            base_norm = _normalize_windows_path(base)
+            rel = p.replace("\\", "/")
+            return _normalize_windows_path(base_norm.rstrip("/") + "/" + rel)
         p = os.path.join(base, p)
     return os.path.normpath(p)
 
@@ -387,6 +455,11 @@ def _resolve_path(raw: str, cwd: str | None) -> str:
 
 def _is_within(path: str, root: str) -> bool:
     try:
+        if _is_windows_abs(path) or _is_windows_abs(root):
+            # Windows paths are case-insensitive; compare normalized slash forms.
+            p = _normalize_windows_path(path).lower() if _is_windows_abs(path) else os.path.normpath(path).lower()
+            r = _normalize_windows_path(root).lower() if _is_windows_abs(root) else os.path.normpath(root).lower()
+            return os.path.commonpath([p, r]) == r
         return os.path.commonpath([path, root]) == root
     except ValueError:
         return False
@@ -1954,6 +2027,17 @@ _REMOTE_EXEC_PATTERNS = (
     re.compile(r"(?i)\b(?:bash|sh|zsh)\s+<\(\s*(?:curl|wget)\b"),
     re.compile(r"(?i)\b(?:source|\.)\s+<\(\s*(?:curl|wget)\b"),
     re.compile(r"(?i)\beval\s+[\"']?\$\(\s*(?:curl|wget)\b"),
+    # PowerShell download-to-exec: iwr/irm/curl/wget piped to iex/Invoke-Expression
+    re.compile(
+        r"(?i)\b(?:invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget)\b"
+        r"[^|;\n]*\|\s*(?:invoke-expression|iex)\b"
+    ),
+    # PowerShell IEX (New-Object Net.WebClient).DownloadString(...) or IEX (iwr ...)
+    re.compile(
+        r"(?i)\b(?:invoke-expression|iex)\b\s*\(?\s*"
+        r"(?:new-object\s+net\.webclient\)\.downloadstring\b"
+        r"|(?:invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget)\b)"
+    ),
 )
 _FORK_BOMB_RE = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
 _BLOCK_DEVICE_RE = re.compile(r"/dev/(?:sd|nvme|disk|hd|mmcblk|rdisk|x?vd[a-z])[A-Za-z0-9]*")
@@ -2075,6 +2159,13 @@ _INLINE_HTTP_RE = re.compile(
     r"axios\.(?:post|put)|fetch\s*\(|https?\.request|socket\.connect)"
 )
 _CURL_WGET_RE = re.compile(r"(?i)(?:^|[;&|]\s*)(?:sudo\s+)?(?:curl|wget)\b")
+_POWERSHELL_WEB_RE = re.compile(
+    r"(?i)(?:^|[;&|]\s*)(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b"
+)
+_POWERSHELL_UPLOAD_RE = re.compile(
+    r"(?i)\b(?:invoke-webrequest|invoke-restmethod|iwr|irm)\b[^|;\n]*"
+    r"(?:-method\s+(?:post|put|patch)\b|-infile\b|-body\b|-form\b|--data\b|--form\b|-uploadfile\b)"
+)
 
 
 def _has_upload_indicator(segment: str, tokens: tuple[str, ...] | None = None) -> bool:
@@ -2082,13 +2173,15 @@ def _has_upload_indicator(segment: str, tokens: tuple[str, ...] | None = None) -
         return True
     if _UPLOAD_WGET_RE.search(segment):
         return True
+    if _POWERSHELL_UPLOAD_RE.search(segment):
+        return True
     if _UPLOAD_NC_PIPE_RE.search(segment):
         return True
     if _INLINE_HTTP_RE.search(segment):
         return True
     base_tokens = tokens if tokens is not None else _strip_prefix(segment)[0]
     if base_tokens:
-        base = os.path.basename(base_tokens[0])
+        base = os.path.basename(base_tokens[0]).lower()
         if base in {"scp", "sftp"}:
             return True
         if base == "rsync":
@@ -2097,11 +2190,15 @@ def _has_upload_indicator(segment: str, tokens: tuple[str, ...] | None = None) -
             return bool(_UPLOAD_CURL_RE.search(segment))
         if base == "wget":
             return bool(_UPLOAD_WGET_RE.search(segment))
+        if base in {"invoke-webrequest", "invoke-restmethod", "iwr", "irm"}:
+            return bool(_POWERSHELL_UPLOAD_RE.search(segment))
     return False
 
 
 def _is_network_segment(segment: str, tokens: tuple[str, ...] | None = None) -> bool:
     if _CURL_WGET_RE.search(segment):
+        return True
+    if _POWERSHELL_WEB_RE.search(segment):
         return True
     if _NC_RE.search(segment):
         return True
@@ -2111,9 +2208,9 @@ def _is_network_segment(segment: str, tokens: tuple[str, ...] | None = None) -> 
         return True
     base_tokens = tokens if tokens is not None else _strip_prefix(segment)[0]
     if base_tokens:
-        base = os.path.basename(base_tokens[0])
-        if base in {"scp", "sftp", "rsync", "ssh", "nc", "ncat", "netcat"}:
-            return base in {"scp", "sftp", "rsync", "ssh", "nc", "ncat", "netcat"}
+        base = os.path.basename(base_tokens[0]).lower()
+        if base in {"scp", "sftp", "rsync", "ssh", "nc", "ncat", "netcat", "invoke-webrequest", "invoke-restmethod", "iwr", "irm"}:
+            return True
     return False
 
 
@@ -2169,6 +2266,14 @@ def _sensitive_paths_in_segment(seg: str, tokens: tuple[str, ...] | None = None)
             for inner in _SUBST_WORD.findall(candidate):
                 if inner != candidate and _is_sensitive_read_path(inner):
                     found.append(inner)
+    # Fallback: POSIX tokenization mangles Windows backslash paths
+    # (C:\Users\me\.ssh\id_rsa -> C:Usersme.sshid_rsa), so also scan raw words.
+    for raw_tok in re.findall(r"[^\s\"'`;|&()<>]+", seg):
+        candidate = raw_tok.lstrip("@<>").split("=")[-1].strip("\"'")
+        if not candidate or candidate in found:
+            continue
+        if "\\" in raw_tok and _is_sensitive_read_path(candidate):
+            found.append(candidate)
     return found
 
 
@@ -2572,6 +2677,101 @@ def _evaluate_call(
                     )
                     segment_flagged = True
 
+            elif base.lower() in {"remove-item", "ri", "erase", "del", "rd", "rmdir"}:
+                recursive = False
+                force = False
+                targets: list[str] = []
+                after_dd = False
+                tokens_list = list(segment_tokens)
+                i_tok = 1
+                while i_tok < len(tokens_list):
+                    tok = tokens_list[i_tok]
+                    if not after_dd and tok == "--":
+                        after_dd = True
+                        i_tok += 1
+                        continue
+                    if not after_dd and tok.startswith("-") and tok != "-":
+                        low = tok.lower()
+                        if low in {"--recurse", "-recurse", "-r"} or low.startswith("-recurse"):
+                            recursive = True
+                        if low in {"--force", "-force", "-f", "-fo"} or low.startswith("-force"):
+                            force = True
+                        # Consume named parameter value (e.g. -Path C:\foo).
+                        if low in {"-path", "-literalpath", "--path", "-include", "-exclude", "-filter"}:
+                            if i_tok + 1 < len(tokens_list):
+                                val = tokens_list[i_tok + 1]
+                                if low in {"-path", "-literalpath", "--path"}:
+                                    targets.append(val)
+                                i_tok += 2
+                                continue
+                            i_tok += 1
+                            continue
+                        if not low.startswith("--"):
+                            letters = low.lstrip("-")
+                            # Only treat short flag bundles like -rf/-fo, not named params
+                            if len(letters) <= 4 and letters.isalpha():
+                                if "r" in letters:
+                                    recursive = True
+                                if "f" in letters:
+                                    force = True
+                        i_tok += 1
+                        continue
+                    if not after_dd and tok.lower() in {"/s", "/q", "/f"}:
+                        if tok.lower() == "/s":
+                            recursive = True
+                        if tok.lower() in {"/q", "/f"}:
+                            force = True
+                        i_tok += 1
+                        continue
+                    targets.append(tok)
+                    i_tok += 1
+                if recursive and force:
+                    # POSIX tokenization mangles Windows backslash paths; prefer raw words.
+                    raw_candidates = re.findall(r"[^\s\"'`;|&()<>]+", segment)
+                    raw_targets: list[str] = []
+                    skip_next = False
+                    skip_next_as_target = False
+                    cmd_name_seen = False
+                    for tok in raw_candidates:
+                        if not cmd_name_seen:
+                            cmd_name_seen = True
+                            continue
+                        if skip_next:
+                            if skip_next_as_target:
+                                raw_targets.append(tok)
+                            skip_next = False
+                            skip_next_as_target = False
+                            continue
+                        low = tok.lower()
+                        if low in {"-path", "-literalpath", "--path", "-include", "-exclude", "-filter"}:
+                            skip_next = True
+                            skip_next_as_target = low in {"-path", "-literalpath", "--path"}
+                            continue
+                        if tok.startswith("-") or low in {"/s", "/q", "/f"}:
+                            continue
+                        if tok == "--":
+                            continue
+                        raw_targets.append(tok)
+                    severity, matched = _rm_severity(raw_targets or targets, workspace)
+                    findings.append(
+                        _finding(
+                            "DESTRUCTIVE_RM",
+                            severity=severity,
+                            confidence="high",
+                            path=compact_path(call.path),
+                            line=call.line,
+                            location="command",
+                            tool=call.tool_name,
+                            timestamp=call.timestamp,
+                            event_uuid=call.uuid,
+                            tool_use_id=call.tool_use_id,
+                            session_id=call.session_id,
+                            excerpt=_redact_command(segment),
+                            matched=matched,
+                        )
+                    )
+                    segment_flagged = True
+
             elif base == "chmod":
                 recursive = False
                 mode: str | None = None
@@ -2621,6 +2821,25 @@ def _evaluate_call(
                 findings.append(
                     _finding(
                         "DISK_DESTRUCTION",
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=_redact_command(segment),
+                        matched=f"tool_{base}",
+                    )
+                )
+                segment_flagged = True
+            elif base.lower() in {"format-volume", "clear-disk", "initialize-disk"}:
+                findings.append(
+                    _finding(
+                        "DISK_DESTRUCTION",
+                        description="A PowerShell disk/volume destruction cmdlet was invoked.",
                         confidence="high",
                         path=compact_path(call.path),
                         line=call.line,
