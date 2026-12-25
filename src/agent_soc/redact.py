@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 from .models import Severity
+from .stand_ins import MAX_STAND_IN, is_stand_in
 
 MAX_EXCERPT = 180
 
@@ -77,14 +78,19 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
 )
 
 GENERIC_CREDENTIAL_NAME = "generic_credential_assignment"
+# The value of a credential field: quoted, bare, or the string that a call takes,
+# as in SecretStr("..."). Matching the call instead would leave the string readable.
+_CREDENTIAL_VALUE = (
+    r"""(?:(?:[\w$.:!?<>-]{1,100}\((?:[\w$.:()=]{0,100}[(=])?\s*[a-zA-Z]{0,2})?"""
+    r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)')"""
+    r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
+)
 _GENERIC_CREDENTIAL_RE = re.compile(
     r"(?i)(?P<key_quote>[\"']?)\b(?:password|passwd|pwd|secret|token|api[_-]?key|api[_-]?secret|"
     r"secret[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|"
     r"id[_-]?token|session[_-]?token|private[_-]?token|client[_-]?secret|"
     r"webhook[_-]?secret|signing[_-]?secret|account[_-]?key|shared[_-]?access[_-]?key|"
-    r"sas[_-]?token|credentials?)\b(?P=key_quote)\s*[:=]\s*"
-    r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
-    r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
+    r"sas[_-]?token|credentials?)\b(?P=key_quote)\s*[:=]\s*" + _CREDENTIAL_VALUE
 )
 
 # Catch compound provider field names where the secret keyword is embedded in a
@@ -101,10 +107,7 @@ _COMPOUND_CREDENTIAL_KEY_RE = re.compile(
     r"(?P<key>[a-z0-9][a-z0-9_-]{0,200})"
     r"(?![A-Za-z0-9])(?P=key_quote)\s*[:=]\s*"
 )
-_COMPOUND_CREDENTIAL_VALUE_RE = re.compile(
-    r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
-    r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
-)
+_COMPOUND_CREDENTIAL_VALUE_RE = re.compile(_CREDENTIAL_VALUE)
 _COMPOUND_SECRET_SUFFIX_RE = re.compile(
     r"(?i)(?:^|[_-])(?:secret[_-]?access[_-]?key|shared[_-]?access[_-]?key|secret[_-]?key|access[_-]?key|account[_-]?key"
     r"|api[_-]?key|api[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token"
@@ -118,17 +121,26 @@ _AUTHORIZATION_RE = re.compile(
 )
 
 
-def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity]]:
+def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, int]]:
+    """Yield the span, name and severity of each value, and where its field begins.
+
+    Spans may overlap: what follows a field can be another field, as in
+    "credentials: {password: ...}", and only the inner one has the credential.
+    """
     for header in _AUTHORIZATION_RE.finditer(text):
         start, end = header.span(1)
-        yield start, end, "authorization", Severity.HIGH
-    for assignment in _GENERIC_CREDENTIAL_RE.finditer(text):
+        yield start, end, "authorization", Severity.HIGH, header.start()
+    position = 0
+    while assignment := _GENERIC_CREDENTIAL_RE.search(text, position):
         start, end = assignment.span(assignment.lastindex)
         if end - start >= 8:
-            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM
+            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, assignment.start()
+        position = _next_field(start, end)
     # Compound keys are validated in Python (not a single backtracking regex)
     # so hostile underscore-heavy tokens cannot cause catastrophic backtracking.
-    for key_match in _COMPOUND_CREDENTIAL_KEY_RE.finditer(text):
+    position = 0
+    while key_match := _COMPOUND_CREDENTIAL_KEY_RE.search(text, position):
+        position = key_match.end()
         key = key_match.group("key")
         if "_" not in key and "-" not in key:
             continue
@@ -142,7 +154,17 @@ def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity]]:
             continue
         start, end = value_match.span(group)
         if end - start >= 8:
-            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM
+            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, key_match.start()
+        position = _next_field(position, end)
+
+
+def _next_field(start: int, end: int) -> int:
+    """Tell where to go on after a value: inside it, but only near the end of a long one.
+
+    A long value is a credential itself, so a field in it matters only if its
+    own value goes on behind it. Repeated fields would take quadratic time.
+    """
+    return max(start, end - MAX_STAND_IN)
 
 
 _PEM_MARKER_RE = re.compile(
@@ -264,8 +286,10 @@ def find_secrets(text: str) -> list[SecretMatch]:
                     masked=_mask_value(value),
                 )
             )
-    for vs, ve, name, severity in _credential_spans(text):
+    for vs, ve, name, severity, field in _credential_spans(text):
         if _is_placeholder(text[vs:ve]):
+            continue
+        if name == GENERIC_CREDENTIAL_NAME and is_stand_in(text, field, vs, ve):
             continue
         if overlaps(vs, ve):
             continue
@@ -295,7 +319,7 @@ def mask_for_excerpts(text: str, matches: list[SecretMatch]) -> tuple[str, list[
     spans.extend((start, end, _PEM_REDACTED) for start, end in _pem_spans(text))
     # A credential may contain a more specific token, or be a placeholder
     # suppressed by detection. Its entire value still needs masking.
-    spans.extend((start, end, f"[REDACTED:{name}]") for start, end, name, _ in _credential_spans(text))
+    spans.extend((start, end, f"[REDACTED:{name}]") for start, end, name, *_ in _credential_spans(text))
     # Never copy a URL path back over an overlapping credential span.
     spans.extend((m.start(), m.end(), "[REDACTED:url]") for m in _URL_RE.finditer(text))
 
@@ -341,38 +365,14 @@ def _mask_url_userinfo(text: str) -> str:
     return _URL_RE.sub(lambda m: redact_url(m[0]), text)
 
 
-def _mask_assignment(match: re.Match[str]) -> str:
-    # The last group is the value, excluding any surrounding quotes.
-    start, end = match.span(match.lastindex)
-    if end - start < 8:
-        return match[0]
-    prefix = match.string[match.start():start]
-    suffix = match.string[end:match.end()]
-    return prefix + "[REDACTED:credential]" + suffix
-
-
-def _mask_compound_credentials(text: str) -> str:
-    out: list[str] = []
+def _mask_fields(text: str) -> str:
+    pieces: list[str] = []
     cursor = 0
-    for key_match in _COMPOUND_CREDENTIAL_KEY_RE.finditer(text):
-        key = key_match.group("key")
-        if "_" not in key and "-" not in key:
-            continue
-        if not _COMPOUND_SECRET_SUFFIX_RE.search(key):
-            continue
-        value_match = _COMPOUND_CREDENTIAL_VALUE_RE.match(text, key_match.end())
-        if not value_match or value_match.lastgroup is None:
-            continue
-        start, end = value_match.span(value_match.lastgroup)
-        if end - start < 8:
-            continue
-        out.append(text[cursor:start])
-        out.append("[REDACTED:credential]")
-        cursor = end
-    if not out:
-        return text
-    out.append(text[cursor:])
-    return "".join(out)
+    for start, end, *_ in sorted(_credential_spans(text), key=lambda span: span[:2]):
+        if start >= cursor:
+            pieces += text[cursor:start], "[REDACTED:credential]"
+        cursor = max(cursor, end)
+    return "".join(pieces) + text[cursor:]
 
 
 def mask_credentials(snippet: str) -> str:
@@ -386,9 +386,7 @@ def mask_credentials(snippet: str) -> str:
         snippet = pattern.regex.sub(
             lambda m, name=pattern.name: f"[REDACTED:{name}]", snippet
         )
-    snippet = _GENERIC_CREDENTIAL_RE.sub(_mask_assignment, snippet)
-    snippet = _mask_compound_credentials(snippet)
-    return snippet
+    return _mask_fields(snippet)
 
 
 def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None) -> str:
