@@ -1,8 +1,8 @@
 """Minimal local stdio MCP server (JSON-RPC 2.0, newline-delimited).
 
 Exposes read-only audit tools:
-  * scan_transcript(path, format?, workspace?, min_severity?)
-  * scan_latest(count?, source?, format?, workspace?, min_severity?, ...)
+  * scan_transcript(path, format?, workspace?, min_severity?, baseline?)
+  * scan_latest(count?, source?, format?, workspace?, min_severity?, ..., baseline?)
   * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, opencode_db?)
   * list_rules()
 
@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import sys
 from typing import Any, IO
 
 from . import TOOL_NAME, __version__
+from .baseline import BaselineFingerprints, apply_baseline, load_baseline
 from .catalog import DEFAULT_CODEX_DIR, SOURCES, list_sessions, normalize_source
 from .engine import (
     InputDiscoveryError,
@@ -65,6 +67,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "enum": ["info", "low", "medium", "high", "critical"],
                 },
+                "baseline": {
+                    "type": "string",
+                    "description": (
+                        "Path to a baseline JSON file; matching findings are suppressed. "
+                        "Relative paths resolve against the server working directory."
+                    ),
+                },
             },
             "required": ["path"],
         },
@@ -86,6 +95,13 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "min_severity": {
                     "type": "string",
                     "enum": ["info", "low", "medium", "high", "critical"],
+                },
+                "baseline": {
+                    "type": "string",
+                    "description": (
+                        "Path to a baseline JSON file; matching findings are suppressed. "
+                        "Relative paths resolve against the server working directory."
+                    ),
                 },
                 "claude_dir": {"type": "string"},
                 "codex_dir": {"type": "string"},
@@ -139,7 +155,31 @@ def _policy_from_args(args: dict[str, Any]) -> Policy:
     return policy
 
 
-def _scan_paths(paths: list[str], args: dict[str, Any]) -> str:
+def _load_baseline_arg(args: dict[str, Any]) -> BaselineFingerprints | None:
+    if "baseline" not in args:
+        return None
+    raw = args["baseline"]
+    if not isinstance(raw, str) or not raw:
+        raise ValueError("baseline must be a non-empty string")
+    path = os.path.expanduser(raw)
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        pass
+    else:
+        if not stat.S_ISREG(mode):
+            raise ValueError("baseline must be a regular file")
+    try:
+        return load_baseline(raw)
+    except UnicodeError:
+        raise ValueError("baseline file could not be read as UTF-8") from None
+
+
+def _scan_paths(
+    paths: list[str],
+    args: dict[str, Any],
+    baseline: BaselineFingerprints | None = None,
+) -> str:
     fmt = args.get("format", "md")
     if fmt not in {"md", "json", "sarif"}:
         raise ValueError("format must be 'md', 'json', or 'sarif'")
@@ -165,7 +205,21 @@ def _scan_paths(paths: list[str], args: dict[str, Any]) -> str:
         read_limit=diagnostics.read_limit,
         sessions_without_tool_calls=coverage["sessions_without_tool_calls"],
     )
-    report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
+    baseline_suppressed: int | None = None
+    if baseline is not None:
+        findings, suppressed_findings = apply_baseline(findings, baseline)
+        baseline_suppressed = len(suppressed_findings)
+        if suppressed_findings:
+            warnings.append(
+                f"Suppressed {len(suppressed_findings)} finding(s) matched the baseline."
+            )
+    report = build_report(
+        sessions,
+        findings,
+        warnings=warnings,
+        coverage=coverage,
+        baseline_suppressed=baseline_suppressed,
+    )
     if fmt == "json":
         return report_to_json(report)
     if fmt == "sarif":
@@ -180,6 +234,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             path = args.get("path")
             if not isinstance(path, str) or not path:
                 raise ValueError("path is required")
+            baseline = _load_baseline_arg(args)
             try:
                 paths = [str(p) for p in expand_inputs([path])]
             except InputDiscoveryError:
@@ -188,7 +243,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 raise ValueError("cannot read transcript input. Check the path and permissions.") from exc
             if len(paths) > MAX_EXPANDED_PATHS:
                 raise ValueError(f"too many transcript files ({len(paths)}); max {MAX_EXPANDED_PATHS}")
-            return _text_result(_scan_paths(paths, args))
+            return _text_result(_scan_paths(paths, args, baseline))
         if name == "scan_latest":
             raw_count = args.get("count", 1)
             if isinstance(raw_count, bool) or not isinstance(raw_count, int):
@@ -212,6 +267,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 raise ValueError("claude_dir must be a string")
             if not claude_dir:
                 claude_dir = claude_dir_default
+            baseline = _load_baseline_arg(args)
             sessions = discover_latest(
                 source=source,
                 claude_dir=claude_dir,
@@ -220,7 +276,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             )[:count]
             if not sessions:
                 raise ValueError(f"no {source} transcripts found")
-            return _text_result(_scan_paths([str(p) for p in sessions], args))
+            return _text_result(_scan_paths([str(p) for p in sessions], args, baseline))
         if name == "list_sessions":
             raw_limit = args.get("limit", 10)
             if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
