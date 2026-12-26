@@ -23,13 +23,13 @@ from .catalog import (
     discover_opencode_dbs,
     file_identity,
 )
+from .custom_rules import run_rules
 from .models import Finding, Session
 from .parsers import ClaudeCodeParser, ParseError, detect_claude_code
 from .parsers.agents import codex, opencode
 from .parsers.bounded import LIMIT_WARNING
 from .parsers.gemini_cli import detect_gemini, gemini
 from .policy import Policy
-from .rules import run_rules
 
 __all__ = [
     "DEFAULT_CLAUDE_DIR",
