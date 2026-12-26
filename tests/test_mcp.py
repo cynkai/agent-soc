@@ -712,3 +712,27 @@ def test_scan_rejects_non_string_workspace(tmp_path, tool, workspace):
     assert response["result"]["isError"] is True
     assert response["result"]["content"][0]["text"] == "agent-soc error: workspace must be a string"
     assert "private-marker" not in json.dumps(response)
+
+
+def test_stdio_recovers_after_deeply_nested_malformed_json(capsys) -> None:
+    lines = [
+        '{"private":"synthetic-secret","data":' + "[" * 50000,
+        json.dumps(_call(0, "ping")),
+        '{"id":"synthetic-secret",',
+        json.dumps({"jsonrpc": "2.0", "method": "ping", "id": "next"}),
+    ]
+    stdout = io.StringIO()
+    serve(stdin=io.StringIO("\n".join(lines) + "\n"), stdout=stdout)
+
+    parse_error = {
+        "jsonrpc": "2.0",
+        "id": None,
+        "error": {"code": -32700, "message": "Parse error"},
+    }
+    assert [json.loads(line) for line in stdout.getvalue().splitlines()] == [
+        parse_error,
+        {"jsonrpc": "2.0", "id": 0, "result": {}},
+        parse_error,
+        {"jsonrpc": "2.0", "id": "next", "result": {}},
+    ]
+    assert capsys.readouterr() == ("", "")

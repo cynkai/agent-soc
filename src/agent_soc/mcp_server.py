@@ -404,7 +404,7 @@ def serve(
                 continue
             try:
                 message = json.loads(line)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, RecursionError):
                 response = {
                     "jsonrpc": "2.0",
                     "id": None,
