@@ -81,6 +81,9 @@ safe.
 - Tools that only show a disk, such as `fdisk -l` and `parted -l`, and `mkfs` on an
   image file are no longer reported as `DISK_DESTRUCTION` ([#200]).
 - `agent-soc demo` has four findings. The new one is the read of `.env` ([#202]).
+- `REMOTE_CODE_EXECUTION` is medium when the command compares the download with a known
+  hash, signature or copy before it runs it, as in
+  `curl -O ... && sha256sum -c sums && sh x.sh` ([#203]).
 
 ### Fixed
 
@@ -100,6 +103,8 @@ safe.
   ([#190]).
 - The time to check a command that names thousands of credential files grew with the
   square of its length ([#202]).
+- A Python or JavaScript program that only mentions `curl ... | sh` in a comment or in
+  the text of a document is no longer a critical `REMOTE_CODE_EXECUTION` ([#203]).
 
 ## 0.4.1 - 2026-12-26
 
@@ -697,3 +702,4 @@ evidence for risky tool calls.
 [#200]: https://github.com/cynkai/agent-soc/pull/200
 [#201]: https://github.com/cynkai/agent-soc/pull/201
 [#202]: https://github.com/cynkai/agent-soc/pull/202
+[#203]: https://github.com/cynkai/agent-soc/pull/203

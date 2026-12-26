@@ -19,6 +19,7 @@ from functools import lru_cache, wraps
 from itertools import islice, pairwise
 from typing import Any
 
+from .command_table import CommandTable
 from .credentials import (
     ENVIRONMENT,
     PRINTED_VARIABLE,
@@ -179,7 +180,8 @@ RULES: tuple[RuleInfo, ...] = (
         "destructive-command",
         Severity.CRITICAL,
         "A command fetches remote content (curl/wget) and runs it with a shell, eval "
-        "or a language interpreter.",
+        "or a language interpreter. High when it saves the download first, and medium "
+        "when it compares that file with a known hash, signature or copy before it runs it.",
         "Download, review, and pin the script (or use a package manager) before "
         "executing it.",
         "Looks at one command at a time; obfuscated fetches, archives and files run "
@@ -2882,6 +2884,24 @@ def _code_text(segment: str) -> str:
     return segment
 
 
+# "# Install: curl ... | sh" in a script of another language.
+_COMMENT_LINE_RE = re.compile(r"(?m)^[ \t]*(?:#|//).*$")
+# Python and JavaScript hold a command as text and need a function to run it.
+_PROGRAM_TEXT_RE = re.compile(
+    r"(?:^|[;\"'])[ \t]*(?:import\s+[\w{*]|from\s+[\w.]+\s+import\b|(?:const|let|var)\s+[\w{\[])"
+    r"|\brequire\(|\bopen\([^()\n]{1,300}\)\.(?:read|write)", re.M
+)
+_RUNS_COMMAND_RE = re.compile(
+    r"(?i)subprocess|child_process|popen|\$`|\b(?:system|run|(?:shell_?)?exec\w*|spawn\w*)\s*\("
+)
+
+
+def _commands_in_code(text: str) -> str:
+    """Return code without comments, or nothing if it only writes about commands."""
+    text = _COMMENT_LINE_RE.sub("", text)
+    return "" if _PROGRAM_TEXT_RE.search(text) and not _RUNS_COMMAND_RE.search(text) else text
+
+
 def _interpreter_code(segment: str) -> str:
     """Return the words of a command that runs code, as in ``python -c "..."``."""
     words = _strip_prefix(segment)[0]
@@ -3071,27 +3091,96 @@ def _saved_files(words: list[str]) -> set[str]:
     return {os.path.basename(file) for file in files} - {"", "-"}
 
 
+# How a command runs code that it downloads, the worst way first.
+_REMOTE_CODE: dict[str, tuple[Severity | None, str | None]] = {
+    "remote_code_pipe": (None, None),
+    "remote_code_file": (
+        Severity.HIGH,
+        "A command downloads a file and runs it right away, so its content was not "
+        "reviewed before it ran.",
+    ),
+    "checked_code_file": (
+        Severity.MEDIUM,
+        "A command downloads a file, compares it with a known hash, signature or copy, "
+        "and runs it.",
+    ),
+}
+# Commands that fail when a file is not the expected one.
+_FILE_CHECKS = CommandTable([(Severity.INFO, "", """
+    cmp|diff *
+    sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|md5sum|b2sum -c|--check
+    gpg|gpg2 --verify
+    gpgv *
+    minisign|signify -V|-Vm
+    openssl dgst -verify
+    cosign verify-blob
+    gh attestation verify
+    slsa-verifier verify-artifact
+    codesign -v|-vv|--verify
+""")])
+_PRINTED_HASH_RE = re.compile(r"[$`]\(?\s*(?:sha\d*sum|md5(?:sum)?|b2sum|openssl)\s")
+_COMPARISON_RE = re.compile(r"(?:^|\s)(?:\[\[?|test)\s|\s\]\]?$")
+_STOPS_ON_ERRORS_RE = re.compile(r"(?:^|[\s;&])set\s+(?:-\w*e|-o\s+errexit)")
+_NEXT_DEPENDS_RE = re.compile(r"\s*(?:&&|\|\|)")
+
+
+class _FileCheck:
+    """Whether a command line compares a file with a known hash, signature or copy.
+
+    It counts only when a failure stops the rest: ``sha256sum -c sums && sh x.sh``.
+    """
+
+    def __init__(self, text: str) -> None:
+        self._text = text
+        self._stops = _STOPS_ON_ERRORS_RE.search(text) is not None
+        self.start()
+
+    def start(self) -> None:
+        """Forget the checks before a download."""
+        self._hashed = False
+        self.passed = False
+
+    def read(self, segment: str, words: list[str], files: set[str]) -> None:
+        self._hashed = self._hashed or _PRINTED_HASH_RE.search(segment) is not None
+        command = _command_name(words)
+        if _FILE_CHECKS.find(command, words[1:]):
+            compared = command not in {"cmp", "diff"} or files.intersection(map(os.path.basename, words))
+        else:
+            # [ "$(sha256sum x.sh | cut -c-64)" = "$expected" ]
+            compared = self._hashed and _COMPARISON_RE.search(segment) is not None
+        if compared:
+            end = self._text.find(segment) + len(segment)
+            self.passed = self._stops or segment.startswith("if ") or (
+                _NEXT_DEPENDS_RE.match(self._text, end) is not None
+            )
+
+
 def _runs_remote_code(text: str) -> str | None:
     """Tell how shell text runs code that it downloads, if it does.
 
     ``remote_code_pipe`` means straight from the network: ``curl ... | sh`` or
     ``eval "$(curl ...)"``. ``remote_code_file`` means that the download is
-    saved to a file first, which the same command then runs.
+    saved to a file first, which the same command then runs, and
+    ``checked_code_file`` that it compares the file before.
     """
     from_network = False
     files: set[str] = set()
     match: str | None = None
+    check = _FileCheck(text)
     for segment, piped in _shell_stages(text):
         words = list(_strip_prefix(segment)[0])
+        if files:
+            check.read(segment, words, files)
         if words:
             if (from_network and _runs_input(words)) or _runs_downloaded_substitution(segment):
                 return "remote_code_pipe"
             program = _program(words)
-            if program and os.path.basename(program) in files:
-                match = "remote_code_file"
+            if program and os.path.basename(program) in files and match != "remote_code_file":
+                match = "checked_code_file" if check.passed else "remote_code_file"
             command = _command_name(words)
             if command in _DOWNLOAD_COMMANDS:
                 from_network = True
+                check.start()
                 files |= _saved_files(words)
             if from_network:
                 targets = [*_redirect_targets(segment), *(words[1:] if command == "tee" else ())]
@@ -3961,7 +4050,13 @@ def _evaluate_call(
                 )
             )
 
-        code = [*map(_code_text, segments), *heredoc_inputs]
+        code = [
+            *(
+                _commands_in_code(segment) if _interpreter_code(segment) else _code_text(segment)
+                for segment in segments
+            ),
+            *map(_commands_in_code, heredoc_inputs),
+        ]
         command_flagged_destructive = False
         findings_before_command = len(findings)
         if any(map(_runs_fork_bomb, texts)) or any(map(_FORK_BOMB_RE.search, code)):
@@ -3991,16 +4086,14 @@ def _evaluate_call(
         remote_code = {_runs_remote_code(text) for text in texts}
         if any(pattern.search(text) for pattern in _REMOTE_EXEC_PATTERNS for text in code):
             remote_code.add("remote_code_pipe")
-        if remote_code != {None}:
-            straight = "remote_code_pipe" in remote_code
+        known = next((match for match in _REMOTE_CODE if match in remote_code), None)
+        if known:
+            severity, description = _REMOTE_CODE[known]
             findings.append(
                 _finding(
                     "REMOTE_CODE_EXECUTION",
-                    description=None if straight else (
-                        "A command downloads a file and runs it right away, so its "
-                        "content was not reviewed before it ran."
-                    ),
-                    severity=None if straight else Severity.HIGH,
+                    description=description,
+                    severity=severity,
                     confidence="high",
                     path=compact_path(call.path),
                     line=call.line,
@@ -4011,7 +4104,7 @@ def _evaluate_call(
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
                     excerpt=_redact_command(command),
-                    matched="remote_code_pipe" if straight else "remote_code_file",
+                    matched=known,
                 )
             )
             command_flagged_destructive = True
