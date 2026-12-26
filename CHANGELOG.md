@@ -33,6 +33,13 @@ safe.
 - `replay --latest --since WHEN` replays the newest transcript whose file
   modification time is within a duration like `24h`, `7d` or `2w`, or
   on/after a local calendar date like `2026-12-20`.
+- The MCP tools `scan_transcript` and `scan_latest` accept optional `config`
+  (a path to an explicit policy TOML file) and `policy_preset`
+  (`default`, `relaxed`, `strict`) inputs, matching `scan --config FILE` and
+  `--policy-preset`. The MCP server keeps the explicit-inputs-only posture:
+  it never loads discovered or global policy files. The preset is the
+  lowest-precedence policy layer; an explicit config, and the `workspace` and
+  `min_severity` arguments, apply on top.
 
 ## 0.4.1 - 2026-12-26
 

@@ -309,8 +309,15 @@ a baseline JSON file); relative `baseline` paths resolve against the server's
 working directory. `scan_latest` and `list_sessions` also accept an optional
 `since` string (a duration like `24h`, `7d`, `2w`, or a local calendar date
 like `2026-12-20`) to include only transcripts modified at or after that
-cutoff; an OpenCode database is treated as one file and scanned whole. Example
-client configuration:
+cutoff; an OpenCode database is treated as one file and scanned whole.
+`scan_transcript` and `scan_latest` also accept optional `config` (a path to
+an explicit policy TOML file) and `policy_preset` (`default`, `relaxed`,
+`strict`) inputs, matching `scan --config FILE` and `--policy-preset`.
+The MCP server keeps the explicit-inputs-only posture: it never loads
+discovered or global policy files. The preset is the lowest precedence
+policy layer; an explicit config, and the `workspace` and `min_severity`
+arguments, apply on top.
+Example client configuration:
 
 ```json
 {
@@ -605,6 +612,11 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
   `scan_latest`와 `list_sessions`는 선택적 `since` 입력(`24h`, `7d`, `2w` 같은
   기간 또는 `2026-12-20` 같은 로컬 날짜)을 받아 수정 시각이 기준 이상인 세션만
   선택하며, OpenCode 데이터베이스는 하나의 파일로 간주해 전체를 검사합니다.
+  `scan_transcript`와 `scan_latest`는 선택적 `config`(정의된 정책 TOML 파일 경로)과
+  `policy_preset`(`default`, `relaxed`, `strict`) 입력도 받습니다. MCP 서버는
+  명시적 입력 전용 동작을 유지하며, 발견(전역/프로젝트) 정책 파일은 로드하지
+  않습니다. preset은 가장 낮은 우선순위 정책 계층이고, 명시적 config, `workspace`,
+  `min_severity` 인자가 그 위에 적용됩니다.
 - **정책**: `.agent-soc.toml`에서 `workspace`, `allow_write`, `allow_domains`,
   `disable_rules`, `severity_overrides`, `min_severity`를 설정합니다.
 
