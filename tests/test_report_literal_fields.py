@@ -24,3 +24,18 @@ def test_table_code_spans_keep_pipes_inside_their_cell(suspicious_fixture):
     row = next(line for line in rendered.splitlines() if line.startswith("| `log"))
     assert r"`log\|1`" in row
     assert r"``id\|two`parts``" in row
+
+
+def test_code_spans_preserve_boundary_spaces_in_session_labels(suspicious_fixture):
+    sessions, findings, _ = analyze([suspicious_fixture])
+    report = build_report(sessions, findings)
+    label = " a|b`c\nd "
+    report["sessions"][0]["session_id"] = label
+    report["findings"][0]["evidence"]["session_id"] = label
+
+    rendered = report_to_markdown(report)
+    assert r"| ``  a\|b`c d  `` |" in rendered
+    assert "- **Session ID:** ``  a|b`c d  ``" in rendered
+
+    report["sessions"][0]["session_id"] = "   "
+    assert "| `   ` |" in report_to_markdown(report)
