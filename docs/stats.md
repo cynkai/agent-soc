@@ -41,6 +41,34 @@ Each chart scales its busiest day to 30 characters and omits zero days.
 Severity runs from critical to info. Rules appear by descending count,
 then alphabetically for ties. When multiple agents have sessions, each gets its own section.
 
+## Offline page
+
+`agent-soc stats --source all --html stats.html` saves the same numbers as
+one HTML file. Open it locally.
+
+![Stats page made from synthetic sessions: 20 sessions scanned, 8 with high or critical findings, then findings by severity, by rule, by day and by agent](stats.png)
+
+The page is built only from the JSON values below and fixed labels such as
+rule titles. It has no commands, excerpts, session IDs, paths or project
+names. It runs no scripts and requests nothing from the network, and its
+content security policy blocks both. Dates and counts still show when agents
+were used, so check that before you share it.
+
+- A warning at the top says when files were skipped or read only in part.
+- The day chart covers exactly the stated period, including days without
+  findings. Up to 92 days appear as columns, longer periods as a calendar.
+  Findings dated outside the period or without a usable date are counted
+  below the chart. "Daily counts" lists every number.
+- With several agents, each gets its own severity bars on one shared scale.
+- Light, dark and print styles follow the reader's settings.
+
+The same counts and dates give the same bytes. `--html` replaces an existing
+file only after the new page is complete, and refuses a transcript, baseline
+or policy file that the command reads. It prints a short confirmation instead
+of the text summary. With `--json`, it saves the page and prints the
+unchanged JSON. If the page cannot be saved, nothing goes to stdout and the
+exit status is 1. Skipped files still cause exit 1 after the page is saved.
+
 ## JSON version 1
 
 One object contains `schema_version` (1), `since` (duration or date),
