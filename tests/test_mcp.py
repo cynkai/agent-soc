@@ -659,3 +659,24 @@ def test_unknown_method_does_not_echo_private_or_oversized_input() -> None:
         "id": 7,
         "error": {"code": -32601, "message": "Method not found"},
     }
+
+
+@pytest.mark.parametrize(("tool", "request_id"), [("scan_transcript", 0), ("scan_latest", "scan-1")])
+def test_invalid_min_severity_keeps_input_private(tmp_path, tool, request_id):
+    transcript = tmp_path / "projects" / "demo" / "session.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_bytes((FIXTURES / "claude_code_clean.jsonl").read_bytes())
+    args = {"path": str(transcript)} if tool == "scan_transcript" else {"claude_dir": str(tmp_path)}
+    args["min_severity"] = "private-marker"
+    response = handle_message({
+        "jsonrpc": "2.0",
+        "id": request_id,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": args},
+    })
+    assert response["id"] == request_id
+    assert response["result"]["isError"] is True
+    assert "private-marker" not in json.dumps(response)
+    message = response["result"]["content"][0]["text"]
+    assert "min_severity" in message
+    assert all(level in message for level in ("critical", "high", "medium", "low", "info"))

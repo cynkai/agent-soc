@@ -128,7 +128,11 @@ def _policy_from_args(args: dict[str, Any]) -> Policy:
     if isinstance(args.get("workspace"), str) and args["workspace"]:
         policy.workspace = args["workspace"]
     if isinstance(args.get("min_severity"), str) and args["min_severity"]:
-        policy.min_severity = Severity.parse(args["min_severity"])
+        try:
+            policy.min_severity = Severity.parse(args["min_severity"])
+        except ValueError:
+            choices = ", ".join(level.value for level in Severity)
+            raise ValueError(f"min_severity must be one of: {choices}") from None
     return policy
 
 
