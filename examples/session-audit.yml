@@ -13,7 +13,7 @@ jobs:
           # Changed-session discovery diffs against the event base.
           fetch-depth: 0
           persist-credentials: false
-      - uses: cynkai/agent-soc@v0.4.0
+      - uses: cynkai/agent-soc@v0.4.1
         id: audit
         with:
           fail-on: high
