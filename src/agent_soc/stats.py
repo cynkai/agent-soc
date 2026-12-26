@@ -8,6 +8,7 @@ import sys
 from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
+from pathlib import Path
 
 from .baseline import apply_baseline, load_baseline
 from .catalog import SOURCES, discover_latest, normalize_source, parse_since
@@ -34,6 +35,9 @@ def add_options(parser):
     parser.add_argument("--policy-preset", choices=["default", "relaxed", "strict"])
     parser.add_argument("--baseline", help="Suppress matching findings")
     parser.add_argument("--json", action="store_true", help="Print aggregate JSON")
+    parser.add_argument(
+        "--html", metavar="FILE", help="Save an offline HTML page (replaces FILE)"
+    )
 
 
 def _counts():
@@ -160,6 +164,21 @@ def collect(args, policy):
     )
 
 
+def _save(args, data):
+    from .stats_html import render
+
+    # Older transcripts under the same roots are inputs too, just not in this period.
+    roots = {key: getattr(args, key) for key in args.source_roots}
+    inputs = discover_latest(source=normalize_source(args.source), **roots)
+    if args.baseline is not None:
+        inputs.append(Path(args.baseline).expanduser())
+    if args.config:
+        inputs.append(Path(args.config).expanduser())
+    elif not args.no_config:
+        inputs.extend(discover_policy_paths())
+    write_reports(inputs, [(args.html, render(data))])
+
+
 def _lines(data):
     yield f"Period: {data['since']}  ({data['start_date']} to {data['end_date']}, local)"
     yield f"Skipped files: {data['skipped_files']}"
@@ -207,26 +226,35 @@ def _lines(data):
 
 
 def run(parser, argv, load_policy):
+    problem = (
+        "check options, policy, baseline and input access.\nTry agent-soc stats --help"
+    )
     # Argparse, policy diagnostics and parser exceptions can all echo private input.
     with open(os.devnull, "w") as sink, redirect_stderr(sink):
         try:
             args = parser.parse_args(argv)
             with redirect_stdout(sink):
                 result = collect(args, load_policy(args))
+                if args.html is not None:
+                    problem = (
+                        "cannot write the HTML file. Choose a writable file "
+                        "separate from inputs and configuration."
+                    )
+                    _save(args, result)
         except SystemExit as exc:
             if exc.code == 0:
                 return 0
         except Exception:
             pass
         else:
-            print(
-                json.dumps(result, sort_keys=True)
-                if args.json
-                else "\n".join(_lines(result))
-            )
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            elif args.html is not None:
+                print("Offline stats page saved. Open the HTML file locally.")
+                if result["skipped_files"]:
+                    print(f"Skipped files: {result['skipped_files']}")
+            else:
+                print("\n".join(_lines(result)))
             return int(bool(result["skipped_files"]))
-    print(
-        "agent-soc stats: check options, policy, baseline and input access.\nTry agent-soc stats --help",
-        file=sys.stderr,
-    )
+    print(f"agent-soc stats: {problem}", file=sys.stderr)
     return 1

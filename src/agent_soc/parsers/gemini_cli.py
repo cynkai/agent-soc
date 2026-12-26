@@ -59,6 +59,27 @@ def detect_gemini(path: Path) -> bool:
     return False
 
 
+def maybe_gemini_document(path: Path) -> bool:
+    """False only for a .json file that is clearly not a Gemini recording.
+
+    A damaged or oversized document cannot be checked as a whole. It counts as a
+    recording if it holds a key of the writer, or ends before the first one.
+    """
+    limit = min(bounded.MAX_LINE_BYTES, bounded.MAX_FILE_BYTES)
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) <= limit:
+        try:
+            obj = json.loads(raw)
+            return isinstance(obj, dict) and len(
+                {"sessionId", "projectHash", "messages"}.intersection(obj)) >= 2
+        except (ValueError, RecursionError):
+            pass
+    start = raw[:4096].translate(None, b"\0 \t\r\n")
+    return b'{"sessionId"'.startswith(start[:12]) or any(
+        key in raw for key in (b'"sessionId"', b'"projectHash"', b'"toolCalls"'))
+
+
 def _records(path, warnings):
     with path.open("rb") as stream:
         if path.suffix == ".json":
