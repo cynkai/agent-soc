@@ -346,6 +346,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     coverage = _coverage(sessions, diagnostics.skipped_files, diagnostics.partial_records)
     if args.summary:
         args.counts = _counts(coverage, findings)
+        if baseline_fingerprints is not None and sessions:
+            args.counts["baseline_suppressed"] = len(suppressed_findings)
         if diagnostics.read_limit:
             args.counts["read_limit"] = True
         return _scan_exit(args, findings, coverage)
@@ -372,7 +374,13 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         warnings.append(
             f"Suppressed {len(suppressed_findings)} finding(s) matched the baseline."
         )
-    report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
+    report = build_report(
+        sessions,
+        findings,
+        warnings=warnings,
+        coverage=coverage,
+        baseline_suppressed=len(suppressed_findings) if baseline_fingerprints is not None else None,
+    )
 
     md = report_to_markdown(report)
     js = report_to_json(report)
