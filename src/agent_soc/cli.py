@@ -171,21 +171,38 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 def _cmd_replay(args: argparse.Namespace) -> int:
     from .replay import replay
 
+    if args.since is not None and not args.latest:
+        print("agent-soc: --since can only be used with --latest", file=sys.stderr)
+        return EXIT_ERROR
     if args.latest:
         source = normalize_source(args.source)
         args.source = source
+        since_ns: int | None = None
+        if args.since is not None:
+            try:
+                since_ns = parse_since(args.since)
+            except ValueError:
+                print("agent-soc: invalid --since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
+                return EXIT_ERROR
         latest = discover_latest(
             source=source,
             claude_dir=args.claude_dir,
             codex_dir=args.codex_dir,
             opencode_db=args.opencode_db,
+            since_ns=since_ns,
         )
         if not latest:
-            message = (
-                f"no {_SOURCE_LABEL[source]} transcripts found. "
-                + _source_hint(source)
-                + " Try: agent-soc replay --demo"
-            )
+            if since_ns is not None:
+                message = (
+                    f"no {_SOURCE_LABEL[source]} transcripts modified in that period. "
+                    "Try a longer --since value."
+                )
+            else:
+                message = (
+                    f"no {_SOURCE_LABEL[source]} transcripts found. "
+                    + _source_hint(source)
+                    + " Try: agent-soc replay --demo"
+                )
             print(f"agent-soc: {message}", file=sys.stderr)
             return EXIT_ERROR
         args.transcript = str(latest[0])
@@ -599,6 +616,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_source_root_args(player)
     player.add_argument("-o", "--output", default="replay.html", help=replay_help)
+    player.add_argument(
+        "--since",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "with --latest, only consider transcripts whose file modification time is "
+            "within this period (e.g. 24h, 7d, 2w) or on/after a local calendar date "
+            "(YYYY-MM-DD). An OpenCode database is one file, so a recently changed "
+            "database is replayed whole."
+        ),
+    )
     player.set_defaults(func=_cmd_replay, latest=False)
 
     scan = sub.add_parser(

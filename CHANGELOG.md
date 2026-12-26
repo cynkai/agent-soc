@@ -26,6 +26,9 @@ safe.
 - `scan --since` and `sessions --since` select sessions by file modification
   time. Pass a duration like `24h`, `7d` or `2w`, or a local calendar date like
   `2026-12-20`.
+- `replay --latest --since WHEN` replays the newest transcript whose file
+  modification time is within a duration like `24h`, `7d` or `2w`, or
+  on/after a local calendar date like `2026-12-20`.
 
 ## 0.4.1 - 2026-12-26
 

@@ -949,3 +949,485 @@ def test_replay_latest_opencode_db_follows_db_path_behavior(tmp_path):
     assert main(["replay", "--latest", "--source", "opencode", "--opencode-db", str(db), "-o", str(out_latest)]) == 0
     assert main(["replay", str(db), "-o", str(out_direct)]) == 0
     assert out_latest.read_bytes() == out_direct.read_bytes()
+
+
+@pytest.fixture
+def fixed_now(monkeypatch):
+    import time as _time
+    from datetime import datetime, timezone
+
+    import agent_soc.catalog as catalog_mod
+
+    real_datetime = datetime
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime(
+                2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc
+            ).astimezone(tz)
+
+    monkeypatch.setattr(catalog_mod, "datetime", FixedDateTime)
+    old_tz = os.environ.get("TZ")
+    os.environ["TZ"] = "UTC"
+    _time.tzset()
+    try:
+        yield 1_798_286_400
+    finally:
+        if old_tz is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old_tz
+        _time.tzset()
+
+
+def _write_transcript(
+    path: Path,
+    mtime: int,
+    *,
+    command: str = "git status",
+    tool_name: str = "Bash",
+) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(_claude_session(command, tool_name=tool_name), encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def _write_codex(path: Path, mtime: int, sid: str, command: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "session_meta", "payload": {"id": sid, "cwd": "/repo"}}),
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call",
+                            "call_id": "1",
+                            "name": "exec_command",
+                            "arguments": json.dumps({"cmd": command}),
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def _write_opencode_db(path: Path, mtime: int, sid: str, command: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE session(id, directory)")
+        conn.execute("INSERT INTO session(id, directory) VALUES (?, '/repo')", (sid,))
+        conn.execute("CREATE TABLE part(session_id, data, time_created)")
+        data = {
+            "type": "tool",
+            "tool": "bash",
+            "callID": "c1",
+            "state": {"input": {"command": command}, "output": "ok", "status": "completed"},
+        }
+        conn.execute(
+            "INSERT INTO part(session_id, data, time_created) VALUES (?, ?, ?)",
+            (sid, json.dumps(data), 1),
+        )
+        conn.commit()
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def test_replay_latest_since_picks_newest_matching_transcript(tmp_path, fixed_now):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    _write_transcript(
+        claude / "old.jsonl", fixed_now - 10 * 86400, command="curl https://example.invalid"
+    )
+    _write_transcript(
+        claude / "older-match.jsonl", fixed_now - 2 * 86400, command="rm -rf /tmp/build"
+    )
+    _write_transcript(
+        claude / "newer-match.jsonl", fixed_now - 3600, command="git status"
+    )
+
+    out = tmp_path / "out.html"
+    rc = main(
+        [
+            "replay",
+            "--latest",
+            "--since",
+            "7d",
+            "--claude-dir",
+            str(claude),
+            "-o",
+            str(out),
+        ]
+    )
+    assert rc == 0
+    page = out.read_text(encoding="utf-8")
+    assert "Command · git" in page
+    assert "Command · rm" not in page
+    assert "Command · curl" not in page
+
+
+def test_replay_latest_since_no_match_reports_period_and_writes_nothing(
+    tmp_path, fixed_now, capsys
+):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    _write_transcript(claude / "old.jsonl", fixed_now - 10 * 86400)
+    out = tmp_path / "out.html"
+
+    rc = main(
+        [
+            "replay",
+            "--latest",
+            "--since",
+            "7d",
+            "--claude-dir",
+            str(claude),
+            "-o",
+            str(out),
+        ]
+    )
+    assert rc == EXIT_ERROR
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "no Claude Code transcripts modified in that period" in captured.err
+    assert "longer --since" in captured.err
+    assert str(tmp_path) not in captured.err
+    assert "old.jsonl" not in captured.err
+    assert "7d" not in captured.err
+    assert not out.exists()
+
+
+def test_replay_latest_since_no_match_keeps_existing_output(
+    tmp_path, fixed_now, capsys
+):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    _write_transcript(claude / "old.jsonl", fixed_now - 10 * 86400)
+    out = tmp_path / "existing.html"
+    out.write_bytes(b"keep this existing output")
+    before = out.stat().st_mtime_ns
+
+    rc = main(
+        [
+            "replay",
+            "--latest",
+            "--since",
+            "24h",
+            "--claude-dir",
+            str(claude),
+            "-o",
+            str(out),
+        ]
+    )
+    assert rc == EXIT_ERROR
+    capsys.readouterr()
+    assert out.read_bytes() == b"keep this existing output"
+    assert out.stat().st_mtime_ns == before
+
+
+def test_replay_latest_since_date_and_boundary_inclusion(tmp_path, fixed_now):
+    date_cutoff = 1_798_070_400  # 2026-12-24 00:00 UTC, inclusive
+    date_dir = tmp_path / "date"
+    _write_transcript(
+        date_dir / "before.jsonl", date_cutoff - 1, command="rm -rf /tmp/before"
+    )
+    _write_transcript(date_dir / "boundary.jsonl", date_cutoff, command="git status")
+    out = tmp_path / "date.html"
+    assert (
+        main(
+            [
+                "replay",
+                "--latest",
+                "--since",
+                "2026-12-24",
+                "--claude-dir",
+                str(date_dir),
+                "-o",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    page = out.read_text(encoding="utf-8")
+    assert "Command · git" in page
+    assert "Command · rm" not in page
+
+    too_early = tmp_path / "too-early"
+    _write_transcript(
+        too_early / "before.jsonl", date_cutoff - 1, command="git status"
+    )
+    early_out = tmp_path / "early.html"
+    assert (
+        main(
+            [
+                "replay",
+                "--latest",
+                "--since",
+                "2026-12-24",
+                "--claude-dir",
+                str(too_early),
+                "-o",
+                str(early_out),
+            ]
+        )
+        == EXIT_ERROR
+    )
+    assert not early_out.exists()
+
+    duration_cutoff = fixed_now - 86400  # 24h cutoff, inclusive
+    duration_dir = tmp_path / "duration"
+    _write_transcript(
+        duration_dir / "before.jsonl", duration_cutoff - 1, command="rm -rf /tmp/before"
+    )
+    _write_transcript(
+        duration_dir / "boundary.jsonl", duration_cutoff, command="git status"
+    )
+    duration_out = tmp_path / "duration.html"
+    assert (
+        main(
+            [
+                "replay",
+                "--latest",
+                "--since",
+                "24h",
+                "--claude-dir",
+                str(duration_dir),
+                "-o",
+                str(duration_out),
+            ]
+        )
+        == 0
+    )
+    duration_page = duration_out.read_text(encoding="utf-8")
+    assert "Command · git" in duration_page
+    assert "Command · rm" not in duration_page
+
+
+def test_replay_since_requires_latest(tmp_path, capsys):
+    source = _write_transcript(
+        tmp_path / "session.jsonl", 1_700_000_000, command="git status"
+    )
+    out = tmp_path / "path.html"
+    rc = main(["replay", str(source), "--since", "7d", "-o", str(out)])
+    assert rc == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert len(err.strip().splitlines()) == 1
+    assert "--since" in err and "--latest" in err
+    assert str(source) not in err and "7d" not in err
+    assert not out.exists()
+
+    demo_out = tmp_path / "demo.html"
+    rc = main(["replay", "--demo", "--since", "7d", "-o", str(demo_out)])
+    assert rc == EXIT_ERROR
+    demo_err = capsys.readouterr().err
+    assert demo_err == err
+    assert not demo_out.exists()
+
+
+def test_replay_latest_since_invalid_values(tmp_path, fixed_now, capsys):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    _write_transcript(claude / "recent.jsonl", fixed_now - 3600)
+    fixed = (
+        "agent-soc: invalid --since value; use a duration like 24h, 7d, 2w "
+        "or a date like 2026-12-20\n"
+    )
+    bad = [
+        "0h",
+        "0d",
+        "-1d",
+        "1.5h",
+        "abc",
+        "2026-2-20",
+        "2026-02-30",
+        "999999999999999999d",
+        "24",
+        "h",
+        "",
+    ]
+    for i, value in enumerate(bad):
+        out = tmp_path / f"bad-{i}.html"
+        rc = main(
+            [
+                "replay",
+                "--latest",
+                f"--since={value}",
+                "--claude-dir",
+                str(claude),
+                "-o",
+                str(out),
+            ]
+        )
+        assert rc == EXIT_ERROR
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert captured.err == fixed
+        assert not out.exists()
+
+
+def test_replay_latest_without_since_is_unchanged(tmp_path, fixed_now):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    _write_transcript(
+        claude / "old.jsonl", fixed_now - 30 * 86400, command="rm -rf /tmp/old"
+    )
+    newer = _write_transcript(
+        claude / "newer.jsonl", fixed_now - 3600, command="git status"
+    )
+    out_latest = tmp_path / "latest.html"
+    out_direct = tmp_path / "direct.html"
+    assert (
+        main(["replay", "--latest", "--claude-dir", str(claude), "-o", str(out_latest)])
+        == 0
+    )
+    assert main(["replay", str(newer), "-o", str(out_direct)]) == 0
+    assert out_latest.read_bytes() == out_direct.read_bytes()
+
+    old_only = tmp_path / "old-only"
+    _write_transcript(
+        old_only / "old.jsonl", fixed_now - 30 * 86400, command="git status"
+    )
+    old_out = tmp_path / "old.html"
+    assert (
+        main(["replay", "--latest", "--claude-dir", str(old_only), "-o", str(old_out)])
+        == 0
+    )
+    assert "Command · git" in old_out.read_text(encoding="utf-8")
+
+
+def test_replay_latest_since_codex_and_all_sources(tmp_path, fixed_now):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    _write_transcript(
+        claude / "old-claude.jsonl",
+        fixed_now - 10 * 86400,
+        command="echo old",
+        tool_name="Read",
+    )
+    codex = tmp_path / "codex"
+    _write_codex(
+        codex / "old.jsonl", fixed_now - 10 * 86400, "old1", "rm -rf /tmp/old"
+    )
+    _write_codex(codex / "recent.jsonl", fixed_now - 3600, "new1", "git status")
+
+    codex_out = tmp_path / "codex.html"
+    assert (
+        main(
+            [
+                "replay",
+                "--latest",
+                "--since",
+                "7d",
+                "--source",
+                "codex",
+                "--codex-dir",
+                str(codex),
+                "-o",
+                str(codex_out),
+            ]
+        )
+        == 0
+    )
+    codex_page = codex_out.read_text(encoding="utf-8")
+    assert "Command · git" in codex_page
+    assert "Command · rm" not in codex_page
+
+    all_out = tmp_path / "all.html"
+    assert (
+        main(
+            [
+                "replay",
+                "--latest",
+                "--since",
+                "7d",
+                "--source",
+                "all",
+                "--claude-dir",
+                str(claude),
+                "--codex-dir",
+                str(codex),
+                "--opencode-db",
+                str(tmp_path / "missing.db"),
+                "-o",
+                str(all_out),
+            ]
+        )
+        == 0
+    )
+    all_page = all_out.read_text(encoding="utf-8")
+    assert "Command · git" in all_page
+    assert "Command · rm" not in all_page
+    assert "Read · file 1" not in all_page
+
+
+def test_replay_latest_since_opencode_db_mtime(tmp_path, fixed_now, capsys):
+    old_dir = tmp_path / "old-oc"
+    _write_opencode_db(
+        old_dir / "old.db", fixed_now - 10 * 86400, "old", "git status"
+    )
+    missing_out = tmp_path / "missing.html"
+    rc = main(
+        [
+            "replay",
+            "--latest",
+            "--since",
+            "7d",
+            "--source",
+            "opencode",
+            "--opencode-db",
+            str(old_dir),
+            "-o",
+            str(missing_out),
+        ]
+    )
+    assert rc == EXIT_ERROR
+    assert "no OpenCode transcripts modified in that period" in capsys.readouterr().err
+    assert not missing_out.exists()
+
+    oc_dir = tmp_path / "oc"
+    _write_opencode_db(
+        oc_dir / "old.db", fixed_now - 10 * 86400, "old", "git status"
+    )
+    _write_opencode_db(
+        oc_dir / "recent.db", fixed_now - 3600, "new", "curl -X POST https://example.invalid"
+    )
+    out = tmp_path / "oc.html"
+    assert (
+        main(
+            [
+                "replay",
+                "--latest",
+                "--since",
+                "7d",
+                "--source",
+                "opencode",
+                "--opencode-db",
+                str(oc_dir),
+                "-o",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    page = out.read_text(encoding="utf-8")
+    assert "Command · curl" in page
+    assert "Command · git" not in page
+
+
+def test_replay_since_help_documents_latest_only(capsys):
+    with pytest.raises(SystemExit) as excinfo:
+        main(["replay", "--help"])
+    assert excinfo.value.code == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "--since" in help_text
+    assert "with --latest" in help_text
+    assert "24h, 7d, 2w" in help_text
+    assert "YYYY-MM-DD" in help_text

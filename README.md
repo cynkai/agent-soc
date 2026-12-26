@@ -109,6 +109,10 @@ pytest runs only check the links offline.
 
 After installation: `agent-soc replay session.jsonl -o incident.html`, or
 `agent-soc replay --latest -o incident.html` for the newest session.
+`agent-soc replay --latest --since 7d -o incident.html` picks the newest session
+whose file modification time is within that period. `--since` accepts a duration
+like `24h`, `7d` or `2w`, or a local date like `2026-12-20`; it is only valid
+with `--latest`.
 Use a new output path. The player groups sessions in parser order, advances
 after 1 second (6.5 seconds on flagged calls) and uses default rules.
 Seeking pauses playback. File numbers reset per
