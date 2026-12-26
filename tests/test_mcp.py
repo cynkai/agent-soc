@@ -277,6 +277,24 @@ def test_invalid_request_shapes_and_ids() -> None:
     assert handle_message({"jsonrpc": "2.0", "id": 1, "error": {"code": -1, "message": "x"}}) is None
 
 
+def test_batch_distinguishes_invalid_objects_from_notifications() -> None:
+    batch = [
+        _call(0, "ping"),
+        {},
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {"jsonrpc": "2.0", "method": 42},
+        _call(2, "nope"),
+        {"jsonrpc": "2.0", "id": "rules", "method": "tools/call", "params": {"name": "list_rules"}},
+    ]
+    responses = handle_message(batch)
+    assert isinstance(responses, list)
+    assert [r["id"] for r in responses] == [0, None, None, 2, "rules"]
+    assert responses[0]["result"] == {}
+    assert [r["error"]["code"] for r in responses[1:4]] == [-32600, -32600, -32601]
+    assert responses[4] == handle_message(batch[-1])
+    assert responses[4]["result"]["isError"] is False
+
+
 def test_batch_requests_and_stdout_purity() -> None:
     batch = [
         {"jsonrpc": "2.0", "id": 1, "method": "ping"},
