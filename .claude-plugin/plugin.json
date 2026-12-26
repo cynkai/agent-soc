@@ -1,0 +1,27 @@
+{
+  "name": "agent-soc",
+  "author": { "name": "cynkai" },
+  "description": "Audit recorded coding agent sessions locally. Requires agent-soc on PATH.",
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "if command -v agent-soc >/dev/null 2>&1; then exec agent-soc hook; else echo 'Session audit skipped. Install with python3 -m pip install agent-soc and add agent-soc to PATH.' >&2; exit 2; fi",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  },
+  "mcpServers": {
+    "agent-soc": {
+      "command": "sh",
+      "args": [
+        "-c",
+        "if command -v agent-soc >/dev/null 2>&1; then exec agent-soc mcp; else echo 'MCP unavailable. Install with python3 -m pip install agent-soc and add agent-soc to PATH.' >&2; exit 1; fi"
+      ]
+    }
+  }
+}

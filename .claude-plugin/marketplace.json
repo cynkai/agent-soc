@@ -1,0 +1,12 @@
+{
+  "name": "agent-soc-marketplace",
+  "metadata": { "description": "Local audit tools for coding agent sessions." },
+  "owner": { "name": "cynkai" },
+  "plugins": [
+    {
+      "name": "agent-soc",
+      "source": "./",
+      "description": "Audit coding agent sessions locally with a skill, SessionEnd hook and MCP tools."
+    }
+  ]
+}
