@@ -364,3 +364,122 @@ def _read(path: Path) -> tuple[bytes | None, str]:
     if len(data) > LIMIT:
         return None, "is larger than 256 KiB"
     return data, ""
+
+
+def _review(path: Path, parse, checks, user: bool) -> tuple[_File, bool]:
+    file = _File(user)
+    data, reason = _read(path)
+    if data is None:
+        if reason:
+            file.errors.append(reason)
+        return file, bool(reason)
+    try:
+        if parse is None:
+            for flag in audit("skill", data)["flags"]:
+                file.add(flag, "skill")
+        else:
+            checks(file, _table(parse(data.decode("utf-8-sig"))))
+    except (ValueError, RecursionError):
+        file.errors.append("cannot be parsed")
+    return file, True
+
+
+def _skill_files(folder: Path) -> tuple[list[Path], bool]:
+    try:
+        return [folder / name / "SKILL.md" for name in sorted(os.listdir(folder))], False
+    except (FileNotFoundError, NotADirectoryError):
+        return [], False
+    except OSError:
+        return [], True
+
+
+def check(project_only: bool = False) -> dict:
+    """Review the known files of the current project and, by default, the home folder."""
+    raw = os.path.expanduser("~")
+    home = Path(raw) if raw != "~" else None
+    cwd = Path.cwd()
+    folders = _project_folders(cwd, home and home.resolve())
+    targets = [
+        ("project", agent, folder / name, parse, checks)
+        for folder in folders for agent, name, parse, checks in PROJECT_FILES
+    ]
+    skills = [("project", agent, folder / name) for folder in folders for agent, name in PROJECT_SKILLS]
+    if home and not project_only:
+        user_files, user_skills = _user_files(home)
+        targets += [("user", *entry) for entry in user_files]
+        skills += [("user", *entry) for entry in user_skills]
+
+    files, findings, errors = [], [], []
+    for scope, agent, folder in skills:
+        paths, unreadable = _skill_files(folder)
+        targets += [(scope, agent, path, None, None) for path in paths]
+        if unreadable:
+            errors.append({"path": _shown(folder, home), "error": "cannot be read"})
+    for scope, agent, path, parse, checks in targets:
+        file, present = _review(path, parse, checks, scope == "user")
+        if not present:
+            continue
+        shown = _shown(path, home)
+        files.append({"path": shown, "agent": agent, "scope": scope})
+        errors += [{"path": shown, "error": text} for text in file.errors]
+        if file.runs and scope == "project":
+            file.add("project-commands", "file")
+        findings += [
+            {"check": name, "severity": CHECKS[name][0], "agent": agent, "scope": scope,
+             "path": shown, "item": item}
+            for name, item in dict.fromkeys(file.found)
+        ]
+    findings.sort(key=lambda f: RANK[f["severity"]])  # Stable: keeps file order.
+    status = ("findings" if findings else "incomplete" if errors
+              else "no-findings" if files else "nothing-present")
+    return {
+        "schema_version": 1, "status": status, "project": _shown(cwd, home),
+        "home_checked": bool(home) and not project_only,
+        "files": files, "findings": findings, "errors": errors,
+    }
+
+
+def _lines(report: dict):
+    yield f"Project: {report['project']}"
+    yield "Home folder: " + ("checked" if report["home_checked"] else "not checked")
+    if not report["files"] and not report["errors"]:
+        yield "No configuration of a supported agent is present, so nothing was checked."
+        return
+    agents = dict.fromkeys(file["agent"] for file in report["files"])
+    yield f"Checked: {len(report['files'])} files ({', '.join(agents)})"
+    if report["status"] == "no-findings":
+        yield "Nothing risky found."
+    groups: dict[str, list[dict]] = {}
+    for finding in report["findings"]:
+        groups.setdefault(finding["check"], []).append(finding)
+    for name, found in groups.items():
+        severity, title, why, action = CHECKS[name]
+        yield ""
+        yield f"[{severity}] {title}"
+        places = [f["path"] if f["item"] in ("file", "skill") else f"{f['path']} ({f['item']})" for f in found]
+        for place in places[:5]:
+            yield f"  {place}"
+        if len(places) > 5:
+            yield f"  and {len(places) - 5} more, listed with --json"
+        yield f"  Why: {why}"
+        yield f"  Do: {action}"
+    if report["errors"]:
+        yield ""
+        yield "Not checked completely:"
+        for error in report["errors"]:
+            yield f"  {error['path']}: {error['error']}"
+
+
+def run(project_only: bool, as_json: bool, fail_on: str | None) -> int:
+    from .cli import _display
+
+    report = check(project_only)
+    if as_json:
+        for finding in report["findings"]:
+            finding.update(zip(("title", "why", "action"), CHECKS[finding["check"]][1:]))
+        print(json.dumps(report))
+    else:
+        print(_display("\n".join(_lines(report))))
+    if report["errors"]:
+        return 2
+    return int(bool(fail_on and report["findings"]))

@@ -334,14 +334,21 @@ def _read_named(name: str) -> bytes:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("kind", nargs="?", default="", help="configuration kind: skill or mcp")
+    parser.add_argument("kind", nargs="?", default="", help="skill or mcp, or local to find and review files")
     parser.add_argument("files", nargs="*", metavar="FILE", help="explicit files (default: stdin)")
     parser.add_argument("--example", action="store_true", help="review the bundled synthetic example")
     parser.add_argument("--fail-on", choices=["findings"], help="exit 1 if any flags are reported")
+    parser.add_argument("--project-only", action="store_true", help="local: skip the home folder")
+    parser.add_argument("--json", action="store_true", help="local: JSON output")
 
 
 def run_audit(args: argparse.Namespace) -> int:
-    if args.kind not in ("skill", "mcp") or (args.example and args.files):
+    if args.kind == "local" and not (args.files or args.example):
+        from .setup_check import run
+
+        return run(args.project_only, args.json, args.fail_on)
+    if (args.kind not in ("skill", "mcp") or (args.example and args.files)
+            or args.project_only or args.json):
         print(INVALID)
         return 2
     status = 0
