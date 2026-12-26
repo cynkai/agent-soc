@@ -17,6 +17,7 @@ DESTRUCTIVE_RM = "medium"
 from __future__ import annotations
 
 import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -80,14 +81,22 @@ def get_builtin_preset(name: str) -> Policy:
     return _parse_policy_data(data)
 
 
-def _load_toml(path: Path) -> dict[str, Any]:
+def _load_toml(path: Path, *, max_bytes: int | None = None) -> dict[str, Any]:
     try:
         import tomllib  # Python 3.11+
     except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
         import tomli as tomllib  # type: ignore[no-redef]
+    if max_bytes is not None and not stat.S_ISREG(path.stat().st_mode):
+        raise ValueError("expected regular policy file")
     with path.open("rb") as fh:
         try:
-            data = tomllib.load(fh)
+            if max_bytes is None:
+                data = tomllib.load(fh)
+            else:
+                raw = fh.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ValueError("policy file too large")
+                data = tomllib.loads(raw.decode("utf-8"))
         except RecursionError as exc:
             raise ValueError("TOML nesting is too deep") from exc
     if not isinstance(data, dict):
@@ -193,7 +202,7 @@ def _parse_policy_data(data: dict[str, Any], *, source: str | None = None) -> Po
     return policy
 
 
-def load_policy(path: str | Path | None) -> Policy:
+def load_policy(path: str | Path | None, *, max_bytes: int | None = None) -> Policy:
     if path is None:
         return Policy()
     try:
@@ -202,7 +211,7 @@ def load_policy(path: str | Path | None) -> Policy:
         raise ValueError(f"cannot expand config path: {path}") from exc
     if not p.exists():
         raise FileNotFoundError(f"config file not found: {p}")
-    data = _load_toml(p)
+    data = _load_toml(p, max_bytes=max_bytes)
     return _parse_policy_data(data, source=str(p))
 
 
@@ -288,6 +297,7 @@ def load_policy_with_preset(
     *,
     config_path: str | Path | None = None,
     no_config: bool = False,
+    max_bytes: int | None = None,
     project_dir: str | Path | None = None,
 ) -> Policy:
     """Load a built-in preset as the base, then apply config over it.
@@ -312,14 +322,14 @@ def load_policy_with_preset(
             raise ValueError(f"cannot expand config path: {config_path}") from exc
         if not p.exists():
             raise FileNotFoundError(f"config file not found: {p}")
-        data = _load_toml(p)
+        data = _load_toml(p, max_bytes=max_bytes)
         _parse_policy_data(data, source=str(p))
         config_data = data
         config_sources = [str(p)]
     elif not no_config:
         discovered_merged: dict[str, Any] = {}
         for path in discover_policy_paths(project_dir=project_dir):
-            data = _load_toml(path)
+            data = _load_toml(path, max_bytes=max_bytes)
             _parse_policy_data(data, source=str(path))
             discovered_merged = _merge_policy_data(discovered_merged, data)
             config_sources.append(str(path))

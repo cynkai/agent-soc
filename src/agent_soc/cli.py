@@ -22,6 +22,7 @@ from .catalog import (
     default_opencode_db,
     list_sessions,
     normalize_source,
+    parse_since,
 )
 from .outputs import ReportBackupError, write_reports
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
@@ -167,6 +168,48 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_replay(args: argparse.Namespace) -> int:
+    from .replay import replay
+
+    if args.since is not None and not args.latest:
+        print("agent-soc: --since can only be used with --latest", file=sys.stderr)
+        return EXIT_ERROR
+    if args.latest:
+        source = normalize_source(args.source)
+        args.source = source
+        since_ns: int | None = None
+        if args.since is not None:
+            try:
+                since_ns = parse_since(args.since)
+            except ValueError:
+                print("agent-soc: invalid --since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
+                return EXIT_ERROR
+        latest = discover_latest(
+            source=source,
+            claude_dir=args.claude_dir,
+            codex_dir=args.codex_dir,
+            opencode_db=args.opencode_db,
+            since_ns=since_ns,
+        )
+        if not latest:
+            if since_ns is not None:
+                message = (
+                    f"no {_SOURCE_LABEL[source]} transcripts modified in that period. "
+                    "Try a longer --since value."
+                )
+            else:
+                message = (
+                    f"no {_SOURCE_LABEL[source]} transcripts found. "
+                    + _source_hint(source)
+                    + " Try: agent-soc replay --demo"
+                )
+            print(f"agent-soc: {message}", file=sys.stderr)
+            return EXIT_ERROR
+        args.transcript = str(latest[0])
+        args.demo = False
+    return replay(args)
+
+
 def _source_hint(source: str) -> str:
     flags = {"claude-code": "--claude-dir", "codex": "--codex-dir", "opencode": "--opencode-db"}
     options = ", ".join(flags.values()) if source == "all" else flags[source]
@@ -179,6 +222,13 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     if args.limit <= 0:
         print("agent-soc: --limit requires a positive count", file=sys.stderr)
         return EXIT_ERROR
+    since_ns: int | None = None
+    if args.since is not None:
+        try:
+            since_ns = parse_since(args.since)
+        except ValueError:
+            print("agent-soc: invalid --since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
+            return EXIT_ERROR
     args.source = normalize_source(args.source)
     claude_dir = Path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
     records = list_sessions(
@@ -188,6 +238,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         opencode_db=str(args.opencode_db) if args.opencode_db is not None else None,
         search=args.search,
         limit=args.limit,
+        since_ns=since_ns,
     )
     if args.json:
         data: dict = {"sessions": records}
@@ -208,8 +259,22 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
                 )
             )
         print(json.dumps(data, indent=2))
+        if not records and since_ns is not None:
+            print(
+                f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts modified in that period. "
+                "Try a longer --since value.",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
         return EXIT_OK
     if not records:
+        if since_ns is not None:
+            print(
+                f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts modified in that period. "
+                "Try a longer --since value.",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
         print(f"No {_SOURCE_LABEL[args.source]} transcripts found.")
         print("Try a synthetic audit: agent-soc demo")
         print("Clear --search and retry." if args.search else _source_hint(args.source))
@@ -271,24 +336,47 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     # Stabilize explicit roots before deduplication, preserving newest-first --latest.
     input_paths: list[str] = sorted(args.paths or [])
     pre_scan_warnings: list[str] = []
-    if args.latest is not None:
-        count = args.latest
-        if count <= 0:
-            print("agent-soc: --latest requires a positive count", file=sys.stderr)
+    since_ns: int | None = None
+    if args.since is not None:
+        try:
+            since_ns = parse_since(args.since)
+        except ValueError:
+            print("agent-soc: invalid --since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
             return EXIT_ERROR
+        if input_paths:
+            print("agent-soc: --since cannot be used with explicit transcript paths", file=sys.stderr)
+            return EXIT_ERROR
+
+    if args.latest is not None or since_ns is not None:
         source = normalize_source(args.source)
         args.source = source
+        if args.latest is not None:
+            count = args.latest
+            if count <= 0:
+                print("agent-soc: --latest requires a positive count", file=sys.stderr)
+                return EXIT_ERROR
+        else:
+            count = None
         latest = discover_latest(
             source=source,
             claude_dir=args.claude_dir,
             codex_dir=args.codex_dir,
             opencode_db=args.opencode_db,
-        )[:count]
+            since_ns=since_ns,
+        )
+        if count is not None:
+            latest = latest[:count]
         if not latest:
-            message = (
-                f"no {_SOURCE_LABEL[source]} transcripts found. "
-                + _source_hint(args.source) + " Try a synthetic audit: agent-soc demo"
-            )
+            if since_ns is not None:
+                message = (
+                    f"no {_SOURCE_LABEL[source]} transcripts modified in that period. "
+                    "Try a longer --since value."
+                )
+            else:
+                message = (
+                    f"no {_SOURCE_LABEL[source]} transcripts found. "
+                    + _source_hint(source) + " Try a synthetic audit: agent-soc demo"
+                )
             if input_paths:
                 pre_scan_warnings.append(message)
             else:
@@ -321,6 +409,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     coverage = _coverage(sessions, diagnostics.skipped_files, diagnostics.partial_records)
     if args.summary:
         args.counts = _counts(coverage, findings)
+        if baseline_fingerprints is not None and sessions:
+            args.counts["baseline_suppressed"] = len(suppressed_findings)
         if diagnostics.read_limit:
             args.counts["read_limit"] = True
         return _scan_exit(args, findings, coverage)
@@ -347,7 +437,13 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         warnings.append(
             f"Suppressed {len(suppressed_findings)} finding(s) matched the baseline."
         )
-    report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
+    report = build_report(
+        sessions,
+        findings,
+        warnings=warnings,
+        coverage=coverage,
+        baseline_suppressed=len(suppressed_findings) if baseline_fingerprints is not None else None,
+    )
 
     md = report_to_markdown(report)
     js = report_to_json(report)
@@ -444,6 +540,12 @@ def _cmd_completion(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_hook(args: argparse.Namespace) -> int:
+    from .hook import run_hook
+
+    return run_hook(min_severity=args.min_severity, baseline=args.baseline)
+
+
 def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--source",
@@ -493,8 +595,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--version", action="version", version=f"{TOOL_NAME} {__version__}"
     )
     sub = parser.add_subparsers(dest="command")
-    from .replay import replay
-
     replay_help = "Save an offline HTML replay (new file only, requires hard links)"
     sample = sub.add_parser(
         "demo", help="Try a synthetic audit without local sessions",
@@ -509,8 +609,25 @@ def build_parser() -> argparse.ArgumentParser:
     source = player.add_mutually_exclusive_group(required=True)
     source.add_argument("transcript", nargs="?")
     source.add_argument("--demo", action="store_true", help="Use synthetic events")
+    source.add_argument(
+        "--latest",
+        action="store_true",
+        help="replay the newest transcript (default source: claude-code)",
+    )
+    _add_source_root_args(player)
     player.add_argument("-o", "--output", default="replay.html", help=replay_help)
-    player.set_defaults(func=replay)
+    player.add_argument(
+        "--since",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "with --latest, only consider transcripts whose file modification time is "
+            "within this period (e.g. 24h, 7d, 2w) or on/after a local calendar date "
+            "(YYYY-MM-DD). An OpenCode database is one file, so a recently changed "
+            "database is replayed whole."
+        ),
+    )
+    player.set_defaults(func=_cmd_replay, latest=False)
 
     scan = sub.add_parser(
         "scan",
@@ -532,6 +649,16 @@ def build_parser() -> argparse.ArgumentParser:
             "also scan the N newest files by modification time across the selected sources "
             "(each database may include many sessions; older files are not substituted) "
             "(default source: claude-code; default N: 1)"
+        ),
+    )
+    scan.add_argument(
+        "--since",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "only scan sessions whose file modification time is within this period "
+            "(e.g. 24h, 7d, 2w) or on/after a local calendar date (YYYY-MM-DD). "
+            "An OpenCode database is one file, so a recently changed database is scanned whole."
         ),
     )
     _add_source_root_args(scan)
@@ -602,6 +729,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_source_root_args(sessions)
     sessions.add_argument("--search", default="", help="case-insensitive displayed path substring")
     sessions.add_argument("--limit", type=int, default=20, help="max sessions to list")
+    sessions.add_argument(
+        "--since",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "only list sessions whose file modification time is within this period "
+            "(e.g. 24h, 7d, 2w) or on/after a local calendar date (YYYY-MM-DD)"
+        ),
+    )
     sessions.add_argument("--json", action="store_true", help="JSON output")
     sessions.set_defaults(func=_cmd_sessions)
 
@@ -647,6 +783,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     completion.set_defaults(func=_cmd_completion)
 
+    hook = sub.add_parser(
+        "hook",
+        help="audit one SessionEnd hook transcript from stdin",
+        description=(
+            "Read one Claude Code SessionEnd hook JSON object from stdin, audit the "
+            "transcript it names, and print a short user-visible message to stderr "
+            "only when findings meet the selected severity. For SessionEnd findings "
+            "it exits 2 so Claude Code shows the message; other cases never exit 2."
+        ),
+    )
+    hook.add_argument(
+        "--min-severity",
+        choices=["info", "low", "medium", "high", "critical"],
+        default="high",
+        help="only report findings at or above this severity (default: high)",
+    )
+    hook.add_argument(
+        "--baseline",
+        default=None,
+        help="load a JSON baseline file; findings with matching fingerprints are suppressed",
+    )
+
+    def _hook_error(message: str) -> None:
+        hook.exit(1, f"{hook.format_usage()}{hook.prog}: error: {_terminal_safe(message)}\n")
+
+    hook.error = _hook_error  # type: ignore[method-assign]
+    hook.set_defaults(func=_cmd_hook)
+
     return parser
 
 
@@ -660,7 +824,13 @@ def _run(argv: Sequence[str] | None) -> int:
         for token in options
     ):
         return _summary(parser, argv)
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        # A bad hook option must not exit 2; that would block non-SessionEnd events.
+        if options[:1] == ["hook"] and exc.code == 2:
+            raise SystemExit(1) from exc
+        raise
     if not getattr(args, "command", None):
         parser.print_help()
         return EXIT_OK

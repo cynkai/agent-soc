@@ -54,25 +54,25 @@ agent-soc demo
 ```
 
 **Prefer a pinned archive?** To run a reviewable snapshot instead, use the
-`v0.4.0` release commit from the GitHub archive. This downloads and executes
+`v0.4.1` release commit from the GitHub archive. This downloads and executes
 code with your user permissions, and each run needs network access to GitHub
 and your package index. The pin covers the project, not its build or runtime
 dependencies.
 
 ```sh
-uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/223732e74120ead8cf3fe0b1bb3e69ea5086be98.zip agent-soc demo
+uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/5c54ab96c9ac862e03877ef872ab955d63156880.zip agent-soc demo
 ```
 
 In an activated, disposable Python 3.10+ virtual environment, you can install
 the same snapshot instead. It stays installed in that environment.
 
 ```sh
-python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/223732e74120ead8cf3fe0b1bb3e69ea5086be98.zip
+python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/5c54ab96c9ac862e03877ef872ab955d63156880.zip
 agent-soc demo
 ```
 
 Before running either archive command, review the
-[pinned revision](https://github.com/cynkai/agent-soc/tree/223732e74120ead8cf3fe0b1bb3e69ea5086be98)
+[pinned revision](https://github.com/cynkai/agent-soc/tree/5c54ab96c9ac862e03877ef872ab955d63156880)
 and trust the package sources you use.
 
 Already [installed](#install)? Run:
@@ -107,7 +107,12 @@ pytest runs only check the links offline.
 
 </details>
 
-After installation: `agent-soc replay session.jsonl -o incident.html`.
+After installation: `agent-soc replay session.jsonl -o incident.html`, or
+`agent-soc replay --latest -o incident.html` for the newest session.
+`agent-soc replay --latest --since 7d -o incident.html` picks the newest session
+whose file modification time is within that period. `--since` accepts a duration
+like `24h`, `7d` or `2w`, or a local date like `2026-12-20`; it is only valid
+with `--latest`.
 Use a new output path. The player groups sessions in parser order, advances
 after 1 second (6.5 seconds on flagged calls) and uses default rules.
 Seeking pauses playback. File numbers reset per
@@ -120,7 +125,7 @@ they cannot establish whether an upload succeeded.
 
 | Rule | Category | Default severity | Evidence |
 | --- | --- | --- | --- |
-| `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys) | Known token formats (AWS, GitHub, Slack, OpenAI/Anthropic, Stripe, Google, PEM keys) and generic `key=value` secrets in tool results. Values are masked. |
+| `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys) | Known token formats (AWS, GitHub, Slack, OpenAI/Anthropic, Stripe, Google, PEM keys) and generic secrets such as `dbPassword: ...`, `--password ...` and `curl -u user:...` in tool results. Values are masked. |
 | `SECRET_IN_FILE_WRITE` | secret-exposure | high / medium | The same patterns in `Write` / `Edit` / `MultiEdit` / `NotebookEdit` content and in the lines that a Codex or OpenCode patch adds. |
 | `SECRET_IN_COMMAND` | secret-exposure | high / medium | The same patterns inside a `Bash` command string. |
 | `DESTRUCTIVE_RM` | destructive-command | critical / high / medium / low | `rm -rf` on `/`, `~`, system paths (critical), outside the workspace (high), inside the workspace (medium), or in a temporary directory such as `/tmp/build` (low). |
@@ -157,7 +162,7 @@ uvx --from agent-soc agent-soc --version
 python -m pip install .
 
 # Or directly from GitHub
-python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.4.0"
+python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.4.1"
 
 # Verify
 agent-soc --version
@@ -298,7 +303,14 @@ syntax and treat that channel as **not verified** by this release.
 
 `agent-soc mcp` runs a local stdio MCP server (JSON-RPC 2.0, Python stdlib
 only) exposing four read-only tools: `scan_transcript`, `scan_latest`,
-`list_sessions`, and `list_rules`. Example client configuration:
+`list_sessions`, and `list_rules`. `scan_transcript` and `scan_latest` accept
+the same format, workspace, severity and optional `baseline` inputs (a path to
+a baseline JSON file); relative `baseline` paths resolve against the server's
+working directory. `scan_latest` and `list_sessions` also accept an optional
+`since` string (a duration like `24h`, `7d`, `2w`, or a local calendar date
+like `2026-12-20`) to include only transcripts modified at or after that
+cutoff; an OpenCode database is treated as one file and scanned whole. Example
+client configuration:
 
 ```json
 {
@@ -321,7 +333,7 @@ publishes aggregate counts only:
   with:
     fetch-depth: 0
     persist-credentials: false
-- uses: cynkai/agent-soc@v0.4.0
+- uses: cynkai/agent-soc@v0.4.1
   with:
     fail-on: high
 ```
@@ -335,6 +347,12 @@ and limitations.
 Because `scan` returns exit code `2` when findings meet `--fail-on`, it can be
 wired into scripts, git hooks, or CI. The repository's own CI runs the clean
 fixture expecting exit `0` and the suspicious fixture expecting exit `2`.
+
+To audit each Claude Code session when it ends, add `agent-soc hook` as a
+`SessionEnd` hook. It prints one line when there are findings of high or critical
+severity. Pass `--baseline FILE` with a baseline written by
+`agent-soc scan --write-baseline` to suppress reviewed findings.
+See [Claude Code hook](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md).
 
 ## Policy configuration
 
@@ -411,7 +429,13 @@ agent-soc scan <transcript> --baseline baseline.json --fail-on high
 
 The baseline stores deterministic fingerprints and non-secret scope metadata
 (rule, transcript, line, location, matched label). It never stores excerpts or
-raw secret values.
+raw secret values. A known finding stays suppressed when its session grows or
+moves to another folder.
+
+The MCP tools `scan_transcript` and `scan_latest` accept an optional `baseline`
+input with the same behavior as `scan --baseline`. Relative paths resolve
+against the server working directory; reports include `baseline_suppressed`
+and the same baseline warnings when a baseline is supplied.
 
 ## How it works
 
@@ -442,12 +466,15 @@ limits include Codex `.jsonl.zst` and do not cap SQLite or total process memory.
 
 Read these before relying on a report:
 
-- **Pattern-based secrets only.** Known credential prefixes and simple
-  `key=value` assignments are detected; novel formats, partial values, encoded
-  secrets, and secrets inside binaries are missed. A field whose value reads as
-  code, a path or a message, such as `token = getToken()`, is not reported, so a
-  token or password that consists of words can be missed. A string inside such
-  code, as in `os.getenv("API_TOKEN", "...")`, is reported only if it looks random.
+- **Pattern-based secrets only.** Known credential prefixes, fields and options
+  whose name says that they hold a credential, such as `dbPassword`,
+  `--api-key` or `curl -u user:...`, are detected; novel formats, other names,
+  partial values, encoded secrets, and secrets inside binaries are missed. So are
+  passwords that directly follow a short option, as in `mysql -p...`. A field whose
+  value reads as code, a path or a message, such as `token = getToken()`, is not
+  reported, so a token or password that consists of words can be missed. A string
+  inside such code, as in `token = os.getenv("API_TOKEN", "...")`, is reported
+  only if it looks random.
 - **Shell analysis is heuristic.** Commands are split and tokenized, not
   executed or fully parsed. Obfuscation, variables, aliases, scripts,
   subprocesses, interpreters, and non-`Bash` tools can evade detection; benign
@@ -485,7 +512,10 @@ Read these before relying on a report:
   directory of `*.db`/`*.sqlite`/`*.sqlite3` backups). Search matches displayed
   paths without regard to case before the newest-first limit. MCP
   `list_sessions` accepts `source`, `claude_dir`, `codex_dir`, `opencode_db`,
-  and `search` too. For OpenCode, live SQLite databases with `-wal`/`-journal`
+  and `search` too. MCP `scan_latest` and `list_sessions` also accept an
+  optional `since` string (a duration like `24h`, `7d`, `2w` or a local date
+  like `2026-12-20`), matched inclusively against file modification time;
+  OpenCode databases are matched as one file. For OpenCode, live SQLite databases with `-wal`/`-journal`
   sidecars are opened read-only (`mode=ro`) with a single warning because a
   concurrent writer can race the snapshot; clean backups without sidecars are
   opened with `mode=ro&immutable=1`. Both legacy `session`/`part` tables and
@@ -513,7 +543,7 @@ data are committed.
 Competitive research, the gap this project targets, transcript format notes,
 and distribution rationale live in [`docs/RESEARCH.md`](https://github.com/cynkai/agent-soc/blob/main/docs/RESEARCH.md).
 
-Download [v0.4.0](https://github.com/cynkai/agent-soc/releases/tag/v0.4.0). See the release runbook in
+Download [v0.4.1](https://github.com/cynkai/agent-soc/releases/tag/v0.4.1). See the release runbook in
 [`docs/releasing.md`](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md).
 
 ## License
@@ -532,8 +562,8 @@ MIT — see [LICENSE](https://github.com/cynkai/agent-soc/blob/main/LICENSE).
 ### 탐지 항목
 
 - **시크릿 노출**: 도구 출력·파일 쓰기·셸 명령에 나타난 알려진 토큰 형식과
-  `key=value` 형태의 자격증명 (`SECRET_IN_TOOL_OUTPUT`, `SECRET_IN_FILE_WRITE`,
-  `SECRET_IN_COMMAND`).
+  `dbPassword: ...`, `--password ...`, `curl -u user:...` 형태의 자격증명
+  (`SECRET_IN_TOOL_OUTPUT`, `SECRET_IN_FILE_WRITE`, `SECRET_IN_COMMAND`).
 - **파괴적 명령**: `rm -rf`(대상에 따라 critical/high/medium/low), `curl | bash`,
   `chmod 777`, `mkfs`/`dd`/포크밤, `git push --force`/`reset --hard`.
 - **범위 밖 파일 쓰기**: 세션 `cwd`(또는 `--workspace`) 밖의 쓰기(`/tmp` 같은
@@ -554,6 +584,7 @@ python -m pip install agent-soc
 agent-soc scan --latest                 # 가장 최근 Claude Code 세션 감사 (Markdown)
 agent-soc scan <transcript.jsonl> --json report.json --md report.md
 agent-soc scan <transcript.jsonl> --quiet --fail-on high   # high 이상이면 exit 2
+agent-soc replay --latest -o replay.html  # 가장 최근 세션을 오프라인 HTML로 재생
 agent-soc sessions --limit 10           # 로컬 세션 목록 (메타데이터만)
 agent-soc rules                         # 규칙과 한계 설명
 agent-soc mcp                           # 로컬 stdio MCP 서버
@@ -562,21 +593,30 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
 
 ### 에이전트 연동
 
+- **Claude Code 훅**: `agent-soc hook`을 `SessionEnd` 훅으로 등록하면 세션이 끝날
+  때마다 감사하고, high 이상이 있으면 한 줄로 알려 줍니다
+  ([설정 방법](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md)).
 - **스킬**: `skills/agent-soc/SKILL.md`를 에이전트 스킬 디렉터리(예:
   `~/.claude/skills/agent-soc`)에 복사하거나 심볼릭 링크합니다.
 - **MCP**: `agent-soc mcp`를 stdio MCP 서버로 등록하면 `scan_transcript`,
   `scan_latest`, `list_sessions`, `list_rules` 도구를 에이전트가 호출할 수
-  있습니다.
+  있습니다. `scan_transcript`와 `scan_latest`는 선택적 `baseline` 입력(기준선
+  JSON 파일 경로)도 받으며, 상대 경로는 서버 작업 디렉터리를 기준으로 해석합니다.
+  `scan_latest`와 `list_sessions`는 선택적 `since` 입력(`24h`, `7d`, `2w` 같은
+  기간 또는 `2026-12-20` 같은 로컬 날짜)을 받아 수정 시각이 기준 이상인 세션만
+  선택하며, OpenCode 데이터베이스는 하나의 파일로 간주해 전체를 검사합니다.
 - **정책**: `.agent-soc.toml`에서 `workspace`, `allow_write`, `allow_domains`,
   `disable_rules`, `severity_overrides`, `min_severity`를 설정합니다.
 
 ### 한계 (과장 금지)
 
-- 정규식 기반 시크릿 탐지는 알려진 형식만 잡고, 새로운 형식·부분 값·인코딩된
-  값은 놓칠 수 있습니다. `token = getToken()`처럼 값이 코드·경로·안내문으로 읽히면
-  보고하지 않으므로, 단어로만 된 토큰이나 비밀번호는 놓칠 수 있습니다.
-  `os.getenv("API_TOKEN", "...")`처럼 코드 안에 있는 문자열은 무작위로 보일 때만
-  보고합니다.
+- 정규식 기반 시크릿 탐지는 알려진 형식과, `dbPassword`·`--api-key`·
+  `curl -u user:...`처럼 이름으로 자격증명임을 알 수 있는 값만 잡습니다. 새로운
+  형식·다른 이름·부분 값·인코딩된 값과, `mysql -p...`처럼 짧은 옵션에 붙여 쓴
+  비밀번호는 놓칠 수 있습니다. `token = getToken()`처럼 값이 코드·경로·안내문으로
+  읽히면 보고하지 않으므로, 단어로만 된 토큰이나 비밀번호도 놓칠 수 있습니다.
+  `token = os.getenv("API_TOKEN", "...")`처럼 코드 안에 있는 문자열은 무작위로
+  보일 때만 보고합니다.
 - 셸 명령 분석은 구문 휴리스틱이며 실제 셸 파서가 아닙니다. 난독화, 변수,
   스크립트, 서브프로세스, 별칭은 우회할 수 있고 오탐도 가능합니다.
 - 네트워크 규칙은 명령/URL 패턴만 보며 실제 패킷 전송이나 HTTPS 본문 내용을
