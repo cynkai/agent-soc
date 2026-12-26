@@ -768,3 +768,64 @@ assert.equal(outcome.value, '');
 assert.equal(reset.disabled, true);
 assert.equal(summary.textContent, 'No findings. All events remain available.');
 """], check=True)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="optional JS runtime")
+def test_search_fold_keeps_backtick_caret_and_kana_distinct(tmp_path):
+    out = tmp_path / "demo.html"
+    assert main(["replay", "--demo", "-o", str(out)]) == 0
+    script = out.read_text().split("<script>")[1].split("</script>")[0]
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert');
+const setTimeout = (fn,ms) => 1;
+const clearTimeout = () => {};
+const events = Array.from({length:3}, (_,i) => ({
+    dataset:{status:'completed'},
+    querySelectorAll(){return [{style:{},textContent:'RULE',nextElementSibling:{textContent:
+      i===0 ? 'command uses `backtick`' :
+      i===1 ? 'regex uses ^caret' :
+      'kana バカ here'
+    }}]},
+    focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){},
+    querySelector(key){return key==='small'?{nextSibling:{textContent:'Command git Tool: completed'}}:{style:{},textContent:'RULE',nextElementSibling:{textContent:''}}},
+    getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
+  }));
+const buttons = [0,1,2].map((event,i) => ({focus(){document.activeElement=this},attrs:{}, dataset:{event,level:'medium',badge:0},
+  textContent:'S1 L' + (event+1) + ' RULE completed',
+  setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}}));
+const els = {};
+const severityOptions = [{value:'',textContent:'All'},{value:'critical',textContent:'Critical'},{value:'medium',textContent:'Medium'},{value:'low',textContent:'Low'}];
+const statusOptions = [{value:'',textContent:'All'},{value:'completed',textContent:'Completed'},{value:'failed',textContent:'Failed'},{value:'denied',textContent:'Denied'},{value:'pending',textContent:'Pending'},{value:'unknown',textContent:'Unknown'}];
+const el = (sel) => {
+  if (els[sel]) return els[sel];
+  const base = {value:'',disabled:false,textContent:'',style:{},dataset:{},options: sel==='#outcome'?statusOptions:severityOptions,
+    after(){}, focus(){document.activeElement=this;}, setAttribute(k,v){this[k]=v;},
+    replaceChildren(...nodes){this.nodes=nodes;}, getBoundingClientRect(){return {top:0}}};
+  return els[sel] = base;
+};
+const document = {
+  createElement: () => ({textContent:''}),
+  querySelector: (sel) => el(sel),
+  querySelectorAll: selector => selector === 'details button' ? [] :
+    [buttons,events].map(children=>({content:{children}}))
+};
+""" + script + r"""
+// backtick-only query matches only findings containing a backtick
+query.value = '`';
+query.oninput();
+assert.deepEqual(visible, [buttons[0]]);
+assert.equal(summary.textContent.includes('Finding 1 of 1'), true);
+
+// caret-only query matches only findings containing a caret
+query.value = '^';
+query.oninput();
+assert.deepEqual(visible, [buttons[1]]);
+
+// voiced and unvoiced kana remain distinct
+query.value = 'バカ';
+query.oninput();
+assert.deepEqual(visible, [buttons[2]]);
+query.value = 'ハカ';
+query.oninput();
+assert.deepEqual(visible, []);
+"""], check=True)

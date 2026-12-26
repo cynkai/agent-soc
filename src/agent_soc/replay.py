@@ -274,7 +274,7 @@ const buckets = new Map();
 let badge = 0;
 let marks;
 let markedEvent;
-const fold = s => s.normalize('NFKD').replace(/\\p{Diacritic}/gu, '').toLowerCase().replace(/ß/g, 'ss').normalize('NFC');
+const fold = s => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/ß/g, 'ss').normalize('NFC');
 const records = findings.map((button,j) => {
   const {event, level} = button.dataset;
   if (event !== findings[j-1]?.dataset.event) badge = 0;
