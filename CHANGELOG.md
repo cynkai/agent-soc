@@ -30,6 +30,9 @@ safe.
   string with the same semantics as `--since`: a duration like `24h`, `7d` or
   `2w`, or a local date like `2026-12-20`. Invalid values return a fixed tool
   error that never echoes the input.
+- `replay --latest --since WHEN` replays the newest transcript whose file
+  modification time is within a duration like `24h`, `7d` or `2w`, or
+  on/after a local calendar date like `2026-12-20`.
 
 ## 0.4.1 - 2026-12-26
 

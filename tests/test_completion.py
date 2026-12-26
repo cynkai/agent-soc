@@ -29,7 +29,7 @@ def test_completion_scripts_cover_parser_surface() -> None:
         "scan": ["--latest", "--source", "--format", "--fail-on", "--min-severity", "--json", "--md", "--sarif", "--baseline", "--write-baseline", "--strict-coverage", "--summary", "--config", "--no-config", "--policy-preset", "--workspace"],
         "sessions": ["--source", "--search", "--limit", "--json", "--claude-dir", "--codex-dir", "--opencode-db"],
         "rules": ["--json"],
-        "replay": ["--demo", "--output"],
+        "replay": ["--demo", "--latest", "--since", "--source", "--output"],
         "demo": ["--output"],
         "config-audit": ["--example"],
         "hook": ["--min-severity", "--baseline"],
@@ -60,6 +60,14 @@ def test_completion_scripts_cover_parser_surface() -> None:
         # Positional/known value completions.
         assert "skill" in script and "mcp" in script
         assert "bash" in script and "zsh" in script and "fish" in script
+
+
+def test_replay_completion_exposes_latest_and_since() -> None:
+    parser = build_parser()
+    _, commands = extract_commands(parser)
+    replay = next(c for c in commands if c.name == "replay")
+    flags = {flag for opt in replay.options for flag in opt.flags}
+    assert {"--latest", "--since", "--source", "--demo", "--output"} <= flags
 
 
 def test_completion_is_deterministic() -> None:
