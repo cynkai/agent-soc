@@ -342,7 +342,9 @@ fixture expecting exit `0` and the suspicious fixture expecting exit `2`.
 
 To audit each Claude Code session when it ends, add `agent-soc hook` as a
 `SessionEnd` hook. It prints one line when there are findings of high or critical
-severity. See [Claude Code hook](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md).
+severity. Pass `--baseline FILE` with a baseline written by
+`agent-soc scan --write-baseline` to suppress reviewed findings.
+See [Claude Code hook](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md).
 
 ## Policy configuration
 

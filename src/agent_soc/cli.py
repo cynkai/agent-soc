@@ -480,7 +480,7 @@ def _cmd_completion(args: argparse.Namespace) -> int:
 def _cmd_hook(args: argparse.Namespace) -> int:
     from .hook import run_hook
 
-    return run_hook(min_severity=args.min_severity)
+    return run_hook(min_severity=args.min_severity, baseline=args.baseline)
 
 
 def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
@@ -705,6 +705,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["info", "low", "medium", "high", "critical"],
         default="high",
         help="only report findings at or above this severity (default: high)",
+    )
+    hook.add_argument(
+        "--baseline",
+        default=None,
+        help="load a JSON baseline file; findings with matching fingerprints are suppressed",
     )
 
     def _hook_error(message: str) -> None:

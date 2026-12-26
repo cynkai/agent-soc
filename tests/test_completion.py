@@ -32,6 +32,7 @@ def test_completion_scripts_cover_parser_surface() -> None:
         "replay": ["--demo", "--output"],
         "demo": ["--output"],
         "config-audit": ["--example"],
+        "hook": ["--min-severity", "--baseline"],
     }
     expected_choices = {
         "--format": ["md", "json", "sarif"],

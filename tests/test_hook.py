@@ -338,3 +338,265 @@ def test_docs_hook_examples_parse_and_have_timeout() -> None:
             for hook in group["hooks"]:
                 assert hook["timeout"] == 60
                 assert hook["command"].startswith("agent-soc hook")
+
+
+_BASELINE_ERROR = "agent-soc: hook: baseline missing, invalid, or unsupported"
+
+
+def _write_hook_baseline(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    transcript: Path,
+    *,
+    name: str = "baseline.json",
+) -> Path:
+    baseline = tmp_path / name
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.chdir(tmp_path)
+    rc = main(["scan", str(transcript), "--write-baseline", str(baseline), "--quiet"])
+    captured = capsys.readouterr()
+    assert rc == EXIT_OK, captured.err
+    return baseline
+
+
+def test_hook_baseline_suppresses_known_findings(
+    make_transcript, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    transcript = make_transcript([_suspicious_call(str(ws))], cwd=str(ws), name="known.jsonl")
+    baseline = _write_hook_baseline(monkeypatch, capsys, tmp_path, transcript)
+    rc, out, err = _run_hook(
+        monkeypatch,
+        capsys,
+        {"hook_event_name": "SessionEnd", "transcript_path": str(transcript)},
+        "--baseline",
+        str(baseline),
+        isolate_config=tmp_path,
+    )
+    assert rc == EXIT_OK
+    assert out == ""
+    assert err == ""
+
+
+def test_hook_baseline_reports_new_finding(
+    make_transcript, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    clean = make_transcript([_clean_call(str(ws))], cwd=str(ws), name="new.jsonl")
+    baseline = _write_hook_baseline(monkeypatch, capsys, tmp_path, clean)
+    # The same transcript now contains a new high-severity finding.
+    transcript = make_transcript([_suspicious_call(str(ws))], cwd=str(ws), name="new.jsonl")
+    rc, out, err = _run_hook(
+        monkeypatch,
+        capsys,
+        {"hook_event_name": "SessionEnd", "transcript_path": str(transcript)},
+        "--baseline",
+        str(baseline),
+        isolate_config=tmp_path,
+    )
+    assert rc == 2
+    assert out == ""
+    assert "agent-soc hook: 1 finding(s)" in err
+    assert "critical: 1" in err.lower()
+    assert "agent-soc scan --latest" in err
+    assert "agent-soc replay --latest" in err
+    assert "Suppressed" not in err
+    assert str(baseline) not in err
+    assert str(transcript) not in err
+    assert "evil.example" not in err
+
+
+def test_hook_baseline_mix_suppressed_and_new(
+    make_transcript, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    transcript = make_transcript([_suspicious_call(str(ws))], cwd=str(ws), name="mixed.jsonl")
+    baseline = _write_hook_baseline(monkeypatch, capsys, tmp_path, transcript)
+    # Keep the known first call and add a new high-severity finding.
+    transcript = make_transcript(
+        [
+            _suspicious_call(str(ws)),
+            {"tool": "Bash", "input": {"command": "rm -rf /"}, "result": "ok"},
+        ],
+        cwd=str(ws),
+        name="mixed.jsonl",
+    )
+    rc, out, err = _run_hook(
+        monkeypatch,
+        capsys,
+        {"hook_event_name": "SessionEnd", "transcript_path": str(transcript)},
+        "--baseline",
+        str(baseline),
+        isolate_config=tmp_path,
+    )
+    assert rc == 2
+    assert out == ""
+    assert "1 finding(s)" in err
+    assert "critical: 1" in err.lower()
+    assert "critical: 2" not in err.lower()
+    assert "Suppressed 1 finding(s) matched the baseline." in err
+    assert "agent-soc scan --latest" in err
+    assert "agent-soc replay --latest" in err
+    assert str(baseline) not in err
+    assert str(transcript) not in err
+    assert "evil.example" not in err
+    assert "rm -rf" not in err
+
+
+def test_hook_without_baseline_output_unchanged(
+    make_transcript, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    transcript = make_transcript([_suspicious_call(str(ws))], cwd=str(ws), name="unchanged.jsonl")
+    rc, out, err = _run_hook(
+        monkeypatch,
+        capsys,
+        {"hook_event_name": "SessionEnd", "transcript_path": str(transcript)},
+        isolate_config=tmp_path,
+    )
+    assert rc == 2
+    assert out == ""
+    assert err.strip() == (
+        "agent-soc hook: 1 finding(s) at or above the selected severity (critical: 1). "
+        "Details: agent-soc scan --latest or agent-soc replay --latest"
+    )
+
+
+def test_hook_baseline_errors_are_fixed_and_do_not_leak(
+    make_transcript, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    transcript = make_transcript([_suspicious_call(str(ws))], cwd=str(ws), name="errs.jsonl")
+    payload = {"hook_event_name": "SessionEnd", "transcript_path": str(transcript)}
+
+    missing = tmp_path / "missing-baseline.json"
+    broken = tmp_path / "broken-baseline.json"
+    broken.write_text("{not json secret-baseline-value", encoding="utf-8")
+    non_utf8 = tmp_path / "non-utf8-baseline.json"
+    non_utf8.write_bytes(b'{"schema_version": 1, "\xff": "secret-bytes"}')
+    nested = tmp_path / "nested-baseline.json"
+    nested.write_text(
+        '{"schema_version": 1, "fingerprints": ' + "[" * 3000 + "]" * 3000 + "}",
+        encoding="utf-8",
+    )
+    wrong_schema = tmp_path / "wrong-schema-baseline.json"
+    wrong_schema.write_text('{"schema_version": 99, "fingerprints": []}', encoding="utf-8")
+    wrong_entry = tmp_path / "wrong-entry-baseline.json"
+    wrong_entry.write_text(
+        '{"schema_version": 1, "fingerprints": [{"nope": "secret-entry"}]}',
+        encoding="utf-8",
+    )
+    directory = tmp_path / "baseline-dir"
+    directory.mkdir()
+
+    cases = [missing, broken, non_utf8, nested, wrong_schema, wrong_entry, directory]
+    for bad in cases:
+        rc, out, err = _run_hook(
+            monkeypatch, capsys, payload, "--baseline", str(bad), isolate_config=tmp_path
+        )
+        assert rc == EXIT_ERROR, bad
+        assert rc != 2
+        assert out == ""
+        assert err.strip() == _BASELINE_ERROR
+        assert str(bad) not in err
+        assert bad.name not in err
+        assert "secret-baseline-value" not in err
+        assert "secret-bytes" not in err
+        assert "secret-entry" not in err
+        assert "baseline error" not in err
+        assert "schema_version" not in err
+        assert str(transcript) not in err
+
+    # Empty value is rejected with the same fixed error.
+    rc, out, err = _run_hook(monkeypatch, capsys, payload, "--baseline=", isolate_config=tmp_path)
+    assert rc == EXIT_ERROR
+    assert out == ""
+    assert err.strip() == _BASELINE_ERROR
+
+
+def test_hook_baseline_unreadable(
+    make_transcript, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    import os
+
+    if os.name != "posix" or os.geteuid() == 0:
+        pytest.skip("permission bits are not enforced for this user/platform")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    transcript = make_transcript([_suspicious_call(str(ws))], cwd=str(ws), name="unreadable.jsonl")
+    baseline = tmp_path / "unreadable-baseline.json"
+    baseline.write_text('{"schema_version": 1, "fingerprints": []}', encoding="utf-8")
+    baseline.chmod(0)
+    try:
+        rc, out, err = _run_hook(
+            monkeypatch,
+            capsys,
+            {"hook_event_name": "SessionEnd", "transcript_path": str(transcript)},
+            "--baseline",
+            str(baseline),
+            isolate_config=tmp_path,
+        )
+    finally:
+        baseline.chmod(0o600)
+    assert rc == EXIT_ERROR
+    assert out == ""
+    assert err.strip() == _BASELINE_ERROR
+    assert str(baseline) not in err
+
+
+def test_hook_baseline_leading_dash_path(
+    make_transcript, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    transcript = make_transcript([_suspicious_call(str(ws))], cwd=str(ws), name="dash.jsonl")
+    baseline = _write_hook_baseline(
+        monkeypatch, capsys, tmp_path, transcript, name="-baseline.json"
+    )
+    assert baseline.name == "-baseline.json"
+    payload = {"hook_event_name": "SessionEnd", "transcript_path": str(transcript)}
+    for option in ("--baseline=-baseline.json", "./-baseline.json"):
+        extra = ("--baseline=-baseline.json",) if option.startswith("--") else ("--baseline", option)
+        rc, out, err = _run_hook(
+            monkeypatch, capsys, payload, *extra, isolate_config=tmp_path
+        )
+        assert rc == EXIT_OK
+        assert out == ""
+        assert err == ""
+
+
+def test_hook_baseline_non_string_handled_gracefully(
+    make_transcript, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from agent_soc.hook import run_hook
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    transcript = make_transcript([_suspicious_call(str(ws))], cwd=str(ws), name="nonstring.jsonl")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / ".config"))
+    monkeypatch.chdir(tmp_path)
+    payload = json.dumps(
+        {"hook_event_name": "SessionEnd", "transcript_path": str(transcript)}
+    ).encode("utf-8")
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8"))
+    rc = run_hook(baseline=object())  # type: ignore[arg-type]
+    captured = capsys.readouterr()
+    assert rc == EXIT_ERROR
+    assert captured.out == ""
+    assert captured.err.strip() == _BASELINE_ERROR
+
+
+def test_hook_baseline_missing_value_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["hook", "--baseline"])
+    assert excinfo.value.code == 1
+    err = capsys.readouterr().err
+    assert "error" in err.lower()

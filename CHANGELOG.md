@@ -20,6 +20,9 @@ safe.
   ([#177]).
 - `scan --summary` and JSON/Markdown reports include the number of findings
   suppressed by a baseline (`baseline_suppressed`) ([#178]).
+- `agent-soc hook` accepts `--baseline FILE` to suppress known findings from a
+  baseline. Missing, invalid or unsupported baselines exit 1 with one fixed
+  message that never includes the path or file contents.
 
 ## 0.4.1 - 2026-12-26
 
