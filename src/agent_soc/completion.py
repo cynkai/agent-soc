@@ -113,7 +113,7 @@ def _augment_positional_choices(cmd: _Cmd) -> _Cmd:
         positionals = []
         for p in cmd.positionals:
             if p.metavar == "KIND" and not p.choices:
-                positionals.append(_Opt(flags=p.flags, takes_value=True, choices=("skill", "mcp"), metavar=p.metavar))
+                positionals.append(_Opt(flags=p.flags, takes_value=True, choices=("skill", "mcp", "local"), metavar=p.metavar))
             else:
                 positionals.append(p)
         return _Cmd(name=cmd.name, options=cmd.options, positionals=tuple(positionals))

@@ -3,7 +3,7 @@
 Exposes read-only audit tools:
   * scan_transcript(path, format?, policy_preset?, config?, workspace?, min_severity?, baseline?)
   * scan_latest(count?, source?, format?, policy_preset?, config?, workspace?, min_severity?, ..., baseline?, since?)
-  * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, gemini_dir?, opencode_db?, since?)
+  * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, gemini_dir?, copilot_dir?, opencode_db?, since?)
   * list_rules()
 
 Only Python's standard library is used. No network access is performed.
@@ -19,7 +19,15 @@ from typing import Any, IO
 
 from . import TOOL_NAME, __version__
 from .baseline import BaselineFingerprints, apply_baseline, load_baseline
-from .catalog import DEFAULT_CODEX_DIR, DEFAULT_GEMINI_DIR, SOURCES, list_sessions, normalize_source, parse_since
+from .catalog import (
+    DEFAULT_CODEX_DIR,
+    DEFAULT_COPILOT_DIR,
+    DEFAULT_GEMINI_DIR,
+    SOURCES,
+    list_sessions,
+    normalize_source,
+    parse_since,
+)
 from .engine import (
     InputDiscoveryError,
     ScanDiagnostics,
@@ -73,7 +81,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "scan_transcript",
         "description": (
-            "Audit one local agent transcript (Claude Code, Codex, OpenCode or Gemini CLI) for secret exposure, "
+            "Audit one local agent transcript (Claude Code, Codex, OpenCode, Gemini CLI or Copilot CLI) for secret exposure, "
             "destructive commands, out-of-scope writes, external transfer attempts, and "
             "self-permission changes. Returns a masked Markdown or JSON report. "
             "Local-only: no data leaves the machine."
@@ -104,7 +112,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "name": "scan_latest",
         "description": (
             "Audit the most recent local transcripts for a chosen source "
-            "(claude-code default; also codex, opencode, gemini, or all) without needing "
+            "(claude-code default; also codex, opencode, gemini, copilot, or all) without needing "
             "to know their paths. Returns a masked Markdown or JSON report."
         ),
         "inputSchema": {
@@ -137,6 +145,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "claude_dir": {"type": "string"},
                 "codex_dir": {"type": "string"},
                 "gemini_dir": {"type": "string"},
+                "copilot_dir": {"type": "string"},
                 "opencode_db": {"type": "string"},
             },
         },
@@ -144,7 +153,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "list_sessions",
         "description": (
-            "List Claude Code, Codex, OpenCode, or Gemini CLI transcript/DB files "
+            "List Claude Code, Codex, OpenCode, Gemini CLI, or Copilot CLI transcript/DB files "
             "(path, size, modified time only; transcript contents are not read)."
         ),
         "inputSchema": {
@@ -153,6 +162,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "source": {"type": "string", "enum": list(SOURCES), "default": "claude-code"},
                 "codex_dir": {"type": "string"},
                 "gemini_dir": {"type": "string"},
+                "copilot_dir": {"type": "string"},
                 "opencode_db": {"type": "string"},
                 "search": {"type": "string", "description": "Case-insensitive displayed path substring"},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 10},
@@ -340,6 +350,9 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             gemini_dir = args.get("gemini_dir")
             if gemini_dir is not None and not isinstance(gemini_dir, str):
                 raise ValueError("gemini_dir must be a string")
+            copilot_dir = args.get("copilot_dir")
+            if copilot_dir is not None and not isinstance(copilot_dir, str):
+                raise ValueError("copilot_dir must be a string")
             opencode_db = args.get("opencode_db")
             if opencode_db is not None and not isinstance(opencode_db, str):
                 raise ValueError("opencode_db must be a string")
@@ -356,6 +369,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 claude_dir=claude_dir,
                 codex_dir=codex_dir,
                 gemini_dir=gemini_dir,
+                copilot_dir=copilot_dir,
                 opencode_db=opencode_db,
                 since_ns=since_ns,
             )[:count]
@@ -392,6 +406,11 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 gemini_dir = DEFAULT_GEMINI_DIR
             elif not isinstance(gemini_dir, str):
                 raise ValueError("gemini_dir must be a string")
+            copilot_dir = args.get("copilot_dir")
+            if copilot_dir is None:
+                copilot_dir = DEFAULT_COPILOT_DIR
+            elif not isinstance(copilot_dir, str):
+                raise ValueError("copilot_dir must be a string")
             opencode_db = args.get("opencode_db")
             if opencode_db is not None and not isinstance(opencode_db, str):
                 raise ValueError("opencode_db must be a string")
@@ -411,6 +430,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 source=source,
                 codex_dir=codex_dir,
                 gemini_dir=gemini_dir,
+                copilot_dir=copilot_dir,
                 opencode_db=opencode_db,
                 search=search,
                 limit=limit,
