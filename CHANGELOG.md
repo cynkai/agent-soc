@@ -23,6 +23,9 @@ safe.
 - `agent-soc hook` accepts `--baseline FILE` to suppress known findings from a
   baseline. Missing, invalid or unsupported baselines exit 1 with one fixed
   message that never includes the path or file contents.
+- `scan --since` and `sessions --since` select sessions by file modification
+  time. Pass a duration like `24h`, `7d` or `2w`, or a local calendar date like
+  `2026-12-20`.
 
 ## 0.4.1 - 2026-12-26
 

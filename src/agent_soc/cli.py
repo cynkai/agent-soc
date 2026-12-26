@@ -22,6 +22,7 @@ from .catalog import (
     default_opencode_db,
     list_sessions,
     normalize_source,
+    parse_since,
 )
 from .outputs import ReportBackupError, write_reports
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
@@ -204,6 +205,13 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     if args.limit <= 0:
         print("agent-soc: --limit requires a positive count", file=sys.stderr)
         return EXIT_ERROR
+    since_ns: int | None = None
+    if args.since is not None:
+        try:
+            since_ns = parse_since(args.since)
+        except ValueError:
+            print("agent-soc: invalid --since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
+            return EXIT_ERROR
     args.source = normalize_source(args.source)
     claude_dir = Path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
     records = list_sessions(
@@ -213,6 +221,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         opencode_db=str(args.opencode_db) if args.opencode_db is not None else None,
         search=args.search,
         limit=args.limit,
+        since_ns=since_ns,
     )
     if args.json:
         data: dict = {"sessions": records}
@@ -233,8 +242,22 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
                 )
             )
         print(json.dumps(data, indent=2))
+        if not records and since_ns is not None:
+            print(
+                f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts modified in that period. "
+                "Try a longer --since value.",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
         return EXIT_OK
     if not records:
+        if since_ns is not None:
+            print(
+                f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts modified in that period. "
+                "Try a longer --since value.",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
         print(f"No {_SOURCE_LABEL[args.source]} transcripts found.")
         print("Try a synthetic audit: agent-soc demo")
         print("Clear --search and retry." if args.search else _source_hint(args.source))
@@ -296,24 +319,47 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     # Stabilize explicit roots before deduplication, preserving newest-first --latest.
     input_paths: list[str] = sorted(args.paths or [])
     pre_scan_warnings: list[str] = []
-    if args.latest is not None:
-        count = args.latest
-        if count <= 0:
-            print("agent-soc: --latest requires a positive count", file=sys.stderr)
+    since_ns: int | None = None
+    if args.since is not None:
+        try:
+            since_ns = parse_since(args.since)
+        except ValueError:
+            print("agent-soc: invalid --since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
             return EXIT_ERROR
+        if input_paths:
+            print("agent-soc: --since cannot be used with explicit transcript paths", file=sys.stderr)
+            return EXIT_ERROR
+
+    if args.latest is not None or since_ns is not None:
         source = normalize_source(args.source)
         args.source = source
+        if args.latest is not None:
+            count = args.latest
+            if count <= 0:
+                print("agent-soc: --latest requires a positive count", file=sys.stderr)
+                return EXIT_ERROR
+        else:
+            count = None
         latest = discover_latest(
             source=source,
             claude_dir=args.claude_dir,
             codex_dir=args.codex_dir,
             opencode_db=args.opencode_db,
-        )[:count]
+            since_ns=since_ns,
+        )
+        if count is not None:
+            latest = latest[:count]
         if not latest:
-            message = (
-                f"no {_SOURCE_LABEL[source]} transcripts found. "
-                + _source_hint(args.source) + " Try a synthetic audit: agent-soc demo"
-            )
+            if since_ns is not None:
+                message = (
+                    f"no {_SOURCE_LABEL[source]} transcripts modified in that period. "
+                    "Try a longer --since value."
+                )
+            else:
+                message = (
+                    f"no {_SOURCE_LABEL[source]} transcripts found. "
+                    + _source_hint(source) + " Try a synthetic audit: agent-soc demo"
+                )
             if input_paths:
                 pre_scan_warnings.append(message)
             else:
@@ -577,6 +623,16 @@ def build_parser() -> argparse.ArgumentParser:
             "(default source: claude-code; default N: 1)"
         ),
     )
+    scan.add_argument(
+        "--since",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "only scan sessions whose file modification time is within this period "
+            "(e.g. 24h, 7d, 2w) or on/after a local calendar date (YYYY-MM-DD). "
+            "An OpenCode database is one file, so a recently changed database is scanned whole."
+        ),
+    )
     _add_source_root_args(scan)
     scan.add_argument(
         "--workspace",
@@ -645,6 +701,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_source_root_args(sessions)
     sessions.add_argument("--search", default="", help="case-insensitive displayed path substring")
     sessions.add_argument("--limit", type=int, default=20, help="max sessions to list")
+    sessions.add_argument(
+        "--since",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "only list sessions whose file modification time is within this period "
+            "(e.g. 24h, 7d, 2w) or on/after a local calendar date (YYYY-MM-DD)"
+        ),
+    )
     sessions.add_argument("--json", action="store_true", help="JSON output")
     sessions.set_defaults(func=_cmd_sessions)
 

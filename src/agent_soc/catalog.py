@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
+import time as _time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -122,6 +124,44 @@ def discover_codex_sessions(codex_dir: str | Path | None = None) -> list[Path]:
 
 OPENCODE_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 
+_SINCE_RE = re.compile(r"\A(\d+)([hdw])\Z")
+_SINCE_DATE_RE = re.compile(r"\A(\d{4})-(\d{2})-(\d{2})\Z")
+_SINCE_MAX = {"h": 24 * 366 * 200, "d": 366 * 200, "w": 53 * 200}
+_SINCE_SECONDS = {"h": 3600, "d": 86400, "w": 604800}
+
+
+def parse_since(value: str, *, now: datetime | None = None) -> int:
+    """Parse --since value to an inclusive cutoff in epoch nanoseconds.
+
+    Accepts a duration like 24h, 7d, 2w, or a local calendar date like 2026-12-20
+    (midnight at the start of that day in local time).
+    """
+    if not isinstance(value, str):
+        raise ValueError("invalid --since value")
+    match = _SINCE_RE.match(value)
+    if match:
+        amount = int(match.group(1))
+        unit = match.group(2)
+        if amount <= 0 or amount > _SINCE_MAX[unit]:
+            raise ValueError("invalid --since value")
+        if now is None:
+            now = datetime.now().astimezone()
+        cutoff = now.timestamp() - amount * _SINCE_SECONDS[unit]
+        return int(cutoff * 1_000_000_000)
+    match = _SINCE_DATE_RE.match(value)
+    if match:
+        year, month, day = (int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        try:
+            datetime(year, month, day)
+        except ValueError:
+            raise ValueError("invalid --since value") from None
+        try:
+            cutoff = _time.mktime((year, month, day, 0, 0, 0, -1, -1, -1))
+        except (OverflowError, OSError, ValueError):
+            raise ValueError("invalid --since value") from None
+        return int(cutoff * 1_000_000_000)
+    raise ValueError("invalid --since value")
+
 
 def resolve_opencode_db_paths(opencode_db: str | Path | None = None) -> list[Path]:
     """Resolve OpenCode SQLite path(s) for listing and latest scans.
@@ -164,6 +204,7 @@ def discover_latest(
     claude_dir: str | Path | None = None,
     codex_dir: str | Path | None = None,
     opencode_db: str | Path | None = None,
+    since_ns: int | None = None,
 ) -> list[Path]:
     """Return newest transcript/DB paths for ``scan --latest`` / MCP ``scan_latest``."""
     source = normalize_source(source)
@@ -186,7 +227,10 @@ def discover_latest(
         if key in seen:
             continue
         seen.add(key)
-        ordered.append((_mtime_ns(path), resolved, path))
+        mtime_ns = _mtime_ns(path)
+        if since_ns is not None and mtime_ns < since_ns:
+            continue
+        ordered.append((mtime_ns, resolved, path))
     ordered.sort(key=lambda row: (-row[0], row[1]))
     return [path for _, _, path in ordered]
 
@@ -199,6 +243,7 @@ def list_sessions(
     opencode_db: str | None = None,
     search: str = "",
     limit: int = 20,
+    since_ns: int | None = None,
 ) -> list[dict]:
     source = normalize_source(source)
     if not isinstance(search, str):
@@ -232,6 +277,8 @@ def list_sessions(
             mtime_ns = path.lstat().st_mtime_ns
         except OSError:
             mtime_ns = info.st_mtime_ns
+        if since_ns is not None and mtime_ns < since_ns:
+            return
         key = file_identity(path, info)
         # Rank aliases by the same key as the global limit, independent of traversal.
         candidate = (-mtime_ns, display, agent, info.st_size)
