@@ -14,7 +14,7 @@ from agent_soc.parsers import bounded
 
 TIME = "2026-01-02T03:04:05Z"
 META = dict(sessionId="synthetic", projectHash="project", startTime=TIME, lastUpdated=TIME)
-SECRET = "ghp_" + "X" * 36
+SECRET = "ghp_" + "".join(chr(65 + (i * 17 + i * i) % 26) for i in range(36))
 
 
 def tool(cid, name, **args):
