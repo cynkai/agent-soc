@@ -18,7 +18,8 @@ Create `.claude/settings.json` in your project:
         "hooks": [
           {
             "type": "command",
-            "command": "agent-soc hook"
+            "command": "agent-soc hook",
+            "timeout": 60
           }
         ]
       }
@@ -29,14 +30,35 @@ Create `.claude/settings.json` in your project:
 
 ## All projects
 
-Add the same block to `~/.claude/settings.json`.
+Add the same block to `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-soc hook",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`"timeout": 60` raises the per-hook SessionEnd time limit (the hooks reference allows up to 60 seconds). Claude Code waits for the hook when the session closes. A 5 MB synthetic session took about 2.2 seconds and a 26 MB one took about 6 seconds.
 
 ## What you see
 
-If there are findings at or above the selected severity, the hook prints one short message to stderr.
-Claude Code shows SessionEnd hook stderr to the user.
+If there are findings at or above the selected severity, the hook prints one short message to stderr and exits with code 2.
+For SessionEnd, the Claude Code hooks reference says exit code 2 shows stderr to the user.
+SessionEnd cannot be blocked.
 
-Example:
+Example (with `--min-severity medium`):
 
 ```text
 agent-soc hook: 2 finding(s) at or above the selected severity (high: 1, medium: 1). Details: agent-soc scan --latest or agent-soc replay --latest
@@ -44,7 +66,7 @@ agent-soc hook: 2 finding(s) at or above the selected severity (high: 1, medium:
 
 If coverage is incomplete, the same message says that the results may be partial.
 
-If there are no findings at or above the selected severity, the hook prints nothing.
+If there are no findings at or above the selected severity, the hook prints nothing and exits 0.
 
 ## Change the severity
 
@@ -59,7 +81,8 @@ To include medium findings too:
         "hooks": [
           {
             "type": "command",
-            "command": "agent-soc hook --min-severity medium"
+            "command": "agent-soc hook --min-severity medium",
+            "timeout": 60
           }
         ]
       }
@@ -86,7 +109,8 @@ You can also remove the whole `SessionEnd` block if you do not use other Session
 ## Limits
 
 - The hook reads at most 1 MB of hook input from standard input.
-- It never exits with code 2, so it does not block Claude Code.
+- It only supports `SessionEnd`. For any other or missing `hook_event_name`, it prints one fixed error line and exits 1 without scanning.
 - Bad or missing hook input, or a missing or unsupported transcript, makes the hook exit with code 1 and print one short error line to stderr.
-- SessionEnd hooks have a short default time limit in Claude Code. If you need more time for very large sessions, set a per-hook `timeout` or `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` as described in the Claude Code hooks reference.
+- For SessionEnd findings, the hook exits 2 so Claude Code shows the stderr message; SessionEnd cannot be blocked. In other cases it never exits 2.
+- A wrong hook option exits 1, so a typo in settings does not block another event.
 - Large transcripts still follow the normal agent-soc read limits.

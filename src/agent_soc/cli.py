@@ -688,7 +688,8 @@ def build_parser() -> argparse.ArgumentParser:
         description=(
             "Read one Claude Code SessionEnd hook JSON object from stdin, audit the "
             "transcript it names, and print a short user-visible message to stderr "
-            "only when findings meet the selected severity. Never exits 2."
+            "only when findings meet the selected severity. For SessionEnd findings "
+            "it exits 2 so Claude Code shows the message; other cases never exit 2."
         ),
     )
     hook.add_argument(
@@ -697,6 +698,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="high",
         help="only report findings at or above this severity (default: high)",
     )
+
+    def _hook_error(message: str) -> None:
+        hook.exit(1, f"{hook.format_usage()}{hook.prog}: error: {_terminal_safe(message)}\n")
+
+    hook.error = _hook_error  # type: ignore[method-assign]
     hook.set_defaults(func=_cmd_hook)
 
     return parser
@@ -712,7 +718,13 @@ def _run(argv: Sequence[str] | None) -> int:
         for token in options
     ):
         return _summary(parser, argv)
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        # A bad hook option must not exit 2; that would block non-SessionEnd events.
+        if options[:1] == ["hook"] and exc.code == 2:
+            raise SystemExit(1) from exc
+        raise
     if not getattr(args, "command", None):
         parser.print_help()
         return EXIT_OK

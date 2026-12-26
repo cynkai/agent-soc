@@ -14,11 +14,13 @@ from .report import build_coverage
 
 EXIT_OK = 0
 EXIT_ERROR = 1
+EXIT_FINDINGS = 2
 
 # SessionEnd hook payloads are small; cap stdin to avoid unbounded reads.
 MAX_STDIN_BYTES = 1024 * 1024
 
 _ERR_INPUT = "agent-soc: hook: invalid hook input"
+_ERR_EVENT = "agent-soc: hook: only SessionEnd is supported"
 _ERR_TRANSCRIPT = "agent-soc: hook: missing or unsupported transcript"
 
 
@@ -98,6 +100,16 @@ def run_hook(*, min_severity: str = "high") -> int:
 
     try:
         payload = _load_payload()
+    except ValueError:
+        print(_ERR_INPUT, file=sys.stderr)
+        return EXIT_ERROR
+
+    # Only SessionEnd is supported. Do not scan for other/missing events.
+    if payload.get("hook_event_name") != "SessionEnd":
+        print(_ERR_EVENT, file=sys.stderr)
+        return EXIT_ERROR
+
+    try:
         transcript = _transcript_path(payload)
     except ValueError:
         print(_ERR_INPUT, file=sys.stderr)
@@ -136,12 +148,10 @@ def run_hook(*, min_severity: str = "high") -> int:
     incomplete = bool(coverage["incomplete"]) or bool(diagnostics.read_limit)
 
     if not findings:
-        # No findings at/above threshold. Print nothing.
-        # Even if coverage is incomplete? The task says "When there are findings..." show message;
-        # "With no such findings it prints nothing." So incomplete coverage alone does not trigger a message.
         return EXIT_OK
 
     message = _format_message(len(findings), _severity_counts(findings), incomplete)
-    # SessionEnd shows stderr to user only (Claude Code hooks reference).
+    # SessionEnd cannot be blocked; the reference's exit-code table shows
+    # stderr is visible to the user for SessionEnd on exit 2.
     print(message, file=sys.stderr)
-    return EXIT_OK
+    return EXIT_FINDINGS
