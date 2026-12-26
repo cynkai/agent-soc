@@ -712,13 +712,78 @@ def _write_contents(call: ToolCall) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
+# A "#" that starts a word starts a comment.
+_COMMAND_MARK = re.compile(r"""[\\'"`()]|\$[(']|[<>]\(|(?<![^\s;&|<>(])#""")
+_TEXT_MARK = re.compile(r"[\\`]|\$\(")
+# What opens or closes a part of a command, by the end of the part around it.
+# That end follows a "$" if the part starts with one.
+_MARKS = {
+    None: _COMMAND_MARK,
+    ")": _COMMAND_MARK,
+    "$)": _COMMAND_MARK,
+    '"': re.compile(r'[\\"`]|\$\('),
+    "'": re.compile(r"'"),
+    "$'": re.compile(r"[\\']"),
+    "`": re.compile(r"[\\`]"),
+    # Quotes, parentheses and "#" mean nothing here.
+    "heredoc": _TEXT_MARK,
+    "number": _TEXT_MARK,
+}
+
+
+@_bounded_cache(256)
+@lru_cache(maxsize=4)
+def _substitutions(text: str, kind: str | None = None) -> tuple[tuple[int, int, bool], ...]:
+    """Return where the substitutions of a command start and end.
+
+    Those inside of another one are left out: ``"$(cat "$(ls)")"`` is one. A
+    flag tells that it is a number, such as ``$((i + 1))``. ``kind`` is
+    "heredoc" for the body of a heredoc and "number" for the text of a number.
+    """
+    found: list[tuple[int, int, bool]] = []
+    parts = [kind]
+    # The outermost substitution that is open: how many parts are around it,
+    # where it starts, and where the first part in it ends.
+    depth = start = inner_end = 0
+    i = 0
+    while match := _MARKS[parts[-1]].search(text, i):
+        part, mark, i = parts[-1], match[0], match.end()
+        if mark == "\\":
+            # The "#" of "a\ #b" is inside of a word.
+            i += 2 if text.startswith("#", i + 1) else 1
+        elif part and mark == part[-1]:
+            parts.pop()
+            if len(parts) == depth + 1:
+                inner_end = inner_end or i
+            elif len(parts) == depth:
+                number = text.startswith("$((", start) and inner_end == i - 1
+                found.append((start, i, number))
+                depth = 0
+        elif mark == "#":
+            i = text.find("\n", i)
+            if i < 0:
+                break
+        elif mark == "`" or mark[1:] == "(":
+            if part == "number" and text.startswith("(", i):
+                i += 1
+                continue
+            if not depth:
+                depth, start, inner_end = len(parts), match.start(), 0
+            parts.append("`" if mark == "`" else "$)")
+        elif mark != ")":
+            parts.append(")" if mark == "(" else mark)
+    if depth:
+        # It is never closed.
+        found.append((start, len(text) + 1, False))
+    return tuple(found)
+
+
 # Runs of characters without a meaning of their own, by surrounding quote.
 _PLAIN_TEXT = {
-    None: re.compile(r"""[^\\'"`#;&|<>()\n]+"""),
+    None: re.compile(r"""[^\\'"#;&|<>()\n]+"""),
     "'": re.compile(r"[^']+"),
     "$'": re.compile(r"[^'\\]+"),
     '"': re.compile(r'[^"\\]+'),
-    "`": re.compile(r"[^`\\]+"),
 }
 
 
@@ -729,7 +794,7 @@ def _shell_stages(command: str) -> tuple[tuple[str, bool], ...]:
     Each one comes with a flag that tells whether its output is piped into the
     next. Quotes, escapes, comments and continued lines are read as a shell
     reads them. Otherwise the apostrophe in ``# don't`` hides every later
-    command.
+    command. A substitution is part of its word: ``echo $(ls | wc -l)``.
     """
     stages: list[tuple[str, bool]] = []
     buf: list[str] = []
@@ -737,7 +802,16 @@ def _shell_stages(command: str) -> tuple[tuple[str, bool], ...]:
     word_open = False
     i = 0
     n = len(command)
+    substitutions = iter((*_substitutions(command), (n + 1, n + 1, False)))
+    start, end, _ = next(substitutions)
     while i < n:
+        while end <= i:
+            start, end, _ = next(substitutions)
+        if start <= i:
+            buf.append(command[i:end])
+            word_open = True
+            i = end
+            continue
         plain = _PLAIN_TEXT[quote].match(command, i)
         if plain:
             buf.append(plain[0])
@@ -759,7 +833,7 @@ def _shell_stages(command: str) -> tuple[tuple[str, bool], ...]:
             quote = None
             i += 1
             continue
-        if ch in "'\"`":
+        if ch in "'\"":
             quote = "$'" if ch == "'" and buf and buf[-1].endswith("$") else ch
             buf.append(ch)
             word_open = True
@@ -815,13 +889,34 @@ def _shlex_words(text: str) -> list[str]:
     return words + _SIMPLE_WORD.findall(tail)
 
 
+# Stands for a substitution while the words around it are split.
+_PLACEHOLDER_RE = re.compile("\ue000(\\d+)\ue001")
+
+
 @_bounded_cache(512)
 def _tokens(segment: str) -> tuple[str, ...]:
+    """Split a simple command into words. A substitution is part of its word."""
+    substitutions = _substitutions(segment)
+    text = segment
+    if substitutions and "\ue000" not in segment:
+        pieces: list[str] = []
+        position = 0
+        for number, (start, end, _) in enumerate(substitutions):
+            pieces += segment[position:start], f"\ue000{number}\ue001"
+            position = end
+        text = "".join(pieces) + segment[position:]
     # shlex is a character-at-a-time Python lexer. Text without quotes or
     # escapes has exactly the same split as POSIX shlex, so use the C regex.
-    if '"' not in segment and "'" not in segment and "\\" not in segment:
-        return tuple(_SIMPLE_WORD.findall(segment))
-    return tuple(_shlex_words(segment))
+    if '"' not in text and "'" not in text and "\\" not in text:
+        words = _SIMPLE_WORD.findall(text)
+    else:
+        words = _shlex_words(text)
+    if text is segment:
+        return tuple(words)
+    return tuple(
+        _PLACEHOLDER_RE.sub(lambda match: segment[slice(*substitutions[int(match[1])][:2])], word)
+        for word in words
+    )
 
 
 # Grouping and reserved words that are followed by a command.
@@ -1644,7 +1739,7 @@ def _strip_heredocs(command: str) -> tuple[str, tuple[str, ...], tuple[str, ...]
             if not quoted:
                 # An unquoted heredoc expands substitutions even when its
                 # output is only printed, so those scripts still execute.
-                _, expansions = _extract_substitutions(text)
+                _, expansions = _extract_substitutions(text, "heredoc")
                 scripts.extend(expansions)
     rest = "".join(kept)
     if documents:
@@ -1714,115 +1809,25 @@ def _normalize_shell_newlines(command: str) -> str:
     return "".join(out)
 
 
-def _find_paren_end(text: str, start: int) -> int | None:
-    depth = 1
-    quote: str | None = None
-    i = start
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if quote:
-            if ch == "\\" and quote != "'" and i + 1 < n:
-                i += 2
-                continue
-            if ch == quote:
-                quote = None
-            i += 1
-            continue
-        if ch == "\\" and i + 1 < n:
-            i += 2
-            continue
-        if ch in "'\"`":
-            quote = ch
-            i += 1
-            continue
-        if ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return i
-        i += 1
-    return None
-
-
-def _extract_substitutions(command: str) -> tuple[str, list[str]]:
+def _extract_substitutions(command: str, kind: str | None = None) -> tuple[str, list[str]]:
     """Replace executed substitutions with inert words and return their scripts."""
     scripts: list[str] = []
     out: list[str] = []
-    quote: str | None = None
-    i = 0
-    n = len(command)
-    while i < n:
-        ch = command[i]
-        if quote == "'":
-            out.append(ch)
-            if ch == "'":
-                quote = None
-            i += 1
+    position = 0
+    for start, end, number in _substitutions(command, kind):
+        out.append(command[position:start])
+        position = end
+        if number:
+            inner = _extract_substitutions(command[start + 3 : end - 2], "number")[1]
+            out.append("0" + _SUBSTITUTION * len(inner))
+            scripts += inner
             continue
-        if ch == "\\":
-            if i + 1 < n:
-                out.append(command[i : i + 2])
-                i += 2
-            else:
-                out.append(ch)
-                i += 1
-            continue
-        if ch == '"':
-            if quote == '"':
-                quote = None
-            elif quote is None:
-                quote = '"'
-            out.append(ch)
-            i += 1
-            continue
-        if quote is None and ch == "'":
-            quote = "'"
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "$" and command.startswith("$((", i):
-            end = _find_paren_end(command, i + 1)
-            out.append(_SUBSTITUTION)
-            i = end + 1 if end is not None else n
-            continue
-        if command.startswith("$(", i) or (
-            quote is None and command.startswith(("<(", ">("), i)
-        ):
-            end = _find_paren_end(command, i + 2)
-            if end is None:
-                scripts.append(command[i + 2 :])
-                out.append(_SUBSTITUTION)
-                break
-            scripts.append(command[i + 2 : end])
-            out.append(_SUBSTITUTION)
-            i = end + 1
-            continue
-        if ch == "`":
-            j = i + 1
-            buf: list[str] = []
-            while j < n:
-                c = command[j]
-                if c == "\\" and j + 1 < n:
-                    if command[j + 1] in "`$\\":
-                        buf.append(command[j + 1])
-                        j += 2
-                        continue
-                    buf.append(c)
-                    j += 1
-                    continue
-                if c == "`":
-                    break
-                buf.append(c)
-                j += 1
-            scripts.append("".join(buf))
-            out.append(_SUBSTITUTION)
-            i = j + 1 if j < n else n
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out), scripts
+        out.append(_SUBSTITUTION)
+        if command[start] == "`":
+            scripts.append(re.sub(r"\\([`$\\])", r"\1", command[start + 1 : end - 1]))
+        else:
+            scripts.append(command[start + 2 : end - 1])
+    return "".join(out) + command[position:], scripts
 
 
 def _shell_c_script(words: list[str]) -> str | None:
@@ -2419,25 +2424,30 @@ def _shell_texts(command: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
     inputs: dict[str, None] = {}
     seen: set[str] = set()
     budget = 8 * len(command) + 100_000
-    pending: list[str | None] = [command]
+    # The flag tells whether a text may still have its heredocs.
+    pending: list[tuple[str | None, bool]] = [(command, True)]
     while pending:
-        text = pending.pop()
+        text, has_heredocs = pending.pop()
         if text and budget <= 0:
             text = re.sub(r"[()`]", "\n", text)
         if not text or text.isspace() or text == _SUBSTITUTION or text in seen:
             continue
         seen.add(text)
-        rest, scripts, read = _strip_heredocs(text)
+        rest, scripts, read = _strip_heredocs(text) if has_heredocs else (text, (), ())
         texts[rest] = None
         inputs.update(dict.fromkeys(read))
         if budget <= 0:
             continue
         budget -= len(text)
+        # Those of "$(...)" were taken out with the ones around it. A second
+        # look for "$(cat <<EOF" would take the commands after it for its text.
+        in_backticks = "`" in rest
+        stages = _shell_stages(rest)
         inner = [
-            *_extract_substitutions(rest)[1],
-            *scripts,
-            *map(_inline_script, _split_shell(rest)),
-            *_displayed_scripts(_shell_stages(rest)),
+            *((script, in_backticks) for script in _extract_substitutions(rest)[1]),
+            *((script, True) for script in scripts),
+            *((_inline_script(segment), True) for segment, _ in stages),
+            *((script, True) for script in _displayed_scripts(stages)),
         ]
         pending.extend(reversed(inner))
     return tuple(texts), tuple(inputs)

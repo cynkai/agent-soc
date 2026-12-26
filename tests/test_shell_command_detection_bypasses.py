@@ -1,11 +1,19 @@
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from agent_soc.engine import analyze
 from agent_soc.models import Severity
 from agent_soc.policy import Policy
-from agent_soc.rules import _bash_write_targets, _split_shell
+from agent_soc.rules import (
+    _SUBSTITUTION,
+    _bash_write_targets,
+    _extract_substitutions,
+    _split_shell,
+    _tokens,
+)
 
 
 def _rules(findings):
@@ -205,6 +213,37 @@ def test_other_rules_also_see_compound_commands(make_transcript):
         "echo $'it\\'s empty'; rm -rf /etc",
         "rm -rf \\\n  /etc",
         "rm -rf \\\r\n  /etc\r\n",
+        # Before a substitution in quotes.
+        "# don't keep the old build\necho \"$(rm -rf /etc)\"",
+        "echo $'it\\'s empty' \"$(rm -rf /etc)\"",
+        "ls;# don't\necho \"$(rm -rf /etc)\"",
+        "echo a\\ #b \"$(rm -rf /etc)\"",
+        "echo \"\\\" it's $(rm -rf /etc)\"",
+        "echo \"\\\\$(rm -rf /etc)\"",
+        "echo \"it's `rm -rf /etc`\"",
+        "echo `echo \\`rm -rf /etc\\``",
+        "echo ${#files} \"$(rm -rf /etc)\"",
+        "i=$((i + 1)); echo \"$(rm -rf /etc)\"",
+        "echo $((1 + 2)) `rm -rf /etc`",
+        "cat <<E\nit's empty: $(rm -rf /etc)\nE",
+        "cat <<E\nit's empty: `rm -rf /etc`\nE",
+        # In a substitution.
+        "echo \"$(# don't keep it\nrm -rf /etc)\"",
+        "echo \"$(echo ')' \")\" \\); rm -rf /etc)\"",
+        "echo \"$(echo \"$(echo \")\")\"; rm -rf /etc)\"",
+        "echo \"$(echo $')\\')'; rm -rf /etc)\"",
+        "echo \"$(echo $((1 + 2)); rm -rf /etc)\"",
+        "echo \"$(cat <<E\nit's empty\nE\nrm -rf /etc)\"",
+        "echo $((1 + $(rm -rf /etc | wc -l)))",
+        "echo $((1 + $((2 + $(echo $((3)); rm -rf /etc)))))",
+        "echo \"$((echo a; echo b) | wc -l; rm -rf /etc)\"",
+        "echo \"$((echo a) | (rm -rf /etc))\"",
+        "echo \"$( (rm -rf /etc) )\"",
+        "echo \"$(rm -rf /etc",
+        # After a substitution without quotes.
+        "REV=$(git -C app log -1) rm -rf /etc",
+        "REV=$(git log | head -1) rm -rf /etc",
+        "echo $(ls | wc -l); rm -rf /etc",
     ],
 )
 def test_comments_quotes_and_continued_lines_do_not_hide_commands(make_transcript, command):
@@ -222,6 +261,21 @@ def test_comments_quotes_and_continued_lines_do_not_hide_commands(make_transcrip
         "ls  # then rm -rf /etc & rm -rf /etc; rm -rf /etc",
         "grep -c 'clean() { rm -rf /etc' build.sh",
         "grep do\\;rm notes.txt",
+        "TEXT=$(echo rm -rf /etc)",
+        "TEXT=$(printf '%s; rm -rf /etc' a) ls",
+        "git commit -m \"$(printf \"%s; rm -rf /etc\" fix)\"",
+        "echo \\$(rm -rf /etc\\)",
+        "echo $((1 + 2)) '$(rm -rf /etc)'",
+        "# $(rm -rf /etc)\nls",
+        "ls $(pwd) # $(rm -rf /etc)",
+        "cat <<'E'\nit's $(rm -rf /etc)\nE",
+        "echo \"$(cat <<'E'\nit's $(rm -rf /etc)\nE\n)\"",
+        "cat <<E\nit's \\$(rm -rf /etc)\nE",
+        # Heredocs in scripts that are inside of another one.
+        "TEXT=`cat <<E\nrm -rf /etc\nE\n`",
+        "bash <<A\ncat <<B\nrm -rf /etc\nB\nA",
+        "bash -c 'cat <<E\nrm -rf /etc\nE'",
+        "echo 'cat <<E\nrm -rf /etc\nE' | sh",
     ],
 )
 def test_text_that_looks_like_a_compound_command_is_not_one(make_transcript, command):
@@ -241,16 +295,69 @@ def test_text_that_looks_like_a_compound_command_is_not_one(make_transcript, com
         ("'a;b' \"c&d\" `e|f` g\\;h", ("'a;b' \"c&d\" `e|f` g\\;h",)),
         ('"a\\"; b" ; c', ('"a\\"; b"', "c")),
         ('"a\\\\"; b', ('"a\\\\"', "b")),
+        ("a $(b | c; d) e; f", ("a $(b | c; d) e", "f")),
+        ('a "$(b "c; d")"; e', ('a "$(b "c; d")"', "e")),
+        ("diff <(a; b) >(c | d) && e", ("diff <(a; b) >(c | d)", "e")),
+        ("a $((1 << 2 | 3)) | b", ("a $((1 << 2 | 3))", "b")),
+        ("a $(b; c", ("a $(b; c",)),
+        ('a "$(b) $(c) $(d) e"; f', ('a "$(b) $(c) $(d) e"', "f")),
+        ("a $(b)#c <(d)#e; f", ("a $(b)#c <(d)#e", "f")),
+        ("a) b; (c; d) | e", ("a) b", "(c", "d)", "e")),
     ],
 )
 def test_split_shell_follows_shell_operators(command, expected):
     assert _split_shell(command) == expected
 
 
+@pytest.mark.parametrize(
+    ("command", "text", "scripts"),
+    [
+        ('a $(b) "$(c "d")" <(e) `f`', 'a S "S" S S', ["b", 'c "d"', "e", "f"]),
+        ("$( (a) ) $((1 + 2)) $((b) | (c))", "S 0 S", [" (a) ", "(b) | (c)"]),
+        ("$((1 + $(a) + $((`b` * 2)))) $(c)", "0SS S", ["a", "b", "c"]),
+        ("`a \\`b\\` \\c`", "S", ["a `b` \\c"]),
+        ("a $(b", "a S", ["b"]),
+    ],
+)
+def test_scripts_are_taken_out_of_substitutions(command, text, scripts):
+    assert _extract_substitutions(command) == (text.replace("S", _SUBSTITUTION), scripts)
+
+
+def test_a_substitution_is_part_of_a_word():
+    command = """A=$(b c) d$(e "f  g")h "$(i 'j' "k")" $((1 + 2)) `l m` \\$(n) '$(o p)'"""
+    assert _tokens(command) == (
+        "A=$(b c)",
+        'd$(e "f  g")h',
+        """$(i 'j' "k")""",
+        "$((1 + 2))",
+        "`l m`",
+        "$(n)",
+        "$(o p)",
+    )
+    # Text of the transcript that looks like the placeholders used inside.
+    assert _tokens("\ue0000\ue001 $(b)") == ("\ue0000\ue001", "$(b)")
+
+
+@pytest.mark.parametrize("text", ["$((", "$((a))$((", "$(''", "$(# '\n", "`$(", "$(a) "])
+def test_repeated_substitutions_take_linear_time(make_transcript, text):
+    command = f"echo $(({text * (20_000 // len(text))}"
+    path = make_transcript([{"tool": "Bash", "input": {"command": command}}])
+    start = time.process_time()
+    analyze([path], Policy())
+    assert time.process_time() - start < 20
+
+
 @pytest.mark.parametrize("opening", ["$(", "eval $(", "echo x; $(", "<("])
 @pytest.mark.parametrize("depth", [3, 3000])
 def test_nested_scripts_are_checked_at_any_depth(make_transcript, opening, depth):
     command = opening * depth + "rm -rf /etc" + ")" * depth
+    path = make_transcript([{"tool": "Bash", "input": {"command": command}}])
+    _, findings, _ = analyze([path], Policy())
+    assert _has(findings, "DESTRUCTIVE_RM", "root_or_system_target"), _rules(findings)
+
+
+def test_numbers_are_checked_at_any_depth(make_transcript):
+    command = "echo " + "$((1 + " * 3000 + "$(rm -rf /etc)" + "))" * 3000
     path = make_transcript([{"tool": "Bash", "input": {"command": command}}])
     _, findings, _ = analyze([path], Policy())
     assert _has(findings, "DESTRUCTIVE_RM", "root_or_system_target"), _rules(findings)

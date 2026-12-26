@@ -390,6 +390,7 @@ def test_other_files(line):
     "docker run --env-file .env x",
     "node --env-file=.env a.js",
     "export $(grep -v '^#' .env | xargs)",
+    "echo $(($(ls | wc -l) + 1)); export $(cat .env)",
     "env $(cat .env | xargs) npm start",
     "eval \"$(cat .env)\"",
     "python3 -c \"print(open('.env').read())\"",

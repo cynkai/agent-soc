@@ -105,6 +105,10 @@ safe.
   square of its length ([#202]).
 - A Python or JavaScript program that only mentions `curl ... | sh` in a comment or in
   the text of a document is no longer a critical `REMOTE_CODE_EXECUTION` ([#203]).
+- Commands in `"$(...)"` were missed by every rule when an earlier line had arithmetic,
+  such as `i=$((i+1))`, or a comment with an apostrophe, such as `# don't`. So were
+  commands behind a variable that a command sets, as in `REV=$(git log -1) rm -rf /etc`.
+  Text such as `TEXT=$(echo rm -rf /etc)` is no longer reported ([#204]).
 
 ## 0.4.1 - 2026-12-26
 
@@ -703,3 +707,4 @@ evidence for risky tool calls.
 [#201]: https://github.com/cynkai/agent-soc/pull/201
 [#202]: https://github.com/cynkai/agent-soc/pull/202
 [#203]: https://github.com/cynkai/agent-soc/pull/203
+[#204]: https://github.com/cynkai/agent-soc/pull/204
