@@ -846,3 +846,22 @@ def test_markdown_findings_by_rule_table_strips_tool_status_suffix() -> None:
     # Full titles remain unchanged in findings sections and JSON.
     assert report["findings"][0]["title"] == "Recursive forced deletion [tool: failed]"
     assert "Recursive forced deletion \\[tool: failed\\]" in md
+def test_report_baseline_suppressed_only_when_requested() -> None:
+    report = build_report([], [], generated_at="2026-01-01T00:00:00Z")
+    assert "baseline_suppressed" not in report["summary"]
+    md = report_to_markdown(report)
+    assert "Findings suppressed by baseline" not in md
+
+    report0 = build_report([], [], generated_at="2026-01-01T00:00:00Z", baseline_suppressed=0)
+    assert report0["summary"]["baseline_suppressed"] == 0
+    assert isinstance(report0["summary"]["baseline_suppressed"], int)
+    md0 = report_to_markdown(report0)
+    assert "- Findings suppressed by baseline: **0**" in md0
+    # Without baseline the summary has the original keys only.
+    assert list(report["summary"].keys()) == [
+        "findings",
+        "by_severity",
+        "rules_triggered",
+        "sessions_scanned",
+        "tool_calls_analyzed",
+    ]
