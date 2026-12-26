@@ -26,6 +26,10 @@ safe.
 - `scan --since` and `sessions --since` select sessions by file modification
   time. Pass a duration like `24h`, `7d` or `2w`, or a local calendar date like
   `2026-12-20`.
+- The MCP tools `scan_latest` and `list_sessions` accept an optional `since`
+  string with the same semantics as `--since`: a duration like `24h`, `7d` or
+  `2w`, or a local date like `2026-12-20`. Invalid values return a fixed tool
+  error that never echoes the input.
 
 ## 0.4.1 - 2026-12-26
 
