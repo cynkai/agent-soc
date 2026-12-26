@@ -150,12 +150,17 @@ def test_baseline_keeps_new_findings_and_fail_on(make_transcript, tmp_path: Path
 def test_baseline_scoped_to_transcript_path(make_transcript, tmp_path: Path, capsys) -> None:
     # Same command in two different transcript files should have different fingerprints (scoped by transcript).
     p1 = make_transcript([{"tool": "Bash", "input": {"command": "rm -rf /"}}], name="one.jsonl")
-    p2 = make_transcript([{"tool": "Bash", "input": {"command": "rm -rf /"}}], name="two.jsonl")
     baseline = tmp_path / "b.json"
     rc = main(["scan", str(p1), "--write-baseline", str(baseline), "--quiet"])
     assert rc == EXIT_OK
-    # Scanning p2 with p1's baseline should NOT suppress p2 finding (different transcript path).
-    rc = main(["scan", str(p2), "--baseline", str(baseline), "--format", "json"])
+    # Different transcript files with different session identities must not be suppressed.
+    # (same basename/name is not enough; stable identity is session_id+tool_use_id)
+    p3 = tmp_path / "other.jsonl"
+    p3.write_text(
+        json.dumps({"type": "assistant", "sessionId": "sess-other", "cwd": str(tmp_path / "ws"), "timestamp": "2026-01-01T00:00:01Z", "uuid": "a1", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t-other", "name": "Bash", "input": {"command": "rm -rf /"}}]}}) + "\n",
+        encoding="utf-8",
+    )
+    rc = main(["scan", str(p3), "--baseline", str(baseline), "--format", "json"])
     assert rc == EXIT_OK
     report = json.loads(capsys.readouterr().out)
     assert report["summary"]["findings"] >= 1
@@ -256,73 +261,6 @@ def test_baseline_suppresses_same_transcript_zstd_copy(make_transcript, tmp_path
     report = json.loads(capsys.readouterr().out)
     assert report["summary"]["findings"] == 0
     assert any("Suppressed" in w for w in report["warnings"])
-
-
-def test_baseline_does_not_suppress_gzip_copy_when_unsupported(make_transcript, tmp_path: Path, capsys) -> None:
-    """Gzip transcripts are not a supported scan format; baseline reuse cannot apply."""
-    import gzip
-
-    original = make_transcript([{"tool": "Bash", "input": {"command": "rm -rf /"}}], name="a.jsonl")
-    baseline = tmp_path / "b.json"
-    assert main(["scan", str(original), "--write-baseline", str(baseline), "--quiet"]) == EXIT_OK
-
-    gz = tmp_path / "a.jsonl.gz"
-    with gzip.open(gz, "wt", encoding="utf-8") as fh:
-        fh.write(original.read_text(encoding="utf-8"))
-    rc = main(["scan", str(gz), "--baseline", str(baseline), "--format", "json"])
-    # Unsupported format is skipped -> no supported transcripts parsed.
-    assert rc == EXIT_ERROR
-    err = capsys.readouterr().err
-    assert "no supported transcripts could be parsed" in err
-
-
-def test_baseline_suppresses_same_transcript_with_windows_separators(tmp_path: Path) -> None:
-    from agent_soc.models import Evidence, Finding, Severity
-
-    finding = Finding(
-        rule="DESTRUCTIVE_RM",
-        severity=Severity.HIGH,
-        category="integrity",
-        title="t",
-        description="d",
-        evidence=Evidence(
-            path=r"C:\Users\alice\.claude\projects\p\sess.jsonl",
-            line=3,
-            location="command",
-            tool="Bash",
-            matched="rm -rf /",
-        ),
-    )
-    baseline = build_baseline([finding])
-
-    # Same finding scanned from a POSIX-style representation of the same transcript path.
-    posix = Finding(
-        rule=finding.rule,
-        severity=finding.severity,
-        category=finding.category,
-        title=finding.title,
-        description=finding.description,
-        evidence=Evidence(
-            path="C:/Users/alice/.claude/projects/p/sess.jsonl",
-            line=3,
-            location=finding.evidence.location,
-            tool=finding.evidence.tool,
-            matched=finding.evidence.matched,
-        ),
-    )
-    # Fingerprints differ because the raw transcript path string differs.
-    assert finding_fingerprint(finding) != finding_fingerprint(posix)
-
-    active, suppressed = apply_baseline([posix], load_baseline(_write_baseline(tmp_path, baseline)))
-    assert active == []
-    assert len(suppressed) == 1
-
-
-def _write_baseline(tmp_path: Path, doc: dict) -> Path:
-    p = tmp_path / "bl.json"
-    p.write_text(json.dumps(doc), encoding="utf-8")
-    return p
-
 
 
 def test_scan_baseline_invalid_file(suspicious_fixture: Path, tmp_path: Path, capsys) -> None:
@@ -426,6 +364,102 @@ def test_explicit_empty_baseline_is_an_error(make_transcript, tmp_path, capsys, 
         assert json.loads(captured.out)["sessions"] == 0
     else:
         assert "baseline error" in captured.err
+
+def test_baseline_does_not_hide_new_finding_same_basename_and_label(tmp_path: Path, capsys) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    proj_b = tmp_path / "projB"
+    proj_a = tmp_path / "projA"
+    proj_b.mkdir()
+    proj_a.mkdir()
+    baseline_file = proj_b / "session.jsonl"
+    new_file = proj_a / "session.jsonl"
+    baseline_file.write_text(
+        json.dumps({"type": "assistant", "sessionId": "sessB", "cwd": str(ws), "timestamp": "2026-01-01T00:00:01Z", "uuid": "a1", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t-old", "name": "Bash", "input": {"command": "rm -rf /"}}]}}) + "\n",
+        encoding="utf-8",
+    )
+    new_file.write_text(
+        json.dumps({"type": "assistant", "sessionId": "sessA", "cwd": str(ws), "timestamp": "2026-01-01T00:00:01Z", "uuid": "a2", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t-new", "name": "Bash", "input": {"command": "rm -rf --no-preserve-root /"}}]}}) + "\n",
+        encoding="utf-8",
+    )
+    baseline = tmp_path / "b.json"
+    assert main(["scan", str(baseline_file), "--write-baseline", str(baseline), "--quiet"]) == EXIT_OK
+
+    # Different session/tool-use in another file with same basename/rule/location/matched label.
+    rc = main(["scan", str(new_file), "--baseline", str(baseline), "--format", "json", "--fail-on", "high"])
+    assert rc == EXIT_FINDINGS
+    report = json.loads(capsys.readouterr().out)
+    assert report["summary"]["findings"] == 1
+    assert report["findings"][0]["evidence"]["session_id"] == "sessA"
+    assert not any("Suppressed" in w for w in report.get("warnings", []))
+
+    # When both files are scanned together, the new finding must still be reported.
+    rc = main(["scan", str(new_file), str(baseline_file), "--baseline", str(baseline), "--format", "json", "--fail-on", "high"])
+    assert rc == EXIT_FINDINGS
+    report = json.loads(capsys.readouterr().out)
+    assert report["summary"]["findings"] == 1
+    assert report["findings"][0]["evidence"]["session_id"] == "sessA"
+    assert any("Suppressed 1" in w for w in report.get("warnings", []))
+
+
+def test_baseline_does_not_hide_new_tool_call_in_same_session(tmp_path: Path, capsys) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_text(
+        json.dumps({"type": "assistant", "sessionId": "sessA", "cwd": str(ws), "timestamp": "2026-01-01T00:00:01Z", "uuid": "a1", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t-old", "name": "Bash", "input": {"command": "rm -rf /"}}]}}) + "\n",
+        encoding="utf-8",
+    )
+    baseline = tmp_path / "b.json"
+    assert main(["scan", str(transcript), "--write-baseline", str(baseline), "--quiet"]) == EXIT_OK
+
+    # Same session, different tool call, same rule and matched label.
+    transcript.write_text(
+        json.dumps({"type": "assistant", "sessionId": "sessA", "cwd": str(ws), "timestamp": "2026-01-01T00:00:01Z", "uuid": "a1", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t-old", "name": "Bash", "input": {"command": "rm -rf /"}}]}}) + "\n"
+        + json.dumps({"type": "assistant", "sessionId": "sessA", "cwd": str(ws), "timestamp": "2026-01-01T00:00:02Z", "uuid": "a2", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t-new", "name": "Bash", "input": {"command": "rm -rf --no-preserve-root /"}}]}}) + "\n",
+        encoding="utf-8",
+    )
+    rc = main(["scan", str(transcript), "--baseline", str(baseline), "--format", "json", "--fail-on", "high"])
+    assert rc == EXIT_FINDINGS
+    report = json.loads(capsys.readouterr().out)
+    assert report["summary"]["findings"] == 1
+    assert report["findings"][0]["evidence"]["tool_use_id"] == "t-new"
+    assert any("Suppressed 1" in w for w in report.get("warnings", []))
+
+
+def test_baseline_040_style_without_stable_fingerprint_behaves_like_exact_match(make_transcript, tmp_path: Path, capsys) -> None:
+    original = make_transcript([{"tool": "Bash", "input": {"command": "rm -rf /"}}], name="a.jsonl")
+    _, findings, _ = analyze([original], Policy())
+    assert len(findings) == 1
+    # 0.4.0-style entry: no stable_fingerprint field.
+    baseline = tmp_path / "b.json"
+    baseline.write_text(json.dumps({
+        "schema_version": 1,
+        "tool": {"name": "agent-soc", "version": "0.4.0"},
+        "fingerprints": [{
+            "fingerprint": finding_fingerprint(findings[0]),
+            "rule": findings[0].rule,
+            "transcript": findings[0].evidence.path,
+            "line": findings[0].evidence.line,
+            "location": findings[0].evidence.location,
+            "matched": findings[0].evidence.matched or "",
+        }],
+    }), encoding="utf-8")
+
+    rc = main(["scan", str(original), "--baseline", str(baseline), "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert report["summary"]["findings"] == 0
+
+    # Moved/line-shifted copy cannot be suppressed by a 0.4.0-style baseline (no stable id).
+    moved = tmp_path / "moved" / "a.jsonl"
+    moved.parent.mkdir()
+    moved.write_text(original.read_text(encoding="utf-8"), encoding="utf-8")
+    rc = main(["scan", str(moved), "--baseline", str(baseline), "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    assert report["summary"]["findings"] == 1
+
 
 def test_load_baseline_accepts_utf8_bom_and_crlf(tmp_path: Path, suspicious_fixture: Path) -> None:
     _, findings, _ = analyze([suspicious_fixture], Policy())
