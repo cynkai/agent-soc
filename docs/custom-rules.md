@@ -1,0 +1,100 @@
+# Custom rules
+
+Add your own rules to a policy file: `.agent-soc.toml` in the project,
+`~/.config/agent-soc/config.toml` for all projects, or a file named with
+`--config`. Findings from them appear in every report next to the built-in ones,
+with the category `custom`.
+
+```toml
+[[custom_rules]]
+id = "ACME_PACKAGE_PUBLISH"
+title = "Package published"
+severity = "high"
+target = "command"
+pattern = "\\bnpm\\s+publish\\b"
+remediation = "Check which version was published."
+```
+
+| Key | Meaning |
+| --- | --- |
+| `id` | 3 to 64 capital letters, digits and underscores. Start with a team prefix, because an ID that a later release uses for a built-in rule becomes an error. |
+| `title` | One line, up to 120 characters |
+| `severity` | `critical`, `high`, `medium`, `low` or `info` |
+| `target` | What the pattern is compared with: `command`, `path` or `url` |
+| `pattern` | A Python regular expression, up to 500 characters. It may match anywhere in the text. |
+| `remediation` | Optional advice, one line, up to 500 characters |
+
+`disable_rules`, `severity_overrides`, `min_severity`, `--fail-on` and baselines
+work with custom rule IDs too.
+
+## Targets
+
+- `command`: the text of a shell command as it was recorded, with quotes, comments
+  and heredocs. `echo "npm publish"` matches the rule above.
+- `path`: a file that a call **writes**, with an edit tool or a shell redirection,
+  `tee` or `sed -i`. Reads do not count. The path is relative to the workspace with `/`
+  separators, or absolute when it is outside or the workspace is unknown.
+- `url`: the `url` of a tool call, and `http` and `https` addresses in a shell command.
+
+A rule reports a call once, even if several paths or addresses match.
+
+## Examples
+
+A production deploy script:
+
+```toml
+[[custom_rules]]
+id = "ACME_PRODUCTION_DEPLOY"
+title = "Production deploy started"
+severity = "critical"
+target = "command"
+pattern = "deploy\\.sh\\s+(--env[= ])?prod(uction)?\\b"
+```
+
+A change to infrastructure files:
+
+```toml
+[[custom_rules]]
+id = "ACME_INFRA_WRITE"
+title = "Infrastructure file changed"
+severity = "medium"
+target = "path"
+pattern = "(^|/)infra/"
+remediation = "Ask the platform team to review the change."
+```
+
+A request to an internal admin site:
+
+```toml
+[[custom_rules]]
+id = "ACME_ADMIN_SITE"
+title = "Admin site contacted"
+severity = "high"
+target = "url"
+pattern = "(?i)^https?://admin\\.example\\.com(/|$)"
+```
+
+## Limits
+
+A pattern runs in time proportional to the text, whatever it looks like. For that
+reason look-around (`(?=...)`), backreferences (`\1`), atomic groups and possessive
+repeats are refused. The other limits are 50 rules, 500 states for one pattern and
+4,000 for all of them. A state is roughly one character of the pattern, and a repeat such as
+`x{50}` counts 50 times. A pattern that matches empty text is refused, because it
+would flag every call.
+
+## Several policy files
+
+Custom rules of the global and the project file are added together. The same ID in
+both is an error, and a project file cannot disable a global custom rule.
+Other keys in the project file replace the global ones as before.
+
+## Policy files in repositories you do not trust
+
+`agent-soc` reads `.agent-soc.toml` from the current directory. A cloned repository can
+use it to hide findings with `disable_rules` or `min_severity`, or to add many
+custom findings that distract from real ones. Pass `--no-config`, or your own file with
+`--config`. The GitHub Action and the MCP server never load a discovered file.
+
+Rule IDs, titles and advice are printed in reports, and IDs in `agent-soc stats`.
+Do not put private names in them if you share the output.
