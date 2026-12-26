@@ -15,7 +15,8 @@ from typing import Any
 
 from . import rules as _builtin
 from .models import Finding, Session, Severity, ToolCall
-from .redact import redact_text, redact_url
+from .policy import Policy
+from .redact import mask_credentials, redact_text, redact_url
 
 try:
     from re import _parser as _syntax  # type: ignore[attr-defined]
@@ -36,7 +37,7 @@ _MAX_TRANSITIONS = 5000
 _ID_RE = re.compile(r"[A-Z][A-Z0-9_]{2,63}")
 _FLAGS = re.IGNORECASE | re.MULTILINE | re.DOTALL | re.VERBOSE | re.UNICODE
 # What stands before or after a place in the text.
-_EDGE, _NEWLINE, _WORD, _OTHER = range(4)
+_EDGE, _NEWLINE, _WORD, _OTHER, _FINAL_NEWLINE = range(5)
 
 
 def _kind(char: str) -> int:
@@ -49,8 +50,8 @@ _ASSERTIONS = {
     (_syntax.AT_BEGINNING, False): lambda before, after: before == _EDGE,
     (_syntax.AT_BEGINNING, True): lambda before, after: before in (_EDGE, _NEWLINE),
     (_syntax.AT_BEGINNING_STRING, False): lambda before, after: before == _EDGE,
-    (_syntax.AT_END, False): lambda before, after: after == _EDGE,
-    (_syntax.AT_END, True): lambda before, after: after in (_EDGE, _NEWLINE),
+    (_syntax.AT_END, False): lambda before, after: after in (_EDGE, _FINAL_NEWLINE),
+    (_syntax.AT_END, True): lambda before, after: after in (_EDGE, _NEWLINE, _FINAL_NEWLINE),
     (_syntax.AT_END_STRING, False): lambda before, after: after == _EDGE,
     (_syntax.AT_BOUNDARY, False): lambda before, after: (before == _WORD) != (after == _WORD),
     (_syntax.AT_NON_BOUNDARY, False): lambda before, after: (before == _WORD) == (after == _WORD),
@@ -92,7 +93,7 @@ class Pattern:
             except re.error as exc:
                 where = "" if exc.pos is None else f" (position {exc.pos})"
                 raise ValueError(f"is not a valid regular expression{where}") from None
-            except (RecursionError, OverflowError, DeprecationWarning):
+            except (RecursionError, OverflowError, DeprecationWarning, ValueError):
                 raise ValueError("is not a valid regular expression") from None
         flags = tree.state.flags
         self.size = self._size(tree, flags)
@@ -223,9 +224,9 @@ class Pattern:
             reached |= table[active]
         return reached
 
-    def _step(self, state: _State, char: str) -> _State:
+    def _step(self, state: _State, char: str, final_newline: bool = False) -> _State:
         kind = _kind(char)
-        reached = self._reach(state, kind)
+        reached = self._reach(state, _FINAL_NEWLINE if final_newline else kind)
         if reached >> self._count & 1:
             following = _FOUND
         else:
@@ -237,17 +238,19 @@ class Pattern:
             if following is None:
                 following = self._states[key] = _State(*key)
         self._transitions += 1
-        state[char] = following
+        if not final_newline:
+            state[char] = following
         return following
 
     def search(self, text: str) -> int | None:
-        """Return where the first match ends. A final line break is not part of the text."""
-        text = text.rstrip("\n")
+        """Return where the first match ends."""
         state = _State(1 << self._count, _EDGE)
         for position, char in enumerate(text):
-            following = state.get(char)
+            # $ also matches immediately before a single terminal newline.
+            final = char == "\n" and position == len(text) - 1
+            following = None if final else state.get(char)
             if following is None:
-                following = self._step(state, char)
+                following = self._step(state, char, final)
             if following is _FOUND:
                 return position
             state = following
@@ -255,7 +258,9 @@ class Pattern:
 
 
 def _cases(char: str) -> set[str]:
-    forms = {char, char.lower(), char.upper(), char.upper().lower()}
+    if char in "iIİı":
+        return set("iIİı")
+    forms = {char, char.lower(), char.upper(), char.upper().lower(), char.lower().upper()}
     return {form for form in forms if len(form) == 1}
 
 
@@ -308,7 +313,7 @@ def parse_custom_rules(value: Any, builtin_ids: set[str]) -> tuple[CustomRule, .
     for number, table in enumerate(value, start=1):
         where = f"custom_rules[{number}]"
         rule_id = _text(where, table, "id", 64)
-        if not _ID_RE.fullmatch(rule_id):
+        if not _ID_RE.fullmatch(rule_id) or mask_credentials(rule_id) != rule_id:
             raise ValueError(
                 f"{where}: id must have 3 to 64 capital letters, digits and underscores, "
                 "and start with a letter"
@@ -320,7 +325,8 @@ def parse_custom_rules(value: Any, builtin_ids: set[str]) -> tuple[CustomRule, .
             raise ValueError(f"{where}: id is defined more than once")
         unknown = set(table) - {"id", "title", "severity", "target", "pattern", "remediation"}
         if unknown:
-            raise ValueError(f"{where}: unknown keys: {', '.join(sorted(unknown))}")
+            keys = [key if re.fullmatch(r"[a-z_]{1,32}", key) else "<invalid key>" for key in sorted(unknown)]
+            raise ValueError(f"{where}: unknown keys: {', '.join(keys)}")
         title = _text(where, table, "title", MAX_TITLE_CHARS)
         remediation = _text(where, table, "remediation", MAX_REMEDIATION_CHARS, optional=True)
         for key, text in (("title", title), ("remediation", remediation)):
@@ -421,11 +427,16 @@ def _finding(rule: CustomRule, call: ToolCall, location: str, excerpt: str) -> F
     )
 
 
-def run_rules(sessions: Iterable[Session], policy: Any) -> list[Finding]:
+def run_rules(
+    sessions: Iterable[Session], policy: Policy, *, builtin_policy: Policy | None = None
+) -> list[Finding]:
     """Run the built-in rules and the custom rules of the policy, reading each session once."""
+    builtin_policy = builtin_policy or policy
+    if not policy.custom_rules:
+        return _builtin.run_rules(sessions, builtin_policy)
     active = [rule for rule in policy.custom_rules if rule.id not in policy.disable_rules]
     if not active:
-        return _builtin.run_rules(sessions, policy)
+        return _builtin.run_rules(sessions, builtin_policy)
     own: list[Finding] = []
     copies: list[tuple[str | None, list[Finding]]] = []
     originals: set[str | None] = set()
@@ -443,7 +454,7 @@ def run_rules(sessions: Iterable[Session], policy: Any) -> list[Finding]:
                     own.extend(found)
             yield session
 
-    findings = _builtin.run_rules(checked(), policy)
+    findings = _builtin.run_rules(checked(), builtin_policy)
     for session_id, found in copies:
         if session_id not in originals:
             own.extend(found)

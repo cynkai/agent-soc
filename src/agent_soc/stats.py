@@ -13,7 +13,7 @@ from .baseline import apply_baseline, load_baseline
 from .catalog import SOURCES, discover_latest, normalize_source, parse_since
 from .engine import ScanDiagnostics, expand_inputs, iter_sessions
 from .models import Severity
-from .rules import run_rules
+from .custom_rules import run_rules
 
 
 def add_options(parser):

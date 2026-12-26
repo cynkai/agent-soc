@@ -431,7 +431,9 @@ def report_to_markdown(report: dict[str, Any]) -> str:
         if f.get("related_evidence"):
             lines.append("")
         if f.get("remediation"):
-            lines.append(f"**Remediation:** {_md_line(f['remediation'])}")
+            # Built-in advice is trusted Markdown. A policy file is not.
+            advice = _md_escape if f["category"] == "custom" else _md_line
+            lines.append(f"**Remediation:** {advice(f['remediation'])}")
             lines.append("")
 
     lines.append("## Limitations")
@@ -485,8 +487,11 @@ def report_to_sarif(report: dict[str, Any]) -> str:
     # SARIF has one security score per rule. Use the highest remaining
     # result severity after policy overrides, filters and baseline suppression.
     highest: dict[str, Severity] = {}
+    custom: dict[str, dict[str, Any]] = {}
     for finding in report.get("findings", []):
         rule_id = finding["rule"]
+        if finding["category"] == "custom":
+            custom.setdefault(rule_id, finding)
         severity = Severity(finding["severity"])
         if rule_id not in highest or severity.rank > highest[rule_id].rank:
             highest[rule_id] = severity
@@ -496,6 +501,25 @@ def report_to_sarif(report: dict[str, Any]) -> str:
     for rule_id, severity in highest.items():
         rule_index[rule_id] = len(sarif_rules)
         info = rules_by_id.get(rule_id)
+        if rule_id in custom:
+            title = _strip_tool_status_suffix(custom[rule_id]["title"])
+            advice = custom[rule_id].get("remediation")
+            sarif_rules.append(
+                {
+                    "id": rule_id,
+                    "name": rule_id,
+                    "shortDescription": {"text": title},
+                    "fullDescription": {"text": f"{title}. Custom rule from the policy file."},
+                    "help": {"text": advice or "Review the cited transcript lines."},
+                    "defaultConfiguration": {"level": _SARIF_LEVEL[severity.value]},
+                    "properties": {
+                        "category": "custom",
+                        "security-severity": _SARIF_SECURITY_SEVERITY[severity.value],
+                        "tags": ["security", "custom"],
+                    },
+                }
+            )
+            continue
         if info is None:
             sarif_rules.append({"id": rule_id})
             continue
