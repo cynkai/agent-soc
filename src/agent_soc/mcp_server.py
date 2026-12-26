@@ -311,8 +311,8 @@ def _as_response(
 
     method = message.get("method")
 
-    # Notifications (no id) never receive a response.
-    if not has_id:
+    # An id-less object needs a method to be a notification.
+    if not has_id and isinstance(method, str):
         return None
 
     if message.get("jsonrpc") != "2.0":
