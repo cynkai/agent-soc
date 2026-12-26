@@ -1,0 +1,232 @@
+"""Shareable session statistics. Only emit aggregate values from trusted fields."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import datetime
+
+from .baseline import apply_baseline, load_baseline
+from .catalog import SOURCES, discover_latest, normalize_source, parse_since
+from .engine import ScanDiagnostics, expand_inputs, iter_sessions
+from .models import Severity
+from .rules import run_rules
+
+
+def add_options(parser):
+    # Shared source help can interpolate absolute home directories.
+    roots = []
+    for action in parser._actions:
+        if action.dest.endswith(("_dir", "_db")):
+            roots.append(action.dest)
+            action.help = "Override the local session location"
+    parser.set_defaults(source_roots=roots)
+    parser.add_argument(
+        "--since", default="7d", help="Modification cutoff (default 7d, or YYYY-MM-DD)"
+    )
+    parser.add_argument("--config", help="Use this policy file")
+    parser.add_argument(
+        "--no-config", action="store_true", help="Skip policy discovery"
+    )
+    parser.add_argument("--policy-preset", choices=["default", "relaxed", "strict"])
+    parser.add_argument("--baseline", help="Suppress matching findings")
+    parser.add_argument("--json", action="store_true", help="Print aggregate JSON")
+
+
+def _counts():
+    return dict(
+        sessions_scanned=0,
+        partial_sessions=0,
+        tool_calls_analyzed=0,
+        high_or_critical_sessions=0,
+        findings=0,
+        baseline_suppressed=0,
+        by_severity=Counter({level.value: 0 for level in Severity}),
+        by_rule=Counter(),
+        by_day=Counter(),
+    )
+
+
+def _day(timestamp):
+    try:
+        return (
+            datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            .astimezone()
+            .date()
+            .isoformat()
+        )
+    except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+        return "unknown"
+
+
+def _record(groups, findings, already_high=False):
+    high = False
+    for severity, rule, day in findings:
+        high |= severity in ("critical", "high")
+        for group in groups:
+            group["findings"] += 1
+            group["by_severity"][severity] += 1
+            group["by_rule"][rule] += 1
+            group["by_day"][day] += 1
+    if high and not already_high:
+        for group in groups:
+            group["high_or_critical_sessions"] += 1
+    return high
+
+
+def collect(args, policy):
+    baseline = load_baseline(args.baseline) if args.baseline is not None else None
+    cutoff = parse_since(args.since)
+    roots = {key: getattr(args, key) for key in args.source_roots}
+    # Render only canonical dates or durations, including for Unicode decimal input.
+    period = (
+        str(int(args.since[:-1])) + args.since[-1]
+        if args.since[-1] in "hdw"
+        else datetime.fromtimestamp(cutoff // 10**9).date().isoformat()
+    )
+    paths = discover_latest(
+        source=normalize_source(args.source), since_ns=cutoff, **roots
+    )
+    diagnostics = ScanDiagnostics()
+    total = _counts()
+    agents = {}
+    originals = set()
+    pending = []
+    for session in iter_sessions(
+        expand_inputs(list(map(str, paths))), diagnostics=diagnostics
+    ):
+        if session.source not in SOURCES:
+            raise ValueError
+        if session.session_id and not session.parse_warnings:
+            originals.add(session.session_id)
+        if session.source not in agents:
+            agents[session.source] = _counts()
+        groups = (total, agents[session.source])
+        findings = run_rules([session], policy)
+        suppressed = []
+        if baseline is not None:
+            findings, suppressed = apply_baseline(findings, baseline)
+        for group in groups:
+            group["sessions_scanned"] += 1
+            group["partial_sessions"] += bool(session.parse_warnings)
+            group["tool_calls_analyzed"] += len(session.tool_calls)
+
+        # Match run_rules across forks even when discovery yields the child first.
+        inherited = {call.session_id for call in session.tool_calls if call.inherited}
+        own, copies = [], []
+        for finding in findings:
+            item = (
+                finding.severity.value,
+                finding.rule,
+                _day(finding.evidence.timestamp),
+            )
+            parent = finding.evidence.session_id
+            if parent in inherited:
+                copies.append((parent, item))
+            else:
+                own.append(item)
+        high = _record(groups, own)
+        hidden = Counter(f.evidence.session_id for f in suppressed)
+        for parent, count in hidden.items():
+            if parent not in inherited:
+                for group in groups:
+                    group["baseline_suppressed"] += count
+        inherited_hidden = {
+            key: count for key, count in hidden.items() if key in inherited
+        }
+        if copies or inherited_hidden:
+            pending.append((groups, high, copies, inherited_hidden))
+    for groups, high, copies, inherited_hidden in pending:
+        for group in groups:
+            group["baseline_suppressed"] += sum(
+                count
+                for parent, count in inherited_hidden.items()
+                if parent not in originals
+            )
+        _record(
+            groups, (item for parent, item in copies if parent not in originals), high
+        )
+    return dict(
+        schema_version=1,
+        since=period,
+        start_date=datetime.fromtimestamp(cutoff // 10**9).date().isoformat(),
+        end_date=datetime.now().date().isoformat(),
+        skipped_files=diagnostics.skipped_files,
+        by_agent=agents,
+        **total,
+    )
+
+
+def _lines(data):
+    yield f"Period: {data['since']}  ({data['start_date']} to {data['end_date']}, local)"
+    yield f"Skipped files: {data['skipped_files']}"
+    if not data["sessions_scanned"]:
+        yield "No readable sessions in this period."
+        return
+    bar = "#"
+    try:
+        "█".encode(sys.stdout.encoding or "ascii")
+        bar = "█"
+    except (UnicodeError, LookupError):
+        pass
+    sections = [("All sessions", data)]
+    if len(data["by_agent"]) > 1:
+        sections.extend(sorted(data["by_agent"].items()))
+    for name, row in sections:
+        yield name
+        yield f"  Sessions scanned: {row['sessions_scanned']}  Partial: {row['partial_sessions']}"
+        yield f"  Tool calls checked: {row['tool_calls_analyzed']}"
+        yield f"  Sessions with high or critical findings: {row['high_or_critical_sessions']}"
+        yield f"  Findings: {row['findings']}  Baseline suppressed: {row['baseline_suppressed']}"
+        for field, label in (
+            ("by_severity", "Severity"),
+            ("by_rule", "Rule"),
+            ("by_day", "Local day"),
+        ):
+            counts = row[field]
+            if counts:
+                yield "  " + label
+                peak = max(counts.values())
+                if field == "by_severity":
+                    keys = [level.value for level in Severity]
+                elif field == "by_rule":
+                    keys = sorted(counts, key=lambda rule: (-counts[rule], rule))
+                else:
+                    keys = sorted(counts)
+                for key in keys:
+                    count = counts[key]
+                    chart = (
+                        " " + bar * max(1, round(30 * count / peak))
+                        if field == "by_day"
+                        else ""
+                    )
+                    yield f"    {key}  {count}{chart}"
+
+
+def run(parser, argv, load_policy):
+    # Argparse, policy diagnostics and parser exceptions can all echo private input.
+    with open(os.devnull, "w") as sink, redirect_stderr(sink):
+        try:
+            args = parser.parse_args(argv)
+            with redirect_stdout(sink):
+                result = collect(args, load_policy(args))
+        except SystemExit as exc:
+            if exc.code == 0:
+                return 0
+        except Exception:
+            pass
+        else:
+            print(
+                json.dumps(result, sort_keys=True)
+                if args.json
+                else "\n".join(_lines(result))
+            )
+            return int(bool(result["skipped_files"]))
+    print(
+        "agent-soc stats: check options, policy, baseline and input access.\nTry agent-soc stats --help",
+        file=sys.stderr,
+    )
+    return 1

@@ -630,6 +630,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     player.set_defaults(func=_cmd_replay, latest=False)
 
+    from . import stats
+
+    summary = sub.add_parser("stats", help="Show private aggregate session counts")
+    _add_source_root_args(summary)
+    stats.add_options(summary)
+
     scan = sub.add_parser(
         "scan",
         help="scan transcript(s) and print a Markdown or JSON audit report",
@@ -827,6 +833,10 @@ def _run(argv: Sequence[str] | None) -> int:
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     options = argv[:argv.index("--")] if "--" in argv else argv
+    if options[:1] == ["stats"]:
+        from . import stats
+
+        return stats.run(parser, argv, _load_policy)
     # Match argparse's unambiguous abbreviations before it can echo bad arguments.
     if options[:1] == ["scan"] and any(
         token.startswith("--su") and "--summary".startswith(token.partition("=")[0])
