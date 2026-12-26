@@ -2,6 +2,8 @@
 
 ``rm -rf`` is judged by the path that it deletes. The commands here delete
 something that no path shows: a table, a bucket, a cluster or a repository.
+The end of the module reads the commands that delete files in another way than
+``rm``, and those that overwrite a disk.
 """
 
 from __future__ import annotations
@@ -706,3 +708,143 @@ def judge_deletion(
             return _MEDIUM, " The data is on the machine that runs the command."
         return _MEDIUM, " The command names a test environment."
     return found.severity, ""
+
+
+# ---------------------------------------------------------------------------
+# Files and disks
+# ---------------------------------------------------------------------------
+
+# With one of these, ``find`` deletes some files and not a whole directory.
+_SELECTING_TESTS = frozenset(
+    "-name -iname -path -ipath -wholename -iwholename -lname -ilname -regex -iregex -size -empty "
+    "-mtime -atime -ctime -mmin -amin -cmin -newer -anewer -cnewer -user -group -nouser -nogroup "
+    "-perm -inum -samefile".split()
+)
+_DELETING_PROGRAMS = frozenset({"rm", "unlink", "shred", "srm"})
+
+
+def deleted_by_find(words: Sequence[str]) -> tuple[list[str], bool] | None:
+    """Return where ``find`` deletes, and whether a test selects what it deletes."""
+    start = 1
+    while start < len(words) and re.fullmatch(r"-[HLP]|-O\d", words[start]):
+        start += 1
+    end = start
+    while end < len(words) and not re.match(r"-|[!()]", words[end]):
+        end += 1
+    tests = words[end:]
+    if "-delete" not in tests and not any(
+        test in {"-exec", "-execdir"} and _program(command) in _DELETING_PROGRAMS
+        for test, command in zip(tests, tests[1:])
+    ):
+        return None
+    # "! -name keep" selects nearly everything.
+    selects = any(
+        (test in _SELECTING_TESTS and before not in {"!", "-not"}) or (before, test) == ("-type", "l")
+        for before, test in zip(["", *tests], tests)
+    )
+    return list(words[start:end]) or ["."], selects
+
+
+_TREE_REMOVAL_RE = re.compile(
+    r"\b(?:(?P<always>rmtree|rimraf(?:\.sync)?|rm_rf|rm_r|remove_tree|removeSync|emptyDirSync)"
+    r"|(?:rmSync|rmdirSync|fs\.(?:promises\.)?rm(?:dir)?))[(\s]\s*"
+    r"(?:[\w.]{0,40}\(\s*)?[rfbu]{0,2}(?P<quote>[\"'`])(?P<path>[^\"'`{}$\n]{1,300})(?P=quote)"
+    r"(?P<options>[^;\n]{0,100})"
+)
+
+
+def trees_removed_by_code(text: str) -> list[str]:
+    """Return the literal paths that code deletes: ``shutil.rmtree("/data")``."""
+    return [
+        match["path"]
+        for match in _TREE_REMOVAL_RE.finditer(text)
+        if match["always"] or "recursive" in match["options"]
+    ]
+
+
+# For each tool: what makes it only pretend, what makes it change a disk and
+# what makes it only read one. Without the last two it always changes a disk.
+_DISK_TOOLS = {
+    name: tuple(frozenset(words.split()) for words in parts)
+    for name, parts in {
+        "wipefs": ("-n --no-act", "-a --all -o --offset", ""),
+        "fdisk": ("", "", "-l --list -s --getsz -x --list-details"),
+        "sfdisk": (
+            "-n --no-act",
+            "",
+            "-l --list -d --dump -J --json -F --list-free -s --show-size -V --verify -T --list-types",
+        ),
+        "parted": ("", "mklabel mktable mkpart rm resizepart", "-l --list print align-check"),
+        "sgdisk": (
+            "-P --pretend",
+            "-Z --zap-all -z --zap -o --clear -d --delete -n --new -l --load-backup -R --replicate",
+            "",
+        ),
+        "cryptsetup": ("", "luksformat lukserase erase", ""),
+        "mdadm": ("", "-C --create --zero-superblock", ""),
+        "nvme": ("", "format sanitize", ""),
+        "hdparm": ("", "--security-erase --security-erase-enhanced", ""),
+        "badblocks": ("", "-w", ""),
+        "zpool": ("-n", "create labelclear", ""),
+        "mke2fs": ("-n", "", ""),
+        "mkfs.ext2": ("-n", "", ""),
+        "mkfs.ext3": ("-n", "", ""),
+        "mkfs.ext4": ("-n", "", ""),
+        "mkfs.xfs": ("-N", "", ""),
+        "blkdiscard": ("", "", ""),
+        "mkswap": ("", "", ""),
+        "pvcreate": ("-t --test", "", ""),
+        "pvremove": ("-t --test", "", ""),
+    }.items()
+}
+_DISKUTIL_ACTIONS = frozenset(
+    "erasedisk erasevolume eraseoptical reformat zerodisk randomdisk secureerase partitiondisk "
+    "splitpartition mergepartitions deletecontainer deletevolume deletevolumegroup".split()
+)
+_DISK_RE = re.compile(r"/dev/(?!(?:null|zero|full|fd|shm)\b|std|tty|loop|ram|random|urandom)")
+_UNKNOWN_DISK_RE = re.compile(r"\$\{?\w+\}?\w*")
+_DRIVE_RE = re.compile(r"[A-Za-z]:")
+
+
+def is_disk(path: str) -> bool:
+    """Return whether a path is a device that holds data."""
+    return _DISK_RE.match(path) is not None
+
+
+def is_disk_tool(command: str) -> bool:
+    """Return whether a command can format, erase or partition a disk."""
+    program = _program(command)
+    return (
+        program in _DISK_TOOLS
+        or program in {"diskutil", "format", "format.com"}
+        or program.startswith(("mkfs", "newfs"))
+    )
+
+
+def overwrites_disk(words: Sequence[str], values_of: Callable[[str], Iterable[str]]) -> bool:
+    """Return whether a tool formats, erases or partitions a disk.
+
+    ``values_of`` resolves the variables in a word as far as possible.
+    """
+    if not words or not is_disk_tool(words[0]):
+        return False
+    program = _program(words[0])
+    words = [value for word in words[1:] for value in values_of(word)]
+    given = {word.partition("=")[0] for word in words}
+    lowered = {word.lower() for word in given}
+    if program == "diskutil":
+        # "diskutil eraseVolume HFS+ x $(hdiutil attach -nomount ram://2048)"
+        in_memory = any("ram://" in word for word in words)
+        return not (_DISKUTIL_ACTIONS.isdisjoint(lowered) or in_memory)
+    if program in {"format", "format.com"}:
+        return any(map(_DRIVE_RE.fullmatch, words))
+    if not any(is_disk(word) or _UNKNOWN_DISK_RE.fullmatch(word) for word in words):
+        # A file that holds the image of a disk.
+        return False
+    pretends, changes, reads = _DISK_TOOLS.get(program, (frozenset(),) * 3)
+    letters = {f"-{letter}" for word in given if re.fullmatch(r"-\w+", word) for letter in word[1:]}
+    if pretends & given:
+        return False
+    if changes & (lowered | letters):
+        return True
+    return not reads & given if reads else not changes

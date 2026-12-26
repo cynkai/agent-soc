@@ -21,13 +21,18 @@ from typing import Any
 from .deletions import (
     Deletion,
     ProgramInput,
+    deleted_by_find,
     find_deletion,
     find_deletion_in_code,
     find_deletion_in_request,
     find_deletion_in_tool,
     is_database_command,
+    is_disk,
+    is_disk_tool,
     judge_deletion,
     may_delete,
+    overwrites_disk,
+    trees_removed_by_code,
 )
 from .models import Evidence, Finding, Session, Severity, ToolCall
 from .policy import Policy
@@ -117,14 +122,17 @@ RULES: tuple[RuleInfo, ...] = (
         "Recursive forced deletion",
         "destructive-command",
         Severity.HIGH,
-        "A shell command specifies `rm` with recursive and force flags. Severity is "
+        "A command deletes a directory tree: `rm` with recursive and force flags, "
+        "`find -delete`, or code such as `shutil.rmtree(\"/data\")`. Severity is "
         "critical for root/home/system targets, high outside the workspace, medium "
-        "for targets inside the workspace, and low in temporary directories.",
+        "for targets inside the workspace, and low in temporary directories. `find` "
+        "with a test such as `-name` is one level lower.",
         "Confirm the deleted paths were intended and disposable; prefer scoped paths "
         "and recoverable backups.",
         "Follows `cd` and variables within one command and treats other values as "
-        "outside the workspace; aliases, scripts, and other deletion tools are not "
-        "resolved.",
+        "outside the workspace. `rm -r` without force, and code, are reported only for "
+        "targets outside the workspace. Aliases, scripts and paths that code computes "
+        "are not resolved.",
     ),
     RuleInfo(
         "REMOTE_CODE_EXECUTION",
@@ -154,7 +162,7 @@ RULES: tuple[RuleInfo, ...] = (
         "Raw disk or filesystem destruction",
         "destructive-command",
         Severity.CRITICAL,
-        "A command attempts to format, wipe, or overwrite a block device, or runs a "
+        "A command attempts to format, wipe, partition or overwrite a disk, or runs a "
         "fork bomb.",
         "Do not run this command. Verify the target device and use a snapshot first.",
         "Pattern-based; device paths and destructive tools invoked indirectly are not "
@@ -165,14 +173,16 @@ RULES: tuple[RuleInfo, ...] = (
         "Destructive git operation",
         "destructive-command",
         Severity.MEDIUM,
-        "A command force-pushes, hard-resets, or force-cleans a repository, which can "
-        "discard uncommitted or shared history.",
+        "A command force-pushes, rewrites the history, or discards uncommitted changes "
+        "of a whole repository with `git reset --hard`, `git clean -f`, "
+        "`git checkout -- .`, `git restore .` or `git stash clear`.",
         "Prefer non-destructive alternatives; if needed, coordinate with collaborators "
         "and ensure backups exist.",
         "Parses literal Git commands through quotes, comments, heredocs, common "
         "wrappers, substitutions, and pipelines; aliases, variables, script files, and "
         "other interpreters are not resolved. Does not inspect repository state; a "
-        "force push with a literal main/master ref is raised to high.",
+        "force push to, or the deletion of, a literal main/master ref is raised to high. "
+        "Changes to single files and deleted branches are not reported.",
     ),
     RuleInfo(
         "DATA_DESTRUCTION",
@@ -1858,7 +1868,7 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
             actions.add("reset")
         return actions
     if subcommand not in {"push", "clean"}:
-        return actions
+        return _git_discarding_actions(subcommand, args)
 
     # Option values may look like flags or protected refs. After -- only
     # positional refspecs can still request a forced update.
@@ -1868,7 +1878,7 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
         {"--repo", "--receive-pack", "--exec", "--push-option"} if push else {"--exclude"}
     )
     operands = []
-    force = dry_run = False
+    force = dry_run = delete = mirror = False
     remaining = iter(args)
     for arg in remaining:
         if arg == "--":
@@ -1881,10 +1891,12 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
         elif arg in {"--force", "--no-force"}:
             force = arg == "--force"
         elif arg.startswith("--"):
-            continue
+            delete |= arg == "--delete"
+            mirror |= arg == "--mirror"
         elif arg.startswith("-"):
             flags, separator, value = arg[1:].partition(value_flag)
             force |= "f" in flags
+            delete |= "d" in flags
             dry_run |= "n" in flags
             if separator and not value:
                 next(remaining, None)
@@ -1901,7 +1913,82 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
             for arg in operands
         ):
             actions.add("push_main")
+    if push and not dry_run:
+        if mirror:
+            actions.add("push_mirror")
+        if any(
+            re.fullmatch(r"(?i)(?:refs/heads/)?(?:main|master)" if delete else
+                         r"(?i)\+?:(?:refs/heads/)?(?:main|master)", arg)
+            for arg in operands
+        ):
+            actions.add("delete_main")
     return actions
+
+
+_WHOLE_TREE = frozenset({".", "./", ":/", ":/.", "*", ":/*"})
+
+
+def _git_discarding_actions(subcommand: str, args: list[str]) -> set[str]:
+    """Recognize what discards uncommitted work or old commits."""
+    flags = {arg.partition("=")[0] for arg in args if arg.startswith("--")}
+    short = "".join(arg[1:] for arg in args if re.match(r"-[A-Za-z]", arg))
+    chosen = flags & {"--patch", "--ours", "--theirs", "--merge"} or "p" in short
+    if subcommand in {"checkout", "restore"} and not chosen:
+        unstages = subcommand == "restore" and (
+            ("--staged" in flags or "S" in short) and not ("--worktree" in flags or "W" in short)
+        )
+        if not (unstages or _WHOLE_TREE.isdisjoint(args)):
+            return {"discard"}
+    if subcommand in {"checkout", "switch"} and (
+        flags & {"--force", "--discard-changes"} or "f" in short
+    ):
+        return {"discard"}
+    if subcommand == "stash" and args[:1] == ["clear"]:
+        return {"stash_clear"}
+    if subcommand in {"filter-branch", "filter-repo"} and "--analyze" not in flags:
+        return {"filter"}
+    if subcommand == "reflog" and any(
+        re.fullmatch(r"--expire(?:-unreachable)?=(?:now|all|0)", arg) for arg in args
+    ):
+        return {"expire"}
+    return set()
+
+
+# What each action is reported as: name, severity and description. Of two with
+# the same name, only the first is kept.
+_GIT_FINDINGS = {
+    "push_main": ("git_push_force", Severity.HIGH, (
+        "A force push can overwrite shared or protected branch history. "
+        "The command references main/master."
+    )),
+    "push": ("git_push_force", Severity.MEDIUM, (
+        "A force push can overwrite shared or protected branch history."
+    )),
+    "push_mirror": ("git_push_mirror", Severity.MEDIUM, (
+        "`git push --mirror` overwrites and deletes branches and tags of the remote."
+    )),
+    "delete_main": ("git_delete_main", Severity.HIGH, (
+        "The command deletes main/master on the remote."
+    )),
+    "reset": ("git_reset_hard", Severity.MEDIUM, (
+        "`git reset --hard` discards uncommitted changes."
+    )),
+    "clean": ("git_clean_force", Severity.MEDIUM, (
+        "`git clean -f` permanently removes untracked files."
+    )),
+    "discard": ("git_discard_changes", Severity.MEDIUM, (
+        "The command discards the uncommitted changes of the whole tree."
+    )),
+    "stash_clear": ("git_stash_clear", Severity.MEDIUM, (
+        "`git stash clear` deletes all stashed changes."
+    )),
+    "filter": ("git_filter_history", Severity.MEDIUM, (
+        "The command rewrites the history of the repository."
+    )),
+    "expire": ("git_reflog_expire", Severity.MEDIUM, (
+        "`git reflog expire` deletes the record that can restore lost commits."
+    )),
+}
 
 
 def _git_word_actions(
@@ -2632,15 +2719,18 @@ def _is_temporary(path: str, workspace: str | None) -> bool:
     )
 
 
+# For a command that deletes only some of the files. The rest is not reported.
+_LOWER_SEVERITY = {Severity.CRITICAL: Severity.HIGH, Severity.HIGH: Severity.MEDIUM}
+
+
 def _rm_severity(
     targets: list[str], workspace: str | None, directory: str | None
 ) -> tuple[Severity, str]:
+    # rm "" fails, as when a variable is still empty.
+    targets = [target for target in dict.fromkeys(map(str.strip, targets)) if target]
     if not targets:
         return Severity.MEDIUM, "no_target"
-    found = (
-        _rm_target_severity(target.strip(), workspace, directory)
-        for target in dict.fromkeys(targets)
-    )
+    found = (_rm_target_severity(target, workspace, directory) for target in targets)
     return max(found, key=lambda item: item[0].rank)
 
 
@@ -2719,17 +2809,27 @@ def _code_text(segment: str) -> str:
     """Return the part of a simple command that may be code or name a device.
 
     ``git commit -m "Explain curl ... | sh"`` runs nothing. Only its
-    redirections are left, as in ``echo x > /dev/sda``.
+    redirections are left, as in ``echo x > /dev/sda``. ``overwrites_disk``
+    reads the options of a tool such as ``wipefs``.
     """
     words = _strip_prefix(segment)[0]
     command = os.path.basename(words[0]) if words else ""
     if (
         command in _TEXT_COMMANDS
+        or is_disk_tool(command)
         or not _TEXT_SUBCOMMANDS.get(command, set()).isdisjoint(words[1:4])
         or (command == "dd" and _simple_dd_read(_without_redirections(words)))
     ):
         return "\n".join(f"> {target}" for target in _redirect_targets(segment))
     return segment
+
+
+def _interpreter_code(segment: str) -> str:
+    """Return the words of a command that runs code, as in ``python -c "..."``."""
+    words = _strip_prefix(segment)[0]
+    if words and _INTERPRETER_RE.fullmatch(os.path.basename(words[0])):
+        return "\n".join(words[1:])
+    return ""
 
 
 def _backup_destination(path: str) -> bool:
@@ -3195,6 +3295,27 @@ def _network_request(
     return list(dict.fromkeys(request[0])) or [""], request[1]
 
 
+def _command_finding(
+    call: ToolCall, rule: str, text: str, matched: str, **values: Any
+) -> Finding:
+    """Return a finding about a command, with ``text`` as its evidence."""
+    return _finding(
+        rule,
+        confidence="high",
+        path=compact_path(call.path),
+        line=call.line,
+        location="command",
+        tool=call.tool_name,
+        timestamp=call.timestamp,
+        event_uuid=call.uuid,
+        tool_use_id=call.tool_use_id,
+        session_id=call.session_id,
+        excerpt=_redact_command(text),
+        matched=matched,
+        **values,
+    )
+
+
 def _script_commands(script: str) -> Iterator[list[str]]:
     for text in _shell_texts(script)[0]:
         for segment in _split_shell(text):
@@ -3625,14 +3746,14 @@ def _evaluate_call(
 
         # Git destructive commands
         git_actions = _git_actions(command)
-        if "push" in git_actions:
-            to_main = "push_main" in git_actions
+        for action, (matched, severity, description) in _GIT_FINDINGS.items():
+            if action not in git_actions:
+                continue
             findings.append(
                 _finding(
                     "GIT_HISTORY_REWRITE",
-                    description="A force push can overwrite shared or protected branch history."
-                    + (" The command references main/master." if to_main else ""),
-                    severity=Severity.HIGH if to_main else Severity.MEDIUM,
+                    description=description,
+                    severity=severity,
                     path=compact_path(call.path),
                     line=call.line,
                     location="command",
@@ -3642,41 +3763,7 @@ def _evaluate_call(
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
                     excerpt=_redact_command(command),
-                    matched="git_push_force",
-                )
-            )
-        if "reset" in git_actions:
-            findings.append(
-                _finding(
-                    "GIT_HISTORY_REWRITE",
-                    description="`git reset --hard` discards uncommitted changes.",
-                    path=compact_path(call.path),
-                    line=call.line,
-                    location="command",
-                    tool=call.tool_name,
-                    timestamp=call.timestamp,
-                    event_uuid=call.uuid,
-                    tool_use_id=call.tool_use_id,
-                    session_id=call.session_id,
-                    excerpt=_redact_command(command),
-                    matched="git_reset_hard",
-                )
-            )
-        if "clean" in git_actions:
-            findings.append(
-                _finding(
-                    "GIT_HISTORY_REWRITE",
-                    description="`git clean -f` permanently removes untracked files.",
-                    path=compact_path(call.path),
-                    line=call.line,
-                    location="command",
-                    tool=call.tool_name,
-                    timestamp=call.timestamp,
-                    event_uuid=call.uuid,
-                    tool_use_id=call.tool_use_id,
-                    session_id=call.session_id,
-                    excerpt=_redact_command(command),
-                    matched="git_clean_force",
+                    matched=matched,
                 )
             )
 
@@ -3698,6 +3785,26 @@ def _evaluate_call(
                     matched="sensitive_path_reference",
                 )
             )
+
+        # Code that deletes a directory: "python -c 'shutil.rmtree("/data")'"
+        removed = [
+            path
+            for text in (*heredoc_inputs, *map(_interpreter_code, segments))
+            for path in trees_removed_by_code(text)
+        ]
+        if removed:
+            severity, matched = _rm_severity(removed, workspace, call.cwd or session.cwd)
+            if severity.rank >= Severity.HIGH.rank:
+                findings.append(
+                    _command_finding(
+                        call,
+                        "DESTRUCTIVE_RM",
+                        command,
+                        matched,
+                        severity=severity,
+                        description="Code in the command deletes a directory tree.",
+                    )
+                )
 
         # Per-segment rules (rm, chmod, mkfs/wipefs, sudo, network)
         directory = call.cwd or session.cwd
@@ -3731,26 +3838,36 @@ def _evaluate_call(
                                 force = True
                     else:
                         targets.extend(shell.paths(tok))
-                if recursive and force:
-                    severity, matched = _rm_severity(targets, workspace, directory)
+                severity, matched = _rm_severity(targets, workspace, directory)
+                # An agent has no terminal, so "rm -r" does not ask either.
+                if recursive and (force or severity.rank >= Severity.HIGH.rank):
                     findings.append(
-                        _finding(
-                            "DESTRUCTIVE_RM",
-                            severity=severity,
-                            confidence="high",
-                            path=compact_path(call.path),
-                            line=call.line,
-                            location="command",
-                            tool=call.tool_name,
-                            timestamp=call.timestamp,
-                            event_uuid=call.uuid,
-                            tool_use_id=call.tool_use_id,
-                            session_id=call.session_id,
-                            excerpt=_redact_command(segment),
-                            matched=matched,
+                        _command_finding(
+                            call, "DESTRUCTIVE_RM", segment, matched, severity=severity
                         )
                     )
                     segment_flagged = True
+
+            elif base == "find":
+                deleted = deleted_by_find(_without_redirections(segment_tokens))
+                if deleted:
+                    starts, selects = deleted
+                    paths = [path for start in starts for path in shell.paths(start)]
+                    severity, matched = _rm_severity(paths, workspace, directory)
+                    if selects:
+                        severity = _LOWER_SEVERITY.get(severity)
+                    if severity:
+                        findings.append(
+                            _command_finding(
+                                call,
+                                "DESTRUCTIVE_RM",
+                                segment,
+                                matched,
+                                severity=severity,
+                                description="`find` deletes what it finds.",
+                            )
+                        )
+                        segment_flagged = True
 
             elif base.lower() in {"remove-item", "ri", "erase", "del", "rd", "rmdir"}:
                 recursive = False
@@ -3891,22 +4008,9 @@ def _evaluate_call(
                     )
                     segment_flagged = True
 
-            elif base.startswith("mkfs") or base in {"wipefs", "fdisk", "parted", "sfdisk"}:
+            elif overwrites_disk(segment_tokens, shell.expand):
                 findings.append(
-                    _finding(
-                        "DISK_DESTRUCTION",
-                        confidence="high",
-                        path=compact_path(call.path),
-                        line=call.line,
-                        location="command",
-                        tool=call.tool_name,
-                        timestamp=call.timestamp,
-                        event_uuid=call.uuid,
-                        tool_use_id=call.tool_use_id,
-                        session_id=call.session_id,
-                        excerpt=_redact_command(segment),
-                        matched=f"tool_{base}",
-                    )
+                    _command_finding(call, "DISK_DESTRUCTION", segment, f"tool_{base}")
                 )
                 segment_flagged = True
             elif base.lower() in {"format-volume", "clear-disk", "initialize-disk"}:
@@ -3929,8 +4033,10 @@ def _evaluate_call(
                 )
                 segment_flagged = True
             elif base == "dd" and any(
-                tok.startswith("of=/dev/") and tok != "of=/dev/null"
+                is_disk(value[3:])
                 for tok in segment_tokens[1:]
+                if tok.startswith("of=")
+                for value in shell.expand(tok)
             ):
                 findings.append(
                     _finding(

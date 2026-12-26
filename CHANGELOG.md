@@ -47,6 +47,14 @@ safe.
   is critical when the command names production, medium on this machine, in a test
   environment and for smaller resources, and low in temporary directories
   ([#199]).
+- More commands that destroy data are reported ([#200]):
+  - `find ... -delete`, `rm -r` outside the workspace, and code such as
+    `shutil.rmtree("/data")`, as `DESTRUCTIVE_RM`
+  - `diskutil eraseDisk`, `sgdisk --zap-all`, `blkdiscard`,
+    `cryptsetup luksFormat` and similar tools, as `DISK_DESTRUCTION`
+  - `git checkout -- .`, `git restore .`, `git stash clear`, `git filter-branch`,
+    `git reflog expire --expire=now`, `git push --mirror` and the deletion of
+    main/master on a remote, as `GIT_HISTORY_REWRITE`
 
 ### Changed
 
@@ -56,9 +64,13 @@ safe.
   key, and the public parts of a signed address, such as
   `X-Amz-Credential=AKIA...` ([#190]).
 - Checking a text for credentials takes about 40% less CPU time ([#190]).
+- Tools that only show a disk, such as `fdisk -l` and `parted -l`, and `mkfs` on an
+  image file are no longer reported as `DISK_DESTRUCTION` ([#200]).
 
 ### Fixed
 
+- `rm -rf "$dir"` is no longer critical because `dir` is empty at first
+  ([#200]).
 - Credentials in more places are reported and masked ([#190]):
   - in a string inside another one, as in `"{\"password\": \"...\"}"`
   - in fields that have the name and the value apart, as in
@@ -665,3 +677,4 @@ evidence for risky tool calls.
 [#178]: https://github.com/cynkai/agent-soc/pull/178
 [#190]: https://github.com/cynkai/agent-soc/pull/190
 [#199]: https://github.com/cynkai/agent-soc/pull/199
+[#200]: https://github.com/cynkai/agent-soc/pull/200

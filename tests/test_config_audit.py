@@ -547,6 +547,7 @@ def test_destructive_command_patterns_and_safe_lookalikes(monkeypatch, capsys):
         {"command": "env", "args": ["X=1", "rm", "-rf", "${HOME}"]},
         {"command": "cmd", "args": ["/c", "rm -rf /"]},
         {"command": "rm", "args": ["-rf", "%USERPROFILE%"]},
+        {"command": "rm", "args": ["-r", "/"]},  # nothing asks without a terminal
     ]
     for server in flagged:
         data = json.dumps({"mcpServers": {"s": server}}).encode()
@@ -556,7 +557,7 @@ def test_destructive_command_patterns_and_safe_lookalikes(monkeypatch, capsys):
     safe = [
         {"command": "rm", "args": ["-rf", "./build"]},
         {"command": "rm", "args": ["-rf", "/tmp/myapp"]},
-        {"command": "rm", "args": ["-r", "/"]},  # missing force
+        {"command": "rm", "args": ["-r", "./build"]},
         {"command": "rm", "args": ["-f", "/"]},  # missing recursive
         {"command": "echo", "args": ["rm -rf ~"]},  # text that only mentions these words
         {"command": "rm", "args": ["file.txt"]},
