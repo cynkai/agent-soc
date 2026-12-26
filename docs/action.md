@@ -61,6 +61,16 @@ Several paths go on separate lines:
             transcripts/archive/
 ```
 
+Use a stricter preset (or `relaxed` to report less):
+
+```yaml
+      - uses: cynkai/agent-soc@v0.4.1
+        with:
+          path: transcripts/
+          policy-preset: strict
+          fail-on: high
+```
+
 Use the outputs in a later step:
 
 ```yaml
@@ -83,6 +93,7 @@ Use the outputs in a later step:
 | `min-severity` | empty | Only report findings at or above this severity. |
 | `workspace` | empty | Allowed workspace root for scope checks. Empty uses each transcript's recorded working directory. |
 | `config` | empty | Policy TOML to apply. Empty passes `--no-config`, so discovered global/project policy files are ignored. |
+| `policy-preset` | empty | Policy preset: `default` (normal rules), `relaxed` (reports less: only medium+ findings and disables the outbound-network rule), or `strict` (reports more: raises severity for sudo, permission widening, git history rewrites, instruction or trusted-automation edits, writes outside the workspace, and outbound network). Empty keeps the default behaviour. When `config` is set, the config overrides the preset (same as the CLI). |
 | `baseline` | empty | Baseline JSON file of known findings to suppress. Empty disables baseline suppression. |
 | `strict-coverage` | `false` | Fail when records are partial or a session has no recognized tool calls. |
 | `python-version` | `3.12` | Python used to install and run agent-soc. |

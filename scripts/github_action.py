@@ -23,6 +23,7 @@ from typing import Callable, Mapping, Sequence, TextIO
 
 SEVERITIES = ("info", "low", "medium", "high", "critical")
 FAIL_ON_CHOICES = ("none",) + SEVERITIES
+POLICY_PRESETS = ("default", "relaxed", "strict")
 # Transcript and database formats accepted by ``agent-soc scan``.
 SESSION_SUFFIXES = (".jsonl", ".jsonl.zst", ".db", ".sqlite", ".sqlite3")
 
@@ -51,6 +52,7 @@ class Inputs:
     min_severity: str = ""
     workspace: str = ""
     config: str = ""
+    policy_preset: str = ""
     baseline: str = ""
     strict_coverage: bool = False
 
@@ -90,6 +92,12 @@ def parse_inputs(env: Mapping[str, str]) -> Inputs:
     if min_severity and min_severity not in SEVERITIES:
         raise InputError(f"min-severity must be one of {', '.join(SEVERITIES)}")
 
+    policy_preset = _text(env, "INPUT_POLICY_PRESET").lower()
+    if policy_preset and policy_preset not in POLICY_PRESETS:
+        raise InputError(
+            f"policy-preset must be one of {', '.join(POLICY_PRESETS)}"
+        )
+
     return Inputs(
         paths=paths,
         changed=_flag(env, "INPUT_CHANGED", True),
@@ -98,6 +106,7 @@ def parse_inputs(env: Mapping[str, str]) -> Inputs:
         min_severity=min_severity,
         workspace=_text(env, "INPUT_WORKSPACE"),
         config=_text(env, "INPUT_CONFIG"),
+        policy_preset=policy_preset,
         baseline=_text(env, "INPUT_BASELINE"),
         strict_coverage=_flag(env, "INPUT_STRICT_COVERAGE", False),
     )
@@ -196,6 +205,8 @@ def scan_command(targets: Sequence[str], inputs: Inputs) -> list[str]:
         # Ignore an ambient .agent-soc.toml so a changed policy file cannot
         # silently weaken the gate. Pass config to apply a reviewed policy.
         command.append("--no-config")
+    if inputs.policy_preset:
+        command.append(f"--policy-preset={inputs.policy_preset}")
     if inputs.baseline:
         command.append(f"--baseline={inputs.baseline}")
     if inputs.min_severity:
