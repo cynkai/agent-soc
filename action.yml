@@ -51,6 +51,12 @@ inputs:
       policy files so a changed policy cannot silently weaken the gate.
     required: false
     default: ""
+  baseline:
+    description: >-
+      Path to a baseline JSON file of findings to suppress. Empty disables
+      baseline suppression.
+    required: false
+    default: ""
   strict-coverage:
     description: >-
       Fail when records are partial or a session has no recognized tool calls.
@@ -102,5 +108,6 @@ runs:
         INPUT_MIN_SEVERITY: ${{ inputs.min-severity }}
         INPUT_WORKSPACE: ${{ inputs.workspace }}
         INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_STRICT_COVERAGE: ${{ inputs.strict-coverage }}
       run: python "$GITHUB_ACTION_PATH/scripts/github_action.py"
