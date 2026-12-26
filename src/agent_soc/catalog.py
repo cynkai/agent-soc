@@ -11,11 +11,12 @@ from pathlib import Path
 
 from .redact import compact_path, mask_credentials
 
-SOURCES = ("claude-code", "codex", "opencode", "all")
+SOURCES = ("claude-code", "codex", "opencode", "gemini", "all")
 SOURCE_ALIASES = {
     "claude": "claude-code",
     "claude_code": "claude-code",
     "claude-code": "claude-code",
+    "gemini": "gemini",
     "codex": "codex",
     "opencode": "opencode",
     "open-code": "opencode",
@@ -23,6 +24,7 @@ SOURCE_ALIASES = {
     "all": "all",
 }
 DEFAULT_CLAUDE_DIR = "~/.claude/projects"
+DEFAULT_GEMINI_DIR = "~/.gemini/tmp"
 DEFAULT_CODEX_DIR = "~/.codex/sessions"
 DEFAULT_OPENCODE_DB = "~/.local/share/opencode/opencode.db"
 
@@ -122,6 +124,13 @@ def discover_codex_sessions(codex_dir: str | Path | None = None) -> list[Path]:
     return files
 
 
+def discover_gemini_sessions(gemini_dir: str | Path | None = None) -> list[Path]:
+    root = Path(os.path.expanduser(str(gemini_dir or DEFAULT_GEMINI_DIR)))
+    files = _iter_files(root, suffixes=(".json", ".jsonl"))
+    return [p for p in files if p.name.startswith("session-")
+            or (p.suffix == ".jsonl" and p.parent.parent.name == "chats")]
+
+
 OPENCODE_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 
 _SINCE_RE = re.compile(r"\A(\d+)([hdw])\Z")
@@ -203,6 +212,7 @@ def discover_latest(
     source: str = "claude-code",
     claude_dir: str | Path | None = None,
     codex_dir: str | Path | None = None,
+    gemini_dir: str | Path | None = None,
     opencode_db: str | Path | None = None,
     since_ns: int | None = None,
 ) -> list[Path]:
@@ -213,6 +223,8 @@ def discover_latest(
         found.extend(discover_claude_sessions(claude_dir))
     if source in ("codex", "all"):
         found.extend(discover_codex_sessions(codex_dir))
+    if source in ("gemini", "all"):
+        found.extend(discover_gemini_sessions(gemini_dir))
     if source in ("opencode", "all"):
         found.extend(discover_opencode_dbs(opencode_db))
     # Deduplicate while preserving newest-first order.
@@ -240,6 +252,7 @@ def list_sessions(
     *,
     source: str = "claude-code",
     codex_dir: str = DEFAULT_CODEX_DIR,
+    gemini_dir: str = DEFAULT_GEMINI_DIR,
     opencode_db: str | None = None,
     search: str = "",
     limit: int = 20,
@@ -255,6 +268,9 @@ def list_sessions(
     if source in ("codex", "all"):
         if not isinstance(codex_dir, str) or not codex_dir.strip():
             raise ValueError("expected nonempty codex_dir string")
+    if source in ("gemini", "all"):
+        if not isinstance(gemini_dir, str) or not gemini_dir.strip():
+            raise ValueError("expected nonempty gemini_dir string")
     if source in ("opencode", "all"):
         if opencode_db is not None and (not isinstance(opencode_db, str) or not opencode_db.strip()):
             raise ValueError("expected nonempty opencode_db string when provided")
@@ -295,6 +311,9 @@ def list_sessions(
         for path in _iter_files(root, suffixes=(".jsonl", ".jsonl.zst")):
             _add_file(path, "codex")
 
+    if source in ("gemini", "all"):
+        for path in discover_gemini_sessions(gemini_dir):
+            _add_file(path, "gemini")
     if source in ("opencode", "all"):
         for path in resolve_opencode_db_paths(opencode_db):
             _add_file(path, "opencode")
