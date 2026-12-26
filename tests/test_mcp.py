@@ -14,7 +14,7 @@ from agent_soc.mcp_server import handle_message, serve
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
 
-def _call(msg_id: int, method: str, params: dict | None = None) -> dict:
+def _call(msg_id: int | str, method: str, params: dict | None = None) -> dict:
     return {"jsonrpc": "2.0", "id": msg_id, "method": method, "params": params or {}}
 
 
@@ -230,6 +230,36 @@ def test_mcp_cli_subprocess() -> None:
     assert len(lines) == 2
     assert lines[0]["result"]["serverInfo"]["name"] == "agent-soc"
     assert lines[1]["result"]["isError"] is False
+
+
+@pytest.mark.parametrize("encoding", ["ascii", "latin-1", "utf-16"])
+def test_mcp_utf8_wire_format(tmp_path: Path, encoding: str) -> None:
+    label = "한글-e\u0301-🚀"
+    transcript = tmp_path / f"{label}.jsonl"
+    fixture = (FIXTURES / "claude_code_clean.jsonl").read_text(encoding="utf-8")
+    transcript.write_text(fixture.replace("sess-clean-0002", label), encoding="utf-8")
+    request = _call(label, "tools/call", {
+        "name": "scan_transcript",
+        "arguments": {"path": str(transcript), "format": "json"},
+    })
+    messages = [request, _call(label + "\nnext", "ping")]
+    payload = "".join(json.dumps(m, ensure_ascii=False) + "\n" for m in messages)
+    proc = subprocess.run(
+        [sys.executable, "-m", "agent_soc", "mcp"],
+        input=payload.encode("utf-8"),
+        capture_output=True,
+        env=dict(os.environ, PYTHONIOENCODING=encoding, PYTHONPATH=str(FIXTURES.parents[1] / "src")),
+        timeout=30,
+    )
+    assert proc.returncode == 0 and not proc.stderr
+    first, second, end = proc.stdout.decode("utf-8").split("\n")
+    assert end == ""
+    response = json.loads(first)
+    assert response["id"] == label
+    report = json.loads(response["result"]["content"][0]["text"])
+    assert report["sessions"][0]["session_id"] == label
+    assert "Refactor the helper" not in first
+    assert json.loads(second)["id"] == messages[1]["id"]
 
 
 def test_invalid_request_shapes_and_ids() -> None:

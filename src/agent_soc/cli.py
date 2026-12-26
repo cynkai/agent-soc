@@ -406,8 +406,15 @@ def _scan_exit(args, findings, coverage):
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
+    from io import TextIOWrapper
+
     from .mcp_server import serve
 
+    # MCP uses UTF-8 JSON lines regardless of the inherited console encoding.
+    if isinstance(sys.stdin, TextIOWrapper):
+        sys.stdin.reconfigure(encoding="utf-8", errors="surrogateescape")
+    if isinstance(sys.stdout, TextIOWrapper):
+        sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     serve()
     return EXIT_OK
 
