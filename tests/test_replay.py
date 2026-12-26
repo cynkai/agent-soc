@@ -1,11 +1,14 @@
 import json
+import os
 import shutil
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from agent_soc.cli import main
+from agent_soc.cli import EXIT_ERROR, main
 
 
 def test_private_replay(tmp_path, capsys):
@@ -829,3 +832,120 @@ query.value = 'ハカ';
 query.oninput();
 assert.deepEqual(visible, []);
 """], check=True)
+
+def _claude_session(command: str = "git status", tool_name: str = "Bash", tool_id: str = "1") -> str:
+    tool_input = {"command": command} if tool_name == "Bash" else {"file_path": command}
+    return json.dumps(
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "name": tool_name, "id": tool_id, "input": tool_input}
+                ],
+            },
+        }
+    ) + "\n"
+
+
+def test_replay_latest_uses_newest_session(tmp_path):
+    older = tmp_path / "older.jsonl"
+    newer = tmp_path / "newer.jsonl"
+    older.write_text(_claude_session("old.txt", tool_name="Read"))
+    newer.write_text(_claude_session("git status"))
+    os.utime(older, (1_700_000_000, 1_700_000_000))
+    os.utime(newer, (1_700_000_100, 1_700_000_100))
+
+    out = tmp_path / "out.html"
+    assert main(["replay", "--latest", "--claude-dir", str(tmp_path), "-o", str(out)]) == 0
+    page = out.read_text()
+    assert "Command · git" in page
+    assert "Read · file 1" not in page
+
+
+def test_replay_latest_respects_source_and_codex_dir(tmp_path):
+    root = tmp_path / "codex"
+    root.mkdir()
+    older = root / "older.jsonl"
+    newer = root / "newer.jsonl.zst"
+    older.write_text(_claude_session("old.txt", tool_name="Read"))
+    # A Claude-format .jsonl.zst is still a readable transcript file in a codex dir;
+    # discovery must pick it by mtime like scan --latest.
+    import zstandard
+
+    newer.write_bytes(zstandard.ZstdCompressor().compress(_claude_session("git status").encode("utf-8")))
+    os.utime(older, (1_700_000_000, 1_700_000_000))
+    os.utime(newer, (1_700_000_100, 1_700_000_100))
+
+    out = tmp_path / "out.html"
+    assert (
+        main(
+            [
+                "replay",
+                "--latest",
+                "--source",
+                "codex",
+                "--codex-dir",
+                str(root),
+                "-o",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    page = out.read_text()
+    assert "Command · git" in page
+    assert "Read · file 1" not in page
+
+
+def test_replay_latest_missing_session_suggests_demo(tmp_path, capsys):
+    rc = main(["replay", "--latest", "--claude-dir", str(tmp_path / "missing"), "-o", str(tmp_path / "out.html")])
+    assert rc == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "no Claude Code transcripts found" in err
+    assert "Try: agent-soc replay --demo" in err
+    assert str(tmp_path) not in err
+    # same exit code class as scan (error, no session found)
+    assert rc == main(["scan", "--latest", "--claude-dir", str(tmp_path / "missing")])
+    scan_err = capsys.readouterr().err
+    assert "no Claude Code transcripts found" in scan_err
+
+
+def test_replay_latest_rejects_path_or_demo(tmp_path, capsys):
+    out = str(tmp_path / "out.html")
+    with pytest.raises(SystemExit) as excinfo:
+        main(["replay", "--latest", "some.jsonl", "-o", out])
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "not allowed" in err.lower() or "error" in err.lower()
+
+    with pytest.raises(SystemExit) as excinfo:
+        main(["replay", "--latest", "--demo", "-o", out])
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "not allowed" in err.lower() or "error" in err.lower()
+
+
+def test_replay_latest_opencode_db_follows_db_path_behavior(tmp_path):
+    db = tmp_path / "opencode.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("CREATE TABLE session(id, directory)")
+        conn.execute("INSERT INTO session(id, directory) VALUES ('s', '/repo')")
+        conn.execute("CREATE TABLE part(session_id, data, time_created)")
+        data = {
+            "type": "tool",
+            "tool": "bash",
+            "callID": "c1",
+            "state": {"input": {"command": "echo hi"}, "output": "ok", "status": "completed"},
+        }
+        conn.execute(
+            "INSERT INTO part(session_id, data, time_created) VALUES (?, ?, ?)",
+            ("s", json.dumps(data), 1),
+        )
+        conn.commit()
+
+    out_latest = tmp_path / "latest.html"
+    out_direct = tmp_path / "direct.html"
+    assert main(["replay", "--latest", "--source", "opencode", "--opencode-db", str(db), "-o", str(out_latest)]) == 0
+    assert main(["replay", str(db), "-o", str(out_direct)]) == 0
+    assert out_latest.read_bytes() == out_direct.read_bytes()
