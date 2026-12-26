@@ -41,6 +41,30 @@ safe.
   lowest-precedence policy layer; an explicit config, and the `workspace` and
   `min_severity` arguments, apply on top.
 
+### Changed
+
+- Samples of the known formats are masked, but no longer reported: keys and tokens
+  that are shortened or made of words, such as `AKIAIOSFODNN7EXAMPLE` and
+  `Authorization: Bearer test-token`, the first line of a private key without the
+  key, and the public parts of a signed address, such as
+  `X-Amz-Credential=AKIA...` ([#190]).
+- Checking a text for credentials takes about 40% less CPU time ([#190]).
+
+### Fixed
+
+- Credentials in more places are reported and masked ([#190]):
+  - in a string inside another one, as in `"{\"password\": \"...\"}"`
+  - in fields that have the name and the value apart, as in
+    `name: DB_PASSWORD, value: ...` and `variable "db_password" { default = ... }`
+  - in XML elements, property lists, `.netrc` files and SQL statements
+  - behind the short options of common commands, such as `sshpass -p ...`,
+    `mysql -p...` and `docker login -p ...`, and in `aws configure set ...`
+  - in a call that has the name as its first argument, as in
+    `os.getenv("API_KEY", "...")`
+- An excerpt could show a credential when a marker for another one took the place
+  of the words in front of it. All of them are now found before any is replaced
+  ([#190]).
+
 ## 0.4.1 - 2026-12-26
 
 ### Added
@@ -632,3 +656,4 @@ evidence for risky tool calls.
 [#176]: https://github.com/cynkai/agent-soc/pull/176
 [#177]: https://github.com/cynkai/agent-soc/pull/177
 [#178]: https://github.com/cynkai/agent-soc/pull/178
+[#190]: https://github.com/cynkai/agent-soc/pull/190

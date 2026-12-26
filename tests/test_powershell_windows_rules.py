@@ -273,7 +273,7 @@ def test_cmd_copy_to_windows_sensitive_path_detected(tmp_path: Path) -> None:
                 "tool": "Write",
                 "input": {
                     "file_path": r"C:\Users\dev\.aws\credentials",
-                    "content": "[default]\naws_access_key_id=AKIAIOSFODNN7EXAMPLE\n",
+                    "content": "[default]\naws_access_key_id=AKIAZ7Q2W4E6R8T0Y2U4\n",
                 },
             }
         ],
