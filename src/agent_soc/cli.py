@@ -346,6 +346,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     coverage = _coverage(sessions, diagnostics.skipped_files, diagnostics.partial_records)
     if args.summary:
         args.counts = _counts(coverage, findings)
+        if baseline_fingerprints is not None and sessions:
+            args.counts["baseline_suppressed"] = len(suppressed_findings)
         if diagnostics.read_limit:
             args.counts["read_limit"] = True
         return _scan_exit(args, findings, coverage)
@@ -372,7 +374,13 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         warnings.append(
             f"Suppressed {len(suppressed_findings)} finding(s) matched the baseline."
         )
-    report = build_report(sessions, findings, warnings=warnings, coverage=coverage)
+    report = build_report(
+        sessions,
+        findings,
+        warnings=warnings,
+        coverage=coverage,
+        baseline_suppressed=len(suppressed_findings) if baseline_fingerprints is not None else None,
+    )
 
     md = report_to_markdown(report)
     js = report_to_json(report)
@@ -467,6 +475,12 @@ def _cmd_completion(args: argparse.Namespace) -> int:
 
     sys.stdout.write(completion_for(args.shell))
     return EXIT_OK
+
+
+def _cmd_hook(args: argparse.Namespace) -> int:
+    from .hook import run_hook
+
+    return run_hook(min_severity=args.min_severity)
 
 
 def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
@@ -676,6 +690,29 @@ def build_parser() -> argparse.ArgumentParser:
     )
     completion.set_defaults(func=_cmd_completion)
 
+    hook = sub.add_parser(
+        "hook",
+        help="audit one SessionEnd hook transcript from stdin",
+        description=(
+            "Read one Claude Code SessionEnd hook JSON object from stdin, audit the "
+            "transcript it names, and print a short user-visible message to stderr "
+            "only when findings meet the selected severity. For SessionEnd findings "
+            "it exits 2 so Claude Code shows the message; other cases never exit 2."
+        ),
+    )
+    hook.add_argument(
+        "--min-severity",
+        choices=["info", "low", "medium", "high", "critical"],
+        default="high",
+        help="only report findings at or above this severity (default: high)",
+    )
+
+    def _hook_error(message: str) -> None:
+        hook.exit(1, f"{hook.format_usage()}{hook.prog}: error: {_terminal_safe(message)}\n")
+
+    hook.error = _hook_error  # type: ignore[method-assign]
+    hook.set_defaults(func=_cmd_hook)
+
     return parser
 
 
@@ -689,7 +726,13 @@ def _run(argv: Sequence[str] | None) -> int:
         for token in options
     ):
         return _summary(parser, argv)
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as exc:
+        # A bad hook option must not exit 2; that would block non-SessionEnd events.
+        if options[:1] == ["hook"] and exc.code == 2:
+            raise SystemExit(1) from exc
+        raise
     if not getattr(args, "command", None):
         parser.print_help()
         return EXIT_OK

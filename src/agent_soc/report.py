@@ -162,6 +162,7 @@ def build_report(
     generated_at: str | None = None,
     *,
     coverage: dict[str, Any] | None = None,
+    baseline_suppressed: int | None = None,
 ) -> dict[str, Any]:
     ordered = sorted(_dedupe_findings(findings), key=_finding_sort_key)
     for index, finding in enumerate(ordered, start=1):
@@ -171,18 +172,22 @@ def build_report(
     for finding in ordered:
         by_severity[finding.severity.value] += 1
 
+    summary: dict[str, Any] = {
+        "findings": len(ordered),
+        "by_severity": by_severity,
+        "rules_triggered": sorted({f.rule for f in ordered}),
+        "sessions_scanned": len(sessions),
+        "tool_calls_analyzed": sum(len(s.tool_calls) for s in sessions),
+    }
+    if baseline_suppressed is not None:
+        summary["baseline_suppressed"] = baseline_suppressed
+
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "tool": {"name": TOOL_NAME, "version": __version__},
         "generated_at": generated_at
         or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "summary": {
-            "findings": len(ordered),
-            "by_severity": by_severity,
-            "rules_triggered": sorted({f.rule for f in ordered}),
-            "sessions_scanned": len(sessions),
-            "tool_calls_analyzed": sum(len(s.tool_calls) for s in sessions),
-        },
+        "summary": summary,
         "sessions": [_mask_metadata(_session_to_dict(s)) for s in sessions],
         "findings": [_finding_to_dict(f) for f in ordered],
         "limitations": list(LIMITATIONS),
@@ -323,6 +328,8 @@ def report_to_markdown(report: dict[str, Any]) -> str:
     lines.append(f"- Sessions scanned: **{summary['sessions_scanned']}**")
     lines.append(f"- Tool calls analyzed: **{summary['tool_calls_analyzed']}**")
     lines.append(f"- Findings: **{summary['findings']}**")
+    if "baseline_suppressed" in summary:
+        lines.append(f"- Findings suppressed by baseline: **{summary['baseline_suppressed']}**")
     lines.append("")
     lines.append("| Severity | Count |")
     lines.append("| --- | --- |")

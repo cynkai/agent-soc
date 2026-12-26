@@ -11,7 +11,19 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
-## Unreleased
+## 0.4.1 - 2026-12-26
+
+### Added
+
+- `agent-soc hook` audits a Claude Code session when it ends. As a `SessionEnd`
+  hook it prints one line when there are findings of high or critical severity,
+  and nothing otherwise. See
+  [`docs/hooks.md`](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md)
+  ([#176]).
+- `replay --latest` replays the newest session. It takes the same `--source` and
+  directory options as `scan --latest` ([#174]).
+- Markdown reports list the findings by rule, with a count and the first evidence
+  ([#175]).
 
 ### Changed
 
@@ -21,6 +33,11 @@ safe.
   masked in excerpts ([#157], [#173]).
 - Tokens that stand for a page or a request, such as `next_page_token` and
   `--client-token`, are neither reported nor masked ([#173]).
+- A baseline keeps a known finding suppressed when its session grows, moves to
+  another folder or is compressed. This needs a baseline written by this version;
+  those of 0.4.0 still match unchanged sessions ([#171]).
+- The summary of the GitHub Action says when a scan is incomplete because of
+  partial records or a read limit, also when the audit passed ([#156], [#158]).
 
 ### Fixed
 
@@ -33,15 +50,36 @@ safe.
 - Excerpts could show a credential that does not directly follow the name of its
   field. It can be passed to a call, as in `api_key=SecretStr("...")`, stand
   behind a type or another operator, as in `password := "..."`, be a default
-  value, as in `os.getenv("API_KEY", "...")`, or belong to a field inside another
-  one, as in `password:` below `credentials:`. These are now masked and reported
-  ([#157], [#169]).
+  value, as in `api_key = os.getenv("API_KEY", "...")`, or belong to a field inside
+  another one, as in `password:` below `credentials:`. These are now masked and
+  reported ([#157], [#169]).
 - Text that repeats a field such as `a_token=` thousands of times no longer takes
   quadratic time ([#157]).
 - `SECRET_IN_FILE_WRITE` covers the text that Codex and OpenCode patches add. Only
   the paths of the patched files were checked before ([#160]).
 - Files patched with OpenCode's `apply_patch` tool, or with the function form of
   Codex's `apply_patch`, are checked like other written files ([#160]).
+- The last record of a compressed session is read when the end of the file is cut
+  off ([#152]).
+- A session with two names is no longer skipped when only one of them has a
+  supported extension ([#148]), or when a compressed session is also linked as
+  `.jsonl` ([#151]).
+- The MCP server keeps running after a deeply nested malformed request ([#165]),
+  answers malformed requests without an ID in a batch ([#164]), and uses UTF-8
+  whatever the encoding of the console ([#166]).
+- MCP errors no longer repeat an unknown method name or a wrong `min_severity`
+  ([#161], [#162]). A `workspace` that is not a string is an error instead of being
+  ignored ([#163]). When nothing could be scanned because of the read limit, the
+  error says so ([#159]).
+- The GitHub Action accepts `config` and `workspace` paths that begin with a dash
+  ([#153]) and transcript paths with Unicode line separators ([#154]). After an
+  invalid input it publishes a failed result instead of none ([#155]).
+- The search of the replay page also finds accented and Korean text that is stored
+  in another Unicode form ([#170]).
+- Markdown reports keep similar characters apart on consoles with the CP932
+  encoding ([#167]), and keep the spaces at both ends of a session name ([#168]).
+- A baseline that begins with a byte order mark can be read, and errors about a
+  baseline no longer show its path ([#171]).
 
 ## 0.4.0 - 2026-12-26
 
@@ -536,7 +574,29 @@ evidence for risky tool calls.
 [#145]: https://github.com/cynkai/agent-soc/pull/145
 [#146]: https://github.com/cynkai/agent-soc/pull/146
 [#147]: https://github.com/cynkai/agent-soc/pull/147
+[#148]: https://github.com/cynkai/agent-soc/pull/148
+[#151]: https://github.com/cynkai/agent-soc/pull/151
+[#152]: https://github.com/cynkai/agent-soc/pull/152
+[#153]: https://github.com/cynkai/agent-soc/pull/153
+[#154]: https://github.com/cynkai/agent-soc/pull/154
+[#155]: https://github.com/cynkai/agent-soc/pull/155
+[#156]: https://github.com/cynkai/agent-soc/pull/156
 [#157]: https://github.com/cynkai/agent-soc/pull/157
+[#158]: https://github.com/cynkai/agent-soc/pull/158
+[#159]: https://github.com/cynkai/agent-soc/pull/159
 [#160]: https://github.com/cynkai/agent-soc/pull/160
+[#161]: https://github.com/cynkai/agent-soc/pull/161
+[#162]: https://github.com/cynkai/agent-soc/pull/162
+[#163]: https://github.com/cynkai/agent-soc/pull/163
+[#164]: https://github.com/cynkai/agent-soc/pull/164
+[#165]: https://github.com/cynkai/agent-soc/pull/165
+[#166]: https://github.com/cynkai/agent-soc/pull/166
+[#167]: https://github.com/cynkai/agent-soc/pull/167
+[#168]: https://github.com/cynkai/agent-soc/pull/168
 [#169]: https://github.com/cynkai/agent-soc/pull/169
+[#170]: https://github.com/cynkai/agent-soc/pull/170
+[#171]: https://github.com/cynkai/agent-soc/pull/171
 [#173]: https://github.com/cynkai/agent-soc/pull/173
+[#174]: https://github.com/cynkai/agent-soc/pull/174
+[#175]: https://github.com/cynkai/agent-soc/pull/175
+[#176]: https://github.com/cynkai/agent-soc/pull/176
