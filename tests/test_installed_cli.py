@@ -58,9 +58,8 @@ def test_first_run_demo(tmp_path, cli):
     assert "Synthetic demo" in path.read_text(encoding="utf-8")
     path.write_bytes(b"sentinel")
     retry = cli("demo", "-o", str(path))
-    # With shutil.copy2-based publication, overwriting the output succeeds.
-    assert retry.returncode == 0, retry.stderr
-    assert "Synthetic demo" in path.read_text(encoding="utf-8")
+    assert retry.returncode == 2 and "PRIVATE" not in retry.stderr
+    assert path.read_bytes() == b"sentinel"
 
 
 def test_installed_replay(tmp_path, cli):

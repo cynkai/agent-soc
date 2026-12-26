@@ -14,7 +14,9 @@ from .baseline import apply_baseline, load_baseline
 from .catalog import SOURCES, discover_latest, normalize_source, parse_since
 from .engine import ScanDiagnostics, expand_inputs, iter_sessions
 from .models import Severity
-from .custom_rules import run_rules
+from .custom_rules import run_policy_rules
+from .outputs import write_reports
+from .policy import discover_policy_paths
 
 
 def add_options(parser):
@@ -109,7 +111,7 @@ def collect(args, policy):
         if session.source not in agents:
             agents[session.source] = _counts()
         groups = (total, agents[session.source])
-        findings = run_rules([session], policy)
+        findings = run_policy_rules([session], policy)
         suppressed = []
         if baseline is not None:
             findings, suppressed = apply_baseline(findings, baseline)

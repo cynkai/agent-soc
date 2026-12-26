@@ -225,9 +225,9 @@ def test_private_key_is_not_echoed(scan):
 
 
 def test_replay_workspace_and_threshold(scan, tmp_path):
-    page = tmp_path / "replay.html"
     config = 'workspace = "/work"\n' + rule(target="path", pattern="^app/infra/")
     for prefix in ("", 'min_severity = "critical"\n'):
+        page = tmp_path / ("filtered.html" if prefix else "replay.html")
         code, _ = scan(prefix + config, ("Write", {"file_path": "/work/app/infra/main.tf"}),
                        command=("replay",), options=("-o", str(page)))
         assert code == 0
@@ -252,3 +252,18 @@ def test_action_with_explicit_config(scan, tmp_path):
 
     assert github_action.main(env=env, run=run, out=io.StringIO(), err=io.StringIO()) == 2
     assert "findings=1" in output.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("style", ["json", "md", "sarif"])
+def test_custom_output_and_exit_threshold(scan, style):
+    call = ("Bash", {"command": "npm publish"})
+    for threshold, expected in (("high", 2), ("critical", 0)):
+        code, output = scan(rule(), call, options=("--format", style, "--fail-on", threshold))
+        assert code == expected
+        assert "ACME_PUBLISH" in output.out
+        if style == "sarif":
+            run = json.loads(output.out)["runs"][0]
+            result = next(r for r in run["results"] if r["ruleId"] == "ACME_PUBLISH")
+            descriptor = run["tool"]["driver"]["rules"][result["ruleIndex"]]
+            assert descriptor["id"] == result["ruleId"]
+            assert descriptor["properties"]["category"] == "custom"

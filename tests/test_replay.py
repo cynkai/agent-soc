@@ -27,12 +27,14 @@ def test_private_replay(tmp_path, capsys):
     out = tmp_path / "out.html"
     assert main(["replay", str(source), "-o", str(out)]) == 0
     page = out.read_text()
+    assert "<details>" not in page
     assert "Read · file 1" in page and "Command · git" in page
-    assert "default-src 'none'" in page
+    assert "default-src 'none'" in page and page.count("</script>") == 1
     assert not (tmp_path / "marker").exists()
     for text in (page, *capsys.readouterr()):
         assert "privateCanary" not in text and "evil.invalid" not in text
-    assert main(["replay", "--demo", "-o", str(out)]) == 0
+    assert main(["replay", "--demo", "-o", str(out)]) == 2
+    assert out.read_text() == page
 
 
 def test_demo(tmp_path):

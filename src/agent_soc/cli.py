@@ -174,10 +174,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
 
 def _cmd_replay(args: argparse.Namespace) -> int:
     from .replay import replay
-    import sys
-    with open("/tmp/cmd_replay_debug.txt", "w") as f:
-        f.write(f"DBG _cmd_replay: demo={args.demo} config={getattr(args, 'config', None)}\n")
-    
+
     if args.since is not None and not args.latest:
         print("agent-soc: --since can only be used with --latest", file=sys.stderr)
         return EXIT_ERROR
@@ -217,23 +214,12 @@ def _cmd_replay(args: argparse.Namespace) -> int:
         args.transcript = str(latest[0])
         args.demo = False
     if not args.demo:
-        with open("/tmp/cdr_debug.txt", "w") as f:
-            f.write(f"CDR: about to _load_policy, args.config={getattr(args, 'config', None)}\n")
         try:
             args.policy = _load_policy(args)
-            with open("/tmp/cdr_debug.txt", "w") as f:
-                f.write(f"CDR: _load_policy succeeded, custom_rules={len(args.policy.custom_rules) if args.policy else 0}\n")
         except (ValueError, OSError) as exc:
-            with open("/tmp/cdr_debug.txt", "w") as f:
-                f.write(f"CDR: _load_policy failed: {exc}\n")
             print(f"agent-soc: config error: {_terminal_safe(exc)}", file=sys.stderr)
             return EXIT_ERROR
-    with open("/tmp/cdr_debug3.txt", "w") as f:
-        f.write(f"CDR3: about to call replay, demo={args.demo}, policy={getattr(args, 'policy', None) is not None}\n")
-    result = replay(args)
-    with open("/tmp/cdr_debug4.txt", "w") as f:
-        f.write(f"CDR4: replay returned {result}\n")
-    return result
+    return replay(args)
 
 
 def _source_hint(source: str) -> str:

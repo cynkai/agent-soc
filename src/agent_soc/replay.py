@@ -9,13 +9,13 @@ from collections import defaultdict
 from html import escape
 from pathlib import Path
 
-from .custom_rules import run_rules
+from .custom_rules import run_policy_rules
 from .engine import iter_sessions
 from .models import Session, Severity, ToolCall
 from .outputs import staged
 from .policy import Policy
 from .redact import mask_credentials
-from .rules import RULES
+from .rules import RULES, run_rules
 
 
 STATUSES = ("completed", "failed", "denied", "pending", "unknown")
@@ -91,7 +91,7 @@ def render_into(out, sessions, synthetic=False, warnings=(), policy=None):
             number += 1
             alerts = defaultdict(list)
             # Replay has always shown all built-in findings, even under a restrictive policy.
-            findings = (run_rules([session], policy, builtin_policy=Policy())
+            findings = (run_policy_rules([session], policy, builtin_policy=Policy())
                         if policy.custom_rules else run_rules([session], Policy()))
             for finding in findings:
                 e = finding.evidence
@@ -158,8 +158,16 @@ def replay(args):
             with staged(destination) as (out, temporary):
                 shutil.copyfileobj(spool, out, COPY_CHUNK)
                 out.close()
-                # Exclusive publication: copy the spooled output to the destination.
-                shutil.copy2(temporary, destination)
+                # Exclusive publication even if another writer won during the copy.
+                try:
+                    os.link(temporary, destination)
+                except FileExistsError:
+                    print("Output exists; choose another path with -o.", file=sys.stderr)
+                    return 2
+                except (OSError, AttributeError, NotImplementedError):
+                    print("Cannot publish replay. Use -o to choose a new file in a "
+                          "writable directory that supports hard links.", file=sys.stderr)
+                    return 2
     except ValueError as exc:
         if str(exc) == "No tool calls":
             print("No tool calls found in the selected input.", file=sys.stderr)
@@ -169,7 +177,7 @@ def replay(args):
     except (OSError, TypeError, AttributeError):
         print("Cannot replay input or write output. Check for readable tool calls.", file=sys.stderr)
         return 2
-    print("Offline replay saved. Open the HTML file locally.", file=sys.stderr)
+    print("Offline replay saved. Open the HTML file locally.")
     return 0
 
 

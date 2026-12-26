@@ -427,7 +427,7 @@ def _finding(rule: CustomRule, call: ToolCall, location: str, excerpt: str) -> F
     )
 
 
-def run_rules(
+def run_policy_rules(
     sessions: Iterable[Session], policy: Policy, *, builtin_policy: Policy | None = None
 ) -> list[Finding]:
     """Run the built-in rules and the custom rules of the policy, reading each session once."""
