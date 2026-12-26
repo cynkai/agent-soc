@@ -789,3 +789,60 @@ def test_markdown_findings_by_rule_table_escapes_values() -> None:
     assert row == expected
     assert "\n" not in row
     assert "ünïcøde" in row
+
+def test_markdown_findings_by_rule_table_strips_tool_status_suffix() -> None:
+    from agent_soc.models import Evidence, Finding, Severity
+    from agent_soc.report import _md_escape
+
+    findings = [
+        Finding(
+            rule="DESTRUCTIVE_RM",
+            severity=Severity.HIGH,
+            category="destructive-command",
+            title="Recursive forced deletion [tool: failed]",
+            description="d",
+            evidence=Evidence(path="/tmp/a.jsonl", line=1, location="tool_input.command"),
+        ),
+        Finding(
+            rule="DESTRUCTIVE_RM",
+            severity=Severity.HIGH,
+            category="destructive-command",
+            title="Recursive forced deletion [tool: completed]",
+            description="d",
+            evidence=Evidence(path="/tmp/b.jsonl", line=2, location="tool_input.command"),
+        ),
+        Finding(
+            rule="DESTRUCTIVE_RM",
+            severity=Severity.HIGH,
+            category="destructive-command",
+            title="Recursive forced deletion [tool: completed]",
+            description="d",
+            evidence=Evidence(path="/tmp/c.jsonl", line=3, location="tool_input.command"),
+        ),
+        Finding(
+            rule="CUSTOM_RULE",
+            severity=Severity.HIGH,
+            category="other",
+            title="Keep [important] note [tool: unknown]",
+            description="d",
+            evidence=Evidence(path="/tmp/d.jsonl", line=4, location="tool_input.command"),
+        ),
+    ]
+    report = build_report([], findings, generated_at="2026-01-01T00:00:00Z")
+    md = report_to_markdown(report)
+    lines = md.splitlines()
+    header = "| Severity | Rule | Title | Count | First evidence |"
+    start = lines.index(header)
+    rows = []
+    for line in lines[start + 2 :]:
+        if not line.startswith("|"):
+            break
+        rows.append(line)
+
+    assert rows == [
+        "| high | `DESTRUCTIVE_RM` | Recursive forced deletion | 3 | `/tmp/a.jsonl:1` |",
+        f"| high | `CUSTOM_RULE` | {_md_escape('Keep [important] note')} | 1 | `/tmp/d.jsonl:4` |",
+    ]
+    # Full titles remain unchanged in findings sections and JSON.
+    assert report["findings"][0]["title"] == "Recursive forced deletion [tool: failed]"
+    assert "Recursive forced deletion \\[tool: failed\\]" in md

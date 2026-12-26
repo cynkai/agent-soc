@@ -257,6 +257,17 @@ def _md_block(text: object) -> list[str]:
     return [f"{fence}text", value, fence]
 
 
+_KNOWN_TOOL_OUTCOMES = ("completed", "failed", "denied", "pending", "unknown")
+
+
+def _strip_tool_status_suffix(title: str) -> str:
+    for outcome in _KNOWN_TOOL_OUTCOMES:
+        suffix = f" [tool: {outcome}]"
+        if title.endswith(suffix):
+            return title[: -len(suffix)]
+    return title
+
+
 def _findings_by_rule_rows(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str], dict[str, Any]] = {}
     for finding in findings:
@@ -270,7 +281,7 @@ def _findings_by_rule_rows(findings: list[dict[str, Any]]) -> list[dict[str, Any
             groups[key] = {
                 "severity": severity,
                 "rule": rule,
-                "title": str(finding.get("title", "")),
+                "title": _strip_tool_status_suffix(str(finding.get("title", ""))),
                 "count": 0,
                 "first_evidence": f"{transcript}:{line}",
                 "_rank": -Severity.parse(severity).rank,
