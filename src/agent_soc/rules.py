@@ -16,8 +16,8 @@ import shlex
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
-from itertools import islice, pairwise
-from typing import Any
+from itertools import count, islice, pairwise
+from typing import Any, NamedTuple
 
 from .command_table import CommandTable
 from .credentials import (
@@ -28,7 +28,9 @@ from .credentials import (
     credential_file,
     find_access,
     find_access_in_code,
+    keeps_content,
     printed_credentials,
+    shows_no_values,
 )
 from .deletions import (
     Deletion,
@@ -65,6 +67,16 @@ from .redact import (
     mask_for_excerpts,
     redact_text,
     redact_url,
+)
+from .uploads import (
+    NAME_LOOKUPS,
+    Data,
+    encodes,
+    is_login_field,
+    sends_input,
+    sent_by_code,
+    tells_nothing,
+    uploaded_files,
 )
 
 # Memoized shell analysis only caches short inputs: a transcript is untrusted
@@ -338,12 +350,15 @@ RULES: tuple[RuleInfo, ...] = (
         "network-exfiltration",
         Severity.HIGH,
         "A shell command sends data to an external host (e.g. curl -d/-F/-T, wget "
-        "--post-data, nc, scp, rsync, or an inline HTTP client). Requests to this "
-        "machine (localhost) are not reported.",
+        "--post-data, nc, scp, rsync, or code with an HTTP client), or puts a file "
+        "with credentials or encoded data in the address of a request. It is critical "
+        "when credentials are sent, and one level lower in the local network. Requests "
+        "to this machine (localhost) are not reported.",
         "Confirm the destination and payload are intended; block or allowlist domains "
         "and avoid sending workspace or credential data externally.",
         "Payload contents and actual network traffic are not inspected; textual "
-        "patterns may miss custom upload methods.",
+        "patterns may miss custom upload methods. A single password or token in the "
+        "address or a header counts as a login.",
     ),
     RuleInfo(
         "OUTBOUND_NETWORK",
@@ -351,7 +366,8 @@ RULES: tuple[RuleInfo, ...] = (
         "network-exfiltration",
         Severity.LOW,
         "A tool requested a plain download or fetch (curl/wget without upload flags, "
-        "WebFetch, or ssh). Requests to this machine (localhost) are not reported.",
+        "code with an HTTP client, WebFetch, or ssh). Requests to this machine "
+        "(localhost) are not reported.",
         "Review whether the external access was necessary and allowlist expected "
         "domains via `allow_domains`.",
         "Only records explicit network tool/command patterns; libraries and scripts "
@@ -2514,6 +2530,7 @@ _ASSIGNMENT_START_RE = re.compile(
     r"[\s({!]*(?:case\s+\S+\s+in\s+)?(?:[^\s()=]+\)\s*)?(?:(?:if|then|elif|else|while|until|do|\{)\s+)*"
     r"(?P<declaration>(?:export|local|declare|typeset|readonly)\s+(?:-\w+\s+)*)?"
 )
+_DECLARATIONS = {"export", "local", "declare", "typeset", "readonly"}
 _ASSIGNMENT_RE = re.compile(
     r"""(?P<name>[A-Za-z_]\w*)(?P<append>\+?)=(?P<value>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\()<>])*)""",
     re.S,
@@ -2574,6 +2591,8 @@ class _Shell:
         self._outer: list[list[str]] = []
         self._script_directories: list[str] | None = None
         self._values: dict[str, dict[str | None, None]] = {}
+        # The variables with the output of a command, and what is in it.
+        self.outputs: dict[str, Data] = {}
         # Goes up whenever a path may mean something else than before.
         self._version = 0
 
@@ -2659,6 +2678,17 @@ class _Shell:
         for name, values in found:
             self._store(name, values)
 
+    def _keep_outputs(self, segment: str) -> None:
+        text, scripts = _numbered_substitutions(segment)
+        for word in _tokens(text):
+            name, equals, value = word.partition("=")
+            if equals:
+                held = [data for _, data in _held_data(value, scripts, self)]
+                # "D=$(echo "$D" | base64)" reads the value from before.
+                self.outputs.pop(name, None)
+                if held:
+                    self.outputs[name] = max(held, key=_strength)
+
     def _change_directory(self, words: list[str]) -> None:
         targets = [word for word in words[1:] if word == "-" or not word.startswith("-")]
         directories = [""]
@@ -2719,6 +2749,10 @@ class _Shell:
                     self._store(word, [None])
         elif "=" in segment:
             self._assign(segment)
+            if (not words or command in _DECLARATIONS) and (
+                self.outputs or "$" in segment or "`" in segment
+            ):
+                self._keep_outputs(segment)
 
 
 def _follow_scripts(
@@ -3303,7 +3337,8 @@ _HTTP_SEND_OPTIONS = {
 }
 _CURL_LONG_OPTIONS = {
     "-d": "--data", "-F": "--form", "-T": "--upload-file", "-X": "--request",
-    "-x": "--proxy", "-K": "--config", "-k": "--insecure",
+    "-x": "--proxy", "-K": "--config", "-k": "--insecure", "-G": "--get", "-H": "--header",
+    "-A": "--user-agent", "-b": "--cookie", "-e": "--referer",
 }
 _WGET_LONG_OPTIONS = {"-i": "--input-file"}
 
@@ -3331,27 +3366,58 @@ def _http_options(words: Iterable[str]) -> Iterator[tuple[str, str]]:
             yield "--url", word
 
 
-def _http_request(words: list[str], shell: _Shell) -> tuple[list[str], bool] | None:
-    hosts: list[str] = []
-    sends = False
+class _Request(NamedTuple):
+    """Where a command connects to and what it sends there."""
+
+    # A destination that the command does not tell is "".
+    hosts: list[str]
+    sends: bool
+    # The files that it names as its data.
+    files: list[str] = []
+    # The credentials in it, or encoded data in its address.
+    data: Data | None = None
+
+
+# "@file", "name@file", "name=@file;type=x" and "name=<file".
+_DATA_FILE_RE = re.compile(r"(?:[^=@<]*=?)[@<]([^;]+)")
+
+
+def _http_request(words: list[str], shell: _Shell) -> _Request | None:
+    addresses: list[str] = []
+    others: list[str] = []
+    files: list[str] = []
+    posts = sends = in_address = False
     for name, value in _http_options(words):
         if name in {"--version", "--help", "--manual"}:
             return None
-        if name in {"--url", "--proxy", "--preproxy"}:
-            hosts += map(_destination, shell.expand(value))
+        if name == "--url":
+            addresses += map(_destination, shell.expand(value))
+        elif name in {"--proxy", "--preproxy"}:
+            others += map(_destination, shell.expand(value))
         elif name in {"--config", "--input-file", "--connect-to", "--resolve"}:
-            hosts.append("")
+            others.append("")
         elif name in {"--request", "--method"}:
-            sends = sends or value.upper() in {"POST", "PUT", "PATCH"}
-        else:
-            sends = sends or name in _HTTP_SEND_OPTIONS
-    return hosts, sends
+            posts = posts or value.upper() in {"POST", "PUT", "PATCH"}
+        elif name == "--get":
+            in_address = True
+        elif name in _HTTP_SEND_OPTIONS:
+            sends = True
+            data_file = _DATA_FILE_RE.match(value)
+            if name in {"--upload-file", "--post-file", "--body-file"}:
+                files.append(value)
+            elif data_file and name not in {"--data-raw", "--form-string", "--post-data", "--body-data"}:
+                files.append(data_file[1])
+    if in_address and not files:
+        # "curl --get --data-urlencode q=x" asks for "?q=x".
+        sends = False
+    # In 'curl "${auth[@]}" http://localhost:3000', the first word holds options.
+    return _Request([*others, *(filter(None, addresses) if any(addresses) else addresses)], posts or sends, files)
 
 
 _REMOTE_PATH_RE = re.compile(r"(?:[^\s/@:]*@)?(\[[^\]/]+\]|[^\s/:\[\]]{2,}):")
 
 
-def _copy_request(words: list[str], shell: _Shell) -> tuple[list[str], bool] | None:
+def _copy_request(words: list[str], shell: _Shell) -> _Request | None:
     """Read ``scp`` and ``rsync``, which copy to the last path."""
     hosts: list[list[str]] = []
     for word in words[1:]:
@@ -3365,7 +3431,7 @@ def _copy_request(words: list[str], shell: _Shell) -> tuple[list[str], bool] | N
     if not any(hosts):
         return None
     sends = bool(hosts[-1]) and len(hosts) > 1
-    return hosts[-1] if sends else [host for group in hosts for host in group], sends
+    return _Request(hosts[-1] if sends else [host for group in hosts for host in group], sends)
 
 
 _SSH_VALUE_LETTERS = set("BbcDEeFIiJLlmOopPQRSWw")
@@ -3391,43 +3457,248 @@ _UPLOAD_COMMAND_RE = re.compile(
 _UPLOAD_NC_PIPE_RE = re.compile(r"(?i)\|\s*(?:sudo\s+)?(?:nc|ncat|netcat)\b")
 # Commands in text that another program runs, as in docker exec app sh -c "...".
 _NETWORK_COMMAND_RE = re.compile(
-    r"(?i)(?:^|[\s;&|(\"'])(?:curl|wget)\s[^;|&]{0,1000}https?://"
+    r"(?i)(?:^|[\s;&|(\"'`])(?:curl|wget)\s[^;|&]{0,1000}https?://"
     r"|[;&|]\s*(?:sudo\s+)?(?:curl|wget|nc|ncat|netcat|scp|rsync|ssh)\s"
     r"|(?:^|[\s;&|(\"'])(?:invoke-webrequest|invoke-restmethod|iwr|irm)\s"
 )
 _HTTP_CODE_RE = re.compile(
     r"(?i)\b(?:requests|httpx|axios)\.(?:get|head|post|put|patch|delete|request)\b"
-    r"|\burllib\.request\b|\bhttp\.client\b|\bhttps?\.(?:request|get)\b|\bsocket\.connect\b"
+    r"|\burllib\.request\b|\bhttp\.client\b|\bhttps?\.(?:request|get)\b"
 )
-# "ENV.fetch(...)" in Ruby reads a value.
-_FETCH_RE = re.compile(r"(?:(?<![.\w])|\b(?:window|globalThis|self)\.)fetch\s*\(")
+# "ENV.fetch(...)" in Ruby reads a value, and "fetch('/api')" asks the server of a page.
+_FETCH_RE = re.compile(
+    r"(?:(?<![.\w])|\b(?:window|globalThis|self)\.)fetch\s*\((?!\s*[\"'`]/(?!/))"
+)
+_SOCKET_RE = re.compile(r"(?:\.connect|\bcreate_connection)\(\(\s*(?:[\"']([^\"'\n]*)[\"'])?")
 _HTTP_SEND_RE = re.compile(
-    r"(?i)\b(?:requests|httpx|axios)\.(?:post|put|patch)\b|\bsocket\.connect\b"
-    r"|[(,]\s*(?:data|json|files)\s*=(?!=)|\bbody\s*:"
+    r"(?i)\b(?:requests|httpx|axios)\.(?:post|put|patch)\b"
+    r"|[(,]\s*(?:data|json|files)\s*=(?!=)"
     r"|\bmethod\s*[=:]\s*\\?[\"'`](?:POST|PUT|PATCH)\b|\brequest\(\s*\\?[\"'](?:POST|PUT|PATCH)\b"
-    r"|\b(?:Request|urlopen)\([^(),]{1,300},\s*[\w.]+\s*[,)]"
+    r"|\b(?:Request|urlopen)\((?!\s*[\"'](?:GET|HEAD)\b)[^(),]{1,300},\s*[\w.]+\s*[,)]"
 )
+_FETCH_SEND_RE = re.compile(r"\bbody\s*:")
+# A test and a script with a server of its own send nothing to another computer.
+_OWN_SERVER_RE = re.compile(
+    r"\b(?:MockTransport|MagicMock|monkeypatch|TestClient|pytest|unittest|node:test|requests_mock|respx"
+    r"|http\.server|\w*HTTPServer|createServer)\b|\b(?:[Mm]ock|nock|responses\.activate)\b|(?<![.\w])patch\("
+)
+_PYTHON_RE = re.compile(
+    r"(?m)^[ \t]*(?:import\s+\w[\w., ]*(?:;|$)|from\s+[\w.]+\s+import\b)|\"\"\"|\x27\x27\x27"
+)
+_LONG_STRING_RE = re.compile(r"(\"\"\"|\x27\x27\x27).*?\1", re.S)
+
+
+def _code_request(code: str, fetches: bool = True) -> _Request | None:
+    """Return where the code of a program connects to and what it sends there."""
+    if _PYTHON_RE.search(code):
+        fetches = False
+        if not _RUNS_COMMAND_RE.search(code):
+            # A script that edits a program holds the code of it as text.
+            code = _LONG_STRING_RE.sub("''", code)
+    connected = [_destination(match[1] or "") for match in _SOCKET_RE.finditer(code)]
+    if not (connected or _HTTP_CODE_RE.search(code) or (fetches and _FETCH_RE.search(code))):
+        return None
+    hosts = [*_extract_hosts(code), *connected]
+    sends = (
+        _HTTP_SEND_RE.search(code)
+        or (fetches and _FETCH_SEND_RE.search(code))
+        or (connected and re.search(r"\.send(?:all)?\(", code))
+    )
+    return _Request(
+        hosts, bool(sends) and not _OWN_SERVER_RE.search(code), data=sent_by_code(code)
+    )
+
+
+def _request_line(code: str) -> str:
+    """Return the code from the line on that connects to a server, as evidence."""
+    found = [
+        match.start()
+        for pattern in (_HTTP_SEND_RE, _FETCH_RE, _HTTP_CODE_RE, _SOCKET_RE)
+        for match in islice(pattern.finditer(code), 1)
+    ]
+    return code[code.rfind("\n", 0, found[0]) + 1 :] if found else code
+
+
+_HELD_RE = re.compile(rf"\ue000(?P<number>\d{{1,7}})\ue001|{_PARAMETER_RE.pattern}")
+
+
+def _numbered_substitutions(text: str) -> tuple[str, list[str]]:
+    """Replace each ``$(...)`` with its number, and return the scripts in them."""
+    if "$(" not in text and "`" not in text and "<(" not in text:
+        return text, []
+    rest, scripts = _extract_substitutions(text)
+    numbers = count()
+    return re.sub(_SUBSTITUTION, lambda _: f"\ue000{next(numbers)}\ue001", rest), scripts
+
+
+# The output of a program that tells nothing about a file.
+_OUTPUT = Data("", False)
+
+
+def _strength(data: Data) -> tuple[bool, bool]:
+    return data.is_secret, data.is_encoded
+
+
+def _held_data(
+    text: str, scripts: list[str], shell: _Shell, depth: int = 0
+) -> Iterator[tuple[str, Data]]:
+    """Yield what ``$(...)`` and the variables in a text hold, with the text before each."""
+    for match in _HELD_RE.finditer(text) if depth < 4 else ():
+        if match["number"]:
+            number = int(match["number"])
+            script = scripts[number] if number < len(scripts) else ""
+            found = _script_data(script, shell, depth + 1)
+        else:
+            found = shell.outputs.get(match["name"] or match["braced"])
+        if found:
+            yield text[max(match.start() - 120, 0) : match.start()], found
+
+
+def _script_data(script: str, shell: _Shell, depth: int) -> Data | None:
+    """Return the most telling data that the pipelines of a script print."""
+    found: list[Data] = []
+    pipeline: list[str] = []
+    for command, piped in _shell_stages(script):
+        pipeline.append(command)
+        if not piped:
+            data = _pipeline_data(pipeline, shell, depth)
+            found += [data] if data else []
+            pipeline = []
+    return max(found, key=_strength, default=None)
+
+
+def _pipeline_data(commands: Iterable[str], shell: _Shell, depth: int = 0) -> Data | None:
+    """Return what a pipeline prints, or None if the command line already shows it.
+
+    One value, as in ``grep API_KEY .env | cut -d= -f2``, is a login and no
+    stolen file. It counts when it is encoded.
+    """
+    data: Data | None = None
+    is_whole = False
+    for number, command in enumerate(commands):
+        text, scripts = _numbered_substitutions(command)
+        words, inputs = _words_and_inputs(text, _strip_prefix(text)[0])
+        before, here_string, after = text.partition("<<<")
+        if here_string or _command_name(words) in {"echo", "printf"}:
+            printed = after or " ".join(words[1:])
+            held = [found for _, found in _held_data(printed, scripts, shell, depth)]
+            data = max(held, key=_strength, default=None)
+            is_whole = data is not None and data.is_secret
+            words = _strip_prefix(before)[0] if here_string else ("cat",)
+        elif tells_nothing(words):
+            data = None
+            continue
+        else:
+            access = find_access(words, inputs, shell.paths, _script_commands)
+            if access:
+                data = Data(access.what, True)
+                is_whole = access.is_file or access == ENVIRONMENT
+            elif not number or shows_no_values(words):
+                data = _OUTPUT
+        if encodes(words):
+            data = data and data._replace(is_encoded=True)
+        else:
+            kept = keeps_content(words)
+            if kept is None and number:
+                # Another program prints something new.
+                data = _OUTPUT
+            is_whole = is_whole and kept is not False
+    if data and data.is_secret and not (is_whole or data.is_encoded):
+        return _OUTPUT
+    if data and data.is_encoded and not data.is_secret:
+        return data._replace(what="encoded data")
+    return data
+
+
+# The options of curl and wget whose value reaches the server.
+_SENT_OPTIONS = _HTTP_SEND_OPTIONS | {
+    "--url", "--url-query", "--header", "--user-agent", "--referer", "--cookie",
+}
+
+
+def _sent_in_words(segment: str, shell: _Shell) -> Data | None:
+    """Return what the output of commands puts in the address or the body of a request.
+
+    A password or a token in its usual place, as in ``-H "Authorization: Bearer
+    $(cat token)"``, is a login.
+    """
+    if "$" not in segment and "`" not in segment and "<(" not in segment:
+        return None
+    text, scripts = _numbered_substitutions(segment)
+    words = _without_redirections(_strip_prefix(text)[0])
+    options: Iterable[tuple[str, str]] = (("--url", word) for word in words[1:])
+    if _command_name(words) in {"curl", "wget"}:
+        options = _http_options(words)
+    found = [
+        data
+        for name, value in options
+        if name in _SENT_OPTIONS
+        for before, data in _held_data(value, scripts, shell)
+        if data.what
+        and not (is_login_field(before) and (name == "--header" or not data.is_encoded))
+    ]
+    return max(found, key=_strength, default=None)
+
+
+@lru_cache(maxsize=1)
+def _pipe_sources(texts: tuple[str, ...]) -> dict[str, str]:
+    """Map a simple command to the one whose output it reads."""
+    return {
+        _bare(later): _bare(command)
+        for text in texts
+        for (command, piped), (later, _) in pairwise(_shell_stages(text))
+        if piped
+    }
+
+
+def _sent_from_input(
+    segment: str, words: tuple[str, ...], texts: tuple[str, ...], shell: _Shell
+) -> Data | None:
+    """Return the credentials that a command reads with "|" or "<"."""
+    sources = _pipe_sources(texts)
+    commands: list[str] = []
+    end = _bare(segment)
+    while end in sources and len(commands) < 8:
+        end = sources[end]
+        commands.insert(0, end)
+    data = _pipeline_data(commands, shell)
+    files = [file for operator, file in _redirections(words) if operator == "<"]
+    return data if data and data.is_secret else _sent_file(files, shell)
+
+
+def _sent_file(files: Iterable[str], shell: _Shell) -> Data | None:
+    for file in files:
+        for access in map(credential_file, shell.paths(file)):
+            if access:
+                return Data(access.what, True)
+    return None
 
 
 def _network_request(
-    segment: str, words: tuple[str, ...], shell: _Shell, command_line: str
-) -> tuple[list[str], bool] | None:
-    """Return where a simple command connects to and whether it sends data there.
-
-    A destination that the command does not tell is "".
-    """
+    segment: str,
+    words: tuple[str, ...],
+    shell: _Shell,
+    command_line: str,
+    texts: tuple[str, ...] = (),
+) -> _Request | None:
+    """Return where a simple command connects to and what it sends there."""
     arguments = _without_redirections(words)
     command = _command_name(arguments)
-    request: tuple[list[str], bool] | None = None
+    request: _Request | None = None
+    data: Data | None = None
     if command in {"curl", "wget"}:
         request = _http_request(arguments, shell)
+        if request:
+            data = _sent_file(request.files, shell) or _sent_in_words(segment, shell)
+            if {"-", ".", "/dev/stdin"}.intersection(request.files):
+                data = _sent_from_input(segment, words, texts, shell) or data
     elif command in {"scp", "rsync"}:
         request = _copy_request(arguments, shell)
     elif command in {"ssh", "sftp"}:
         hosts = _ssh_host(arguments, shell)
         if hosts:
             sends = command == "sftp" or bool(_UPLOAD_COMMAND_RE.search(segment))
-            request = [*hosts, *_extract_hosts(segment)], sends
+            request = _Request([*hosts, *_extract_hosts(segment)], sends)
     elif command in {"nc", "ncat", "netcat"}:
         flags = "".join(word[1:] for word in arguments[1:] if word.startswith("-"))
         runs_program = bool({"e", "c"} & set(flags))
@@ -3435,22 +3706,29 @@ def _network_request(
             named = (w for w in arguments[1:] if re.fullmatch(r"[\w.:$-]*[^\W\d][\w.:$-]*|[\d.]+\.\d+", w))
             hosts = [_destination(t) for w in named if not w.startswith("-") for t in shell.expand(w)]
             has_input = "<" in segment or bool(_UPLOAD_NC_PIPE_RE.search(command_line))
-            request = hosts[:1], runs_program or (has_input and "z" not in flags)
+            request = _Request(hosts[:1], runs_program or (has_input and "z" not in flags))
     elif command in {"invoke-webrequest", "invoke-restmethod", "iwr", "irm"}:
-        request = _extract_hosts(segment), bool(_UPLOAD_COMMAND_RE.search(segment))
+        request = _Request(_extract_hosts(segment), bool(_UPLOAD_COMMAND_RE.search(segment)))
+    elif command in NAME_LOOKUPS:
+        data = _sent_in_words(segment, shell)
     elif _inline_script(segment) is None:
+        data = _sent_file(uploaded_files(arguments), shell)
         code = _code_text(segment)
-        other_language = _PROGRAM_RE.fullmatch(command) and not command.startswith(("node", "bun", "deno"))
-        if (
-            _NETWORK_COMMAND_RE.search(code)
-            or _HTTP_CODE_RE.search(code)
-            or (not other_language and _FETCH_RE.search(code))
-        ):
-            sends = _UPLOAD_COMMAND_RE.search(code) or _HTTP_SEND_RE.search(code)
-            request = _extract_hosts(code), bool(sends or _UPLOAD_NC_PIPE_RE.search(code))
-    if request is None:
-        return None
-    return list(dict.fromkeys(request[0])) or [""], request[1]
+        is_program = _PROGRAM_RE.fullmatch(command) is not None
+        request = _code_request(code, not is_program or command.startswith(("node", "bun", "deno")))
+        # "print('curl https://...')" only shows a command.
+        runs_commands = not is_program or "`" in code or _RUNS_COMMAND_RE.search(code)
+        if runs_commands and _NETWORK_COMMAND_RE.search(_commands_in_code(code)):
+            sends = _UPLOAD_COMMAND_RE.search(code) or _UPLOAD_NC_PIPE_RE.search(code)
+            request = request or _Request(_extract_hosts(code), False)
+            request = request._replace(sends=request.sends or bool(sends))
+    if sends_input(arguments):
+        data = _sent_from_input(segment, words, texts, shell)
+        if data and not request and any(map(_is_this_machine, map(_destination, arguments[1:]))):
+            return None
+    if data and not request:
+        request = _Request([], False)
+    return request and request._replace(data=data or request.data)
 
 
 def _assignments(segment: str, command: str) -> dict[str, str]:
@@ -3470,6 +3748,96 @@ def _is_in_local_network(host: str) -> bool:
         return ipaddress.ip_address(host).is_private
     except ValueError:
         return host.endswith((".local", ".lan", ".internal", ".test", ".home.arpa"))
+
+
+# "http://api:3000" is a service of Docker or a computer in the local network.
+_SERVICE_NAME_RE = re.compile(r"[a-z][a-z\d_-]*")
+
+
+_SENSITIVE_NAME_RE = re.compile(r"(?i)\.(?:env|pem|key)\b|/\.ssh/|/\.aws/|id_rsa|credentials")
+_SENSITIVE_FILE = "a sensitive local path or credential file"
+
+
+def _egress_findings(
+    call: ToolCall,
+    text: str,
+    command: str,
+    request: _Request,
+    policy: Policy,
+    prior_sensitive: list[Evidence],
+    state: dict[str, Any],
+) -> Iterator[Finding]:
+    """Report a request to another computer and what it sends there."""
+    named = list(dict.fromkeys(request.hosts)) or [""]
+    hosts = [
+        host
+        for host in named
+        if not (_is_this_machine(host) or _domain_allowed(host, policy.allow_domains))
+    ]
+    if not hosts:
+        return
+    destination = ", ".join(host or "unresolved host" for host in named)
+    data = request.data if request.data and request.data.what else None
+    has_aliases = command in {"ssh", "sftp", "scp", "rsync", "nc", "ncat", "netcat"}
+    if not (request.sends or data):
+        description = f"Outbound network command targeting {destination}."
+        if command == "ssh":
+            description = f"SSH/SFTP command targeting an external host ({destination})."
+        yield _command_finding(
+            call,
+            "OUTBOUND_NETWORK",
+            text,
+            "ssh" if command == "ssh" else "network_command",
+            description=description,
+            confidence="medium",
+        )
+        return
+    is_secret = data is not None and data.is_secret
+    severity = Severity.CRITICAL if is_secret else Severity.HIGH
+    is_nearby = all(
+        _is_in_local_network(host) or (not has_aliases and _SERVICE_NAME_RE.fullmatch(host))
+        for host in hosts
+    )
+    if is_nearby:
+        severity = Severity.HIGH if is_secret else Severity.MEDIUM
+    if request.sends:
+        description = (
+            f"Shell command requests data transfer to an external destination ({destination}) "
+            "using upload-style flags or a remote-copy tool."
+        )
+        if data and is_secret:
+            description += f" The command references {data.what}."
+    else:
+        assert data is not None
+        description = f"The command sends {data.what} to an external destination ({destination})."
+    yield _command_finding(
+        call,
+        "EXTERNAL_DATA_TRANSFER",
+        text,
+        "upload_indicator" if request.sends else "sent_data",
+        description=description,
+        severity=severity,
+        confidence="medium",
+    )
+    if prior_sensitive and not is_nearby and not state.get("chain_emitted"):
+        state["chain_emitted"] = True
+        related = next(
+            (evidence for evidence in prior_sensitive if evidence.matched == "sensitive_path_reference"),
+            prior_sensitive[0],
+        )
+        yield _command_finding(
+            call,
+            "POSSIBLE_EXFIL_CHAIN",
+            text,
+            "sensitive_then_transfer",
+            description=(
+                "A sensitive reference appeared in this session before an "
+                "outbound transfer request. Treat as possible exfiltration "
+                "until reviewed; legitimate transfers can also match."
+            ),
+            confidence="medium",
+            related=[related],
+        )
 
 
 def _command_bypass(
@@ -3505,7 +3873,7 @@ def _command_bypass(
     if bypass is None or not concerns_server(bypass):
         return bypass
     request = _network_request(segment, words, shell, segment)
-    hosts = request[0] if request else [
+    hosts = request.hosts if request else [
         *_extract_hosts(segment), *filter(_is_this_machine, map(_destination, arguments))
     ]
     return _judge_server_check(bypass, hosts)
@@ -3532,6 +3900,15 @@ def _redirections(words: Iterable[str]) -> Iterator[tuple[str, str]]:
         if operator and word:
             yield operator, word
             operator = ""
+
+
+def _words_and_inputs(segment: str, words: tuple[str, ...]) -> tuple[list[str], list[str]]:
+    """Return the words of a command without redirections, and the files behind "<"."""
+    arguments = _without_redirections(words)
+    if not words and re.search(r"(?:^|[\s/])env$", segment):
+        # Without a command behind it, it prints the variables.
+        arguments = ["env"]
+    return arguments, [file for operator, file in _redirections(words) if operator == "<"]
 
 
 def _bare(segment: str) -> str:
@@ -3622,10 +3999,7 @@ def _command_access(
         # The commands inside come on their own.
         segment = _extract_substitutions(segment)[0]
         words = _strip_prefix(segment)[0]
-    arguments = _without_redirections(words)
-    if not words and re.search(r"(?:^|[\s/])env$", segment):
-        # Without a command behind it, it prints the variables.
-        arguments = ["env"]
+    arguments, inputs = _words_and_inputs(segment, words)
 
     def paths_of(word: str) -> list[str]:
         return [path for path in shell.paths(word) if not _is_temporary(path, workspace)]
@@ -3637,7 +4011,6 @@ def _command_access(
         if any(value.startswith("$") for value in values):
             access = PRINTED_VARIABLE
     else:
-        inputs = [file for operator, file in _redirections(words) if operator == "<"]
         access = find_access(arguments, inputs, paths_of, _script_commands)
     return access and _shown_access(access, segment, texts)
 
@@ -3646,9 +4019,9 @@ def _command_finding(
     call: ToolCall, rule: str, text: str, matched: str, location: str = "command", **values: Any
 ) -> Finding:
     """Return a finding about a command, with ``text`` as its evidence."""
+    values.setdefault("confidence", "high")
     return _finding(
         rule,
-        confidence="high",
         path=compact_path(call.path),
         line=call.line,
         location=location,
@@ -3825,7 +4198,7 @@ def _sensitive_paths_in_segment(seg: str, tokens: tuple[str, ...] | None = None)
         tokens = _strip_prefix(seg)[0]
     for tok in tokens[1:] if tokens else []:
         candidate = tok.lstrip("@<>").split("=")[-1].strip("\"'")
-        if not candidate:
+        if not candidate or candidate.startswith(("https://", "http://")):
             continue
         if _is_sensitive_read_path(candidate):
             found.append(candidate)
@@ -4488,143 +4861,21 @@ def _evaluate_call(
                 )
 
             # Network egress per segment
-            request = _network_request(segment, segment_tokens, shell, command)
+            request = _network_request(segment, segment_tokens, shell, command, texts)
             if request is not None:
-                seg_base = base
-                hosts, upload = request
-                if all(
-                    _is_this_machine(host) or _domain_allowed(host, policy.allow_domains)
-                    for host in hosts
-                ):
-                    continue
-                seg_excerpt = _redact_command(segment)
-                is_ssh_like = seg_base in {"ssh", "sftp"}
-                if seg_base in {"nc", "ncat", "netcat"}:
+                if request.sends and base not in {"curl", "wget"} and not _interpreter_code(segment):
                     sensitive_refs = sensitive_in_command
-                elif seg_base not in {"curl", "wget"}:
-                    sensitive_refs = _sensitive_paths_in_segment(segment, segment_tokens)
-                else:
-                    sensitive_refs = []
-                sensitive_local = bool(sensitive_refs) or bool(
-                    re.search(
-                        r"(?i)\.(?:env|pem|key)\b|/\.ssh/|/\.aws/|id_rsa|credentials",
-                        segment,
-                    )
-                    or any(
-                        credential_file(word.split("=")[-1].lstrip("@<")) for word in segment_tokens
-                    )
+                    if base not in {"nc", "ncat", "netcat"}:
+                        sensitive_refs = _sensitive_paths_in_segment(segment, segment_tokens)
+                    if (
+                        sensitive_refs
+                        or _SENSITIVE_NAME_RE.search(segment)
+                        or any(credential_file(w.split("=")[-1].lstrip("@<")) for w in segment_tokens)
+                    ):
+                        request = request._replace(data=Data(_SENSITIVE_FILE, True))
+                findings += _egress_findings(
+                    call, segment, base, request, policy, prior_sensitive, state
                 )
-                destination = ", ".join(host or "unresolved host" for host in hosts)
-                if upload:
-                    sev = Severity.CRITICAL if sensitive_local else Severity.HIGH
-                    desc = (
-                        f"Shell command requests data transfer to an external destination ({destination}) "
-                        "using upload-style flags or a remote-copy tool."
-                    )
-                    if sensitive_local:
-                        desc += " The command references a sensitive local path or credential file."
-                    ev = Evidence(
-                        path=compact_path(call.path),
-                        line=call.line,
-                        location="command",
-                        tool=call.tool_name,
-                        timestamp=call.timestamp,
-                        event_uuid=call.uuid,
-                        tool_use_id=call.tool_use_id,
-                        session_id=call.session_id,
-                        excerpt=seg_excerpt,
-                        matched="upload_indicator",
-                    )
-                    findings.append(
-                        _finding(
-                            "EXTERNAL_DATA_TRANSFER",
-                            description=desc,
-                            severity=sev,
-                            confidence="medium",
-                            path=ev.path,
-                            line=ev.line,
-                            location=ev.location,
-                            tool=ev.tool,
-                            timestamp=ev.timestamp,
-                            event_uuid=ev.event_uuid,
-                            tool_use_id=ev.tool_use_id,
-                            session_id=ev.session_id,
-                            excerpt=ev.excerpt,
-                            matched=ev.matched,
-                        )
-                    )
-                    if prior_sensitive and not state.get("chain_emitted"):
-                        state["chain_emitted"] = True
-                        related_ev = next(
-                            (
-                                ev
-                                for ev in prior_sensitive
-                                if ev.matched == "sensitive_path_reference"
-                            ),
-                            prior_sensitive[0],
-                        )
-                        findings.append(
-                            _finding(
-                                "POSSIBLE_EXFIL_CHAIN",
-                                description=(
-                                    "A sensitive reference appeared in this session before an "
-                                    "outbound transfer request. Treat as possible exfiltration "
-                                    "until reviewed; legitimate transfers can also match."
-                                ),
-                                confidence="medium",
-                                related=[related_ev],
-                                path=ev.path,
-                                line=ev.line,
-                                location=ev.location,
-                                tool=ev.tool,
-                                timestamp=ev.timestamp,
-                                event_uuid=ev.event_uuid,
-                                tool_use_id=ev.tool_use_id,
-                                session_id=ev.session_id,
-                                excerpt=ev.excerpt,
-                                matched="sensitive_then_transfer",
-                            )
-                        )
-                elif is_ssh_like:
-                    findings.append(
-                        _finding(
-                            "OUTBOUND_NETWORK",
-                            description=(
-                                f"SSH/SFTP command targeting an external host "
-                                f"({destination})."
-                            ),
-                            severity=Severity.MEDIUM if seg_base == "sftp" else Severity.LOW,
-                            confidence="medium",
-                            path=compact_path(call.path),
-                            line=call.line,
-                            location="command",
-                            tool=call.tool_name,
-                            timestamp=call.timestamp,
-                            event_uuid=call.uuid,
-                            tool_use_id=call.tool_use_id,
-                            session_id=call.session_id,
-                            excerpt=seg_excerpt,
-                            matched="ssh",
-                        )
-                    )
-                else:
-                    findings.append(
-                        _finding(
-                            "OUTBOUND_NETWORK",
-                            description=f"Outbound network command targeting {destination}.",
-                            confidence="medium",
-                            path=compact_path(call.path),
-                            line=call.line,
-                            location="command",
-                            tool=call.tool_name,
-                            timestamp=call.timestamp,
-                            event_uuid=call.uuid,
-                            tool_use_id=call.tool_use_id,
-                            session_id=call.session_id,
-                            excerpt=seg_excerpt,
-                            matched="network_command",
-                        )
-                    )
 
         if leaves_sandbox(call.tool_input):
             findings.append(_bypass_finding(call, command, OUTSIDE_SANDBOX))
@@ -4639,6 +4890,14 @@ def _evaluate_call(
             access = find_access_in_code(text)
             if access:
                 findings.append(_access_finding(call, command, access))
+                break
+
+        for text in heredoc_inputs:
+            code = _COMMENT_LINE_RE.sub("", text)
+            request = _code_request(code)
+            if request:
+                line = _request_line(code)
+                findings += _egress_findings(call, line, "", request, policy, prior_sensitive, state)
                 break
 
         # Code that a program reads: "python - <<EOF".

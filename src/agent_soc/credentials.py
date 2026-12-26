@@ -315,6 +315,28 @@ def shows_no_values(words: Sequence[str]) -> bool:
     return program in {"wc", "shasum", "sha256sum", "md5", "md5sum"}
 
 
+def keeps_content(words: Sequence[str]) -> bool | None:
+    """Whether a filter prints the whole text that it reads, or only a value of it.
+
+    Another program prints something else, so the answer is None.
+    """
+    program = program_name(words[0]) if words else ""
+    expression, _, options = _arguments(program, words[1:])
+    given = options.keys()
+    if program in _GREPS:
+        return bool(given & {"v", "--invert-match"})
+    if program in {"jq", "yq"}:
+        return re.fullmatch(r"\.?|@\w+|tostring", expression) is not None
+    if program == "sed":
+        return not given & {"n", "--quiet"}
+    if program in {"head", "tail"}:
+        return re.match(r"-(?:n ?)?1\b", " ".join(words[1:3])) is None
+    if program in {"awk", "gawk", "python", "node", "ruby", "perl", "php"}:
+        return False
+    # Nothing is left of "xargs", which prints what it reads without a command behind it.
+    return True if not words or program in _PRINTING | {"tee"} else None
+
+
 def after_filters(access: Access, later: Iterable[Sequence[str]]) -> Access | None:
     """Return what is left of an access after the commands that read its output.
 
