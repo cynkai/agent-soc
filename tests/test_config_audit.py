@@ -719,7 +719,6 @@ def test_named_special_files(monkeypatch, capsys, tmp_path):
     import os
 
     monkeypatch.chdir(tmp_path)
-    Path("dir").mkdir()
     name = "-odd\n\x1b\t.md"
     Path(name).write_bytes(b"---\n---\nhttps://private.invalid")
     Path("link").symlink_to(name)
@@ -729,4 +728,41 @@ def test_named_special_files(monkeypatch, capsys, tmp_path):
     assert code == 2
     assert out == "".join(json.dumps(row) + "\n" for row in [
         {"path": name, "flags": ["http-reference"]},
-        *({"path": p, "error": "invalid input"} for p in ["link", "parent/" + name, "pipe"])])
+        {"path": "link", "error": "invalid input"},
+        {"path": "parent/" + name, "flags": ["http-reference"]},
+        {"path": "pipe", "error": "invalid input"}])
+
+
+def test_absolute_symlinked_parent(monkeypatch, capsys, tmp_path):
+    parent = tmp_path / "alias"
+    target = tmp_path / "configs"
+    target.mkdir()
+    (target / "ok.json").write_bytes(b'{"mcpServers":{"demo":{"command":"local"}}}')
+    try:
+        parent.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks unavailable")
+    name = str(parent / "ok.json")
+    code, out = invoke(monkeypatch, capsys, b"", "mcp", name)
+    assert code == 0
+    assert json.loads(out) == {"path": name, "servers": 1, "findings": []}
+
+
+def test_searchable_parent_without_read_permission(monkeypatch, capsys, tmp_path):
+    import os
+
+    if os.name != "posix" or os.geteuid() == 0:
+        pytest.skip("requires unprivileged POSIX permissions")
+    parent = tmp_path / "noread"
+    parent.mkdir()
+    path = parent / "ok.json"
+    path.write_bytes(b'{"mcpServers":{"demo":{"command":"local"}}}')
+    parent.chmod(0o311)
+    try:
+        if os.access(parent, os.R_OK):
+            pytest.skip("filesystem permits directory reads")
+        code, out = invoke(monkeypatch, capsys, b"", "mcp", str(path))
+        assert code == 0
+        assert json.loads(out) == {"path": str(path), "servers": 1, "findings": []}
+    finally:
+        parent.chmod(0o700)

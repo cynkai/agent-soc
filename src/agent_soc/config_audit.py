@@ -9,7 +9,6 @@ import re
 import shlex
 import stat
 import sys
-from contextlib import ExitStack
 from importlib import resources
 from pathlib import Path
 
@@ -302,34 +301,20 @@ def review_stdin(kind: str) -> tuple[int, str]:
 
 
 def _read_named(name: str) -> bytes:
-    # Pin each directory so concurrent replacements cannot redirect the read.
-    path = Path(name)
-    if not path.name or name.endswith(("/", "/.")):
+    before = os.lstat(name)
+    if not stat.S_ISREG(before.st_mode):
         raise ValueError
-    with ExitStack() as stack:
-        parent = None
-        flags = os.O_RDONLY
-        if os.name == "nt":
-            # Windows lacks openat. Reject junctions and other reparse points.
-            for component in (*reversed(path.parents), path):
-                if component.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                    raise ValueError
-            flags |= os.O_BINARY
-        else:
-            flags |= os.O_NOFOLLOW | os.O_NONBLOCK
-            for component in path.parts[:-1]:
-                parent = os.open(component, flags | os.O_DIRECTORY, dir_fd=parent)
-                stack.callback(os.close, parent)
-        target = name if parent is None else path.name
-        before = os.stat(target, dir_fd=parent, follow_symlinks=False)
-        if not stat.S_ISREG(before.st_mode):
+    flags = os.O_RDONLY
+    if os.name == "nt":
+        if before.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
             raise ValueError
-        fd = os.open(target, flags, dir_fd=parent)
-        stack.callback(os.close, fd)
-        if not os.path.samestat(before, os.fstat(fd)):
+        flags |= os.O_BINARY
+    else:
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(name, flags), "rb") as stream:
+        if not os.path.samestat(before, os.fstat(stream.fileno())):
             raise ValueError
-        with open(fd, "rb", closefd=False) as stream:
-            return stream.read(LIMIT + 1)
+        return stream.read(LIMIT + 1)
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:

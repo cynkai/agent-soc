@@ -59,9 +59,10 @@ The audit continues after errors. With no files, stdin and `--example` retain
 their single JSON response. Do not combine files with `--example`.
 
 Each document is limited to 256 KiB plus one byte to detect overflow. Named
-inputs must be regular files. The audit opens them read-only, rejects symlinks
-along the path and does no discovery. On Windows, reparse points are checked
-before opening. Avoid concurrent changes to Windows input directories.
+inputs are opened read-only. Parent directories resolve normally, including
+through symlinks. The final component must be a regular file, and cannot be
+a symlink or a Windows reparse point. Windows checks reparse points before
+opening, so avoid replacing the file during review.
 
 - **0** means all inputs were valid. Findings are informational by default.
 - **1** means `--fail-on findings` was set and at least one flag matched.
