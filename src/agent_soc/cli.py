@@ -469,6 +469,12 @@ def _cmd_completion(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_hook(args: argparse.Namespace) -> int:
+    from .hook import run_hook
+
+    return run_hook(min_severity=args.min_severity)
+
+
 def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--source",
@@ -675,6 +681,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="shell to generate completions for",
     )
     completion.set_defaults(func=_cmd_completion)
+
+    hook = sub.add_parser(
+        "hook",
+        help="audit one SessionEnd hook transcript from stdin",
+        description=(
+            "Read one Claude Code SessionEnd hook JSON object from stdin, audit the "
+            "transcript it names, and print a short user-visible message to stderr "
+            "only when findings meet the selected severity. Never exits 2."
+        ),
+    )
+    hook.add_argument(
+        "--min-severity",
+        choices=["info", "low", "medium", "high", "critical"],
+        default="high",
+        help="only report findings at or above this severity (default: high)",
+    )
+    hook.set_defaults(func=_cmd_hook)
 
     return parser
 
