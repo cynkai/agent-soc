@@ -197,3 +197,133 @@ def test_tied_cross_source_aliases_rank_before_dedup_and_limit(tmp_path, capsys)
         result = call_tool("list_sessions", args)
         assert json.loads(result["content"][0]["text"])["sessions"] == rows
         assert [row["source"] for row in rows] == ["codex", "opencode"][:limit]
+
+def test_parse_since_units_and_date():
+    from datetime import datetime, timezone
+    from agent_soc.catalog import parse_since
+
+    now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
+    now_ns = int(now.timestamp() * 1_000_000_000)
+    assert parse_since("24h", now=now) == now_ns - 24 * 3600 * 1_000_000_000
+    assert parse_since("7d", now=now) == now_ns - 7 * 24 * 3600 * 1_000_000_000
+    assert parse_since("2w", now=now) == now_ns - 14 * 24 * 3600 * 1_000_000_000
+
+
+def test_parse_since_date_uses_local_midnight(monkeypatch):
+    import time
+    from datetime import datetime
+    from agent_soc.catalog import parse_since
+
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        cutoff = parse_since("2026-12-20", now=datetime(2026, 12, 26, 12, 0, tzinfo=datetime.now().astimezone().tzinfo))
+        # midnight 2026-12-20 in America/New_York
+        expected = int(datetime(2026, 12, 20).timestamp() * 1_000_000_000)
+        assert cutoff == expected
+    finally:
+        monkeypatch.setenv("TZ", "UTC")
+        time.tzset()
+
+
+def test_parse_since_date_dst_spring_forward(monkeypatch):
+    import time
+    from datetime import datetime
+    from agent_soc.catalog import parse_since
+
+    monkeypatch.setenv("TZ", "America/New_York")
+    time.tzset()
+    try:
+        # 2026-03-08 is DST spring-forward day in US (clocks jump 2am->3am).
+        cutoff = parse_since("2026-03-08", now=datetime(2026, 3, 10, 12, 0).astimezone())
+        expected = int(datetime(2026, 3, 8).timestamp() * 1_000_000_000)
+        assert cutoff == expected
+        # a file at 00:30 local on that day is after midnight boundary
+        after = int(datetime(2026, 3, 8, 0, 30).timestamp() * 1_000_000_000)
+        before = int(datetime(2026, 3, 7, 23, 30).timestamp() * 1_000_000_000)
+        assert after >= cutoff
+        assert before < cutoff
+    finally:
+        monkeypatch.setenv("TZ", "UTC")
+        time.tzset()
+
+
+def test_parse_since_rejects_invalid():
+    from datetime import datetime, timezone
+    from agent_soc.catalog import parse_since
+    import pytest
+
+    now = datetime(2026, 12, 26, 12, 0, 0, tzinfo=timezone.utc)
+    bad = ["0h", "0d", "0w", "-1d", "-24h", "1.5h", "1,5d", "24", "h", "24H", "7D", "2W",
+           "yesterday", "2026-2-20", "2026-12-20T00:00:00", "20261220", "999999999999999999d",
+           "24hours", "", " 24h", "24h "]
+    for value in bad:
+        with pytest.raises(ValueError):
+            parse_since(value, now=now)
+
+
+def test_list_sessions_since_filters_before_limit(tmp_path):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    old = claude / "old.jsonl"
+    mid = claude / "mid.jsonl"
+    new = claude / "new.jsonl"
+    for p in (old, mid, new):
+        p.write_text("{}\n")
+    os.utime(old, (100, 100))
+    os.utime(mid, (200, 200))
+    os.utime(new, (300, 300))
+
+    # since cutoff at 200s (ns) includes mid (boundary) and new
+    rows = list_sessions(str(claude), source="claude-code", since_ns=200 * 1_000_000_000)
+    assert [Path(r["transcript"]).name for r in rows] == ["new.jsonl", "mid.jsonl"]
+
+    # combined with limit: filter before limit
+    rows = list_sessions(str(claude), source="claude-code", since_ns=200 * 1_000_000_000, limit=1)
+    assert [Path(r["transcript"]).name for r in rows] == ["new.jsonl"]
+
+    # combined with search
+    (claude / "mid-match.jsonl").write_text("{}\n")
+    os.utime(claude / "mid-match.jsonl", (200, 200))
+    rows = list_sessions(str(claude), source="claude-code", since_ns=200 * 1_000_000_000, search="match")
+    assert [Path(r["transcript"]).name for r in rows] == ["mid-match.jsonl"]
+
+
+def test_discover_latest_since_filters(tmp_path):
+    from agent_soc.catalog import discover_latest
+
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    old = claude / "old.jsonl"
+    boundary = claude / "boundary.jsonl"
+    new = claude / "new.jsonl"
+    for p in (old, boundary, new):
+        p.write_text("{}\n")
+    os.utime(old, (100, 100))
+    os.utime(boundary, (200, 200))
+    os.utime(new, (300, 300))
+
+    found = discover_latest(source="claude-code", claude_dir=str(claude), since_ns=200 * 1_000_000_000)
+    assert [p.name for p in found] == ["new.jsonl", "boundary.jsonl"]
+
+    # no match
+    found = discover_latest(source="claude-code", claude_dir=str(claude), since_ns=400 * 1_000_000_000)
+    assert found == []
+
+
+def test_list_sessions_since_ties_and_future(tmp_path):
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    a = claude / "a.jsonl"
+    b = claude / "b.jsonl"
+    future = claude / "future.jsonl"
+    for p in (a, b, future):
+        p.write_text("{}\n")
+    os.utime(a, (200, 200))
+    os.utime(b, (200, 200))  # tie
+    os.utime(future, (9999999999, 9999999999))  # future
+    rows = list_sessions(str(claude), source="claude-code", since_ns=200 * 1_000_000_000)
+    names = [Path(r["transcript"]).name for r in rows]
+    # newest first, tie broken by path (same as existing)
+    assert names == ["future.jsonl", "a.jsonl", "b.jsonl"]
+
