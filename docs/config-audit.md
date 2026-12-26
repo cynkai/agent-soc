@@ -56,7 +56,8 @@ rejected input.
 
 Server findings list a 1-based `server` index and sorted `flags`; only servers
 with at least one flag appear. MCP flags are `endpoint`, `http-reference`,
-`credential-argument`, `credential-binding` and `broad-tools`. Skill output
+`credential-argument`, `credential-binding`, `broad-tools`, `remote-code`,
+`unpinned-package`, `host-access` and `destructive-command`. Skill output
 has a sorted top-level `flags` list using `broad-tools`, `credential-mention`
 and `http-reference`.
 
@@ -82,6 +83,19 @@ remains in process memory.
   argument names and nonempty bindings whose env/header name looks
   credential-like, including placeholders. `autoApprove` and `allowedTools`
   lists trigger review for wildcards, shell-like tools or ten or more entries.
+  Launch checks use the command and its arguments together. Only fixed labels
+  are returned. The scanner's remote execution rule maps to `remote-code`,
+  including downloads piped to an interpreter or saved and then run.
+  Critical recursive deletion findings map to `destructive-command`.
+  * `unpinned-package` covers common invocations of `npx`, `npm exec`, `bunx`,
+    `pnpm dlx`, `yarn dlx`, `uvx` and `pipx run`. A major version or tag
+    can change. Exact three-part versions including prereleases and Git URLs
+    with a full 40-digit commit hash count as pinned.
+  * `host-access` covers Docker and Podman run options before the image,
+    including privileged mode, host PID or network mode, container sockets
+    and mounts of root or a whole home directory.
+  * Common shell lists, `env` and `sudo` are recognized. Unusual wrappers,
+    option combinations and dynamically constructed commands can be missed.
 * Skills require `---` front matter. Text matching checks `allowed-tools`
   for shell or wildcard access and the whole file for credential terms and
   HTTP(S) references. Documentation examples can trigger these checks.

@@ -4,6 +4,7 @@ import base64
 import binascii
 import json
 import re
+import shlex
 import sys
 from importlib import resources
 from pathlib import Path
@@ -24,6 +25,118 @@ OBFUSCATED_REMOTE = re.compile(
     re.I,
 )
 BASE64_TOKEN = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
+
+
+def _pinned(spec: str) -> bool:
+    if spec.startswith((".", "/", "file:")):
+        return True
+    if "://" in spec or spec.startswith("git+"):
+        return bool(re.search(r"@[0-9a-fA-F]{40}(?:#.*)?$", spec))
+    return bool(re.search(r"(?:@|==)v?\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$", spec))
+
+
+def _unpinned(name: str, args: list[str]) -> bool:
+    subcommands = {"npm": "exec", "pnpm": "dlx", "yarn": "dlx", "pipx": "run"}
+    if name in subcommands:
+        if args[:1] != [subcommands[name]]:
+            return False
+        args = args[1:]
+    elif name not in {"npx", "bunx", "uvx"}:
+        return False
+    explicit = False
+    values = iter(args)
+    for token in values:
+        key, sep, value = token.partition("=")
+        if key == "--no-install":
+            return False
+        if key in {"--package", "-p", "--from", "--spec"}:
+            explicit = True
+            spec = value if sep else next(values, "")
+            if spec and not _pinned(spec):
+                return True
+        elif key in {"--python", "--registry", "--cache", "--index-url"} and not sep:
+            next(values, None)
+        elif not token.startswith("-"):
+            return not explicit and not _pinned(token)
+    return False
+
+
+def _sensitive_mount(key: str, value: str) -> bool:
+    if key == "--mount":
+        fields = dict(part.split("=", 1) for part in value.split(",") if "=" in part)
+        source = fields.get("src", fields.get("source", ""))
+    else:
+        # The drive letter in a Windows source also ends in a colon.
+        source = re.split(r"(?<!^[A-Za-z]):", value, maxsplit=1)[0]
+    source = source.replace("\\", "/").lower()
+    return source == "/" or bool(re.fullmatch(
+        r"(?:~|\$home|\$\{home\}|%userprofile%|/root|(?:[a-z]:)?/(?:users|home)(?:/[^/]+)?"
+        r"|.*/(?:docker|podman)\.sock)/?", source
+    ))
+
+
+def _host_access(name: str, args: list[str]) -> bool:
+    if name not in {"docker", "podman"}:
+        return False
+    if args[:1] == ["container"]:
+        args = args[1:]
+    if args[:1] != ["run"]:
+        return False
+    values = iter(args[1:])
+    for token in values:
+        if not token.startswith("-") or token == "--":
+            break  # Image arguments belong to the container.
+        key, sep, value = token.partition("=")
+        if key == "--privileged" and (not sep or value == "true"):
+            return True
+        if key in {"--network", "--net", "--pid", "-v", "--volume", "--mount"}:
+            if not sep:
+                value = next(values, "")
+            if key in {"--network", "--net", "--pid"}:
+                if value == "host":
+                    return True
+            elif _sensitive_mount(key, value):
+                return True
+        elif not sep and key in {"-e", "--env", "--name", "-u", "--user", "-p", "--publish",
+                                 "-w", "--workdir", "--entrypoint", "--env-file", "--pull"}:
+            next(values, None)
+    return False
+
+
+def _launch_flags(command: str, args: list[str]) -> set[str]:
+    from .models import Session, Severity, ToolCall
+    from .policy import Policy
+    from .rules import _shell_texts, _split_shell, _strip_prefix, run_rules
+
+    launch = shlex.join([command, *args])
+    scripts = [launch]
+    # Translate Windows forms that Bash does not expand.
+    if command.lower() in {"cmd", "cmd.exe"} and args and args[0].lower() == "/c":
+        scripts.append(" ".join(args[1:]))
+    if "%USERPROFILE%" in args:
+        scripts.append(shlex.join([command, *[a.replace("%USERPROFILE%", "$HOME") for a in args]]))
+    calls = [ToolCall("mcp", "", i, i, "Bash", {"command": script})
+             for i, script in enumerate(scripts, 1)]
+    flags = set()
+    for finding in run_rules([Session("mcp", "", tool_calls=calls)], Policy()):
+        if finding.rule == "REMOTE_CODE_EXECUTION":
+            flags.add("remote-code")
+        if finding.rule == "DESTRUCTIVE_RM" and finding.severity == Severity.CRITICAL:
+            flags.add("destructive-command")
+
+    # Reuse the scanner's command boundaries and env/sudo handling.
+    for text in _shell_texts(scripts[-1])[0]:
+        for segment in _split_shell(text):
+            words, _ = _strip_prefix(segment)
+            if not words:
+                continue
+            name = words[0].replace("\\", "/").split("/")[-1].lower().removesuffix(".exe")
+            argv = list(words[1:])
+            if _unpinned(name, argv):
+                flags.add("unpinned-package")
+            if _host_access(name, argv):
+                flags.add("host-access")
+    return flags
 
 
 def unique(pairs):
@@ -120,6 +233,8 @@ def audit(kind: str, data: bytes) -> dict:
                     flags.add("http-reference")
                 if any(SECRET.search(v) for v in values):
                     flags.add("credential-argument")
+                if isinstance(command, str):
+                    flags.update(_launch_flags(command, values))
             elif len(values) >= 10 or any("*" in v or BROAD.search(v) for v in values):
                 flags.add("broad-tools")
         if flags:
