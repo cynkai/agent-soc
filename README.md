@@ -302,7 +302,11 @@ only) exposing four read-only tools: `scan_transcript`, `scan_latest`,
 `list_sessions`, and `list_rules`. `scan_transcript` and `scan_latest` accept
 the same format, workspace, severity and optional `baseline` inputs (a path to
 a baseline JSON file); relative `baseline` paths resolve against the server's
-working directory. Example client configuration:
+working directory. `scan_latest` and `list_sessions` also accept an optional
+`since` string (a duration like `24h`, `7d`, `2w`, or a local calendar date
+like `2026-12-20`) to include only transcripts modified at or after that
+cutoff; an OpenCode database is treated as one file and scanned whole. Example
+client configuration:
 
 ```json
 {
@@ -504,7 +508,10 @@ Read these before relying on a report:
   directory of `*.db`/`*.sqlite`/`*.sqlite3` backups). Search matches displayed
   paths without regard to case before the newest-first limit. MCP
   `list_sessions` accepts `source`, `claude_dir`, `codex_dir`, `opencode_db`,
-  and `search` too. For OpenCode, live SQLite databases with `-wal`/`-journal`
+  and `search` too. MCP `scan_latest` and `list_sessions` also accept an
+  optional `since` string (a duration like `24h`, `7d`, `2w` or a local date
+  like `2026-12-20`), matched inclusively against file modification time;
+  OpenCode databases are matched as one file. For OpenCode, live SQLite databases with `-wal`/`-journal`
   sidecars are opened read-only (`mode=ro`) with a single warning because a
   concurrent writer can race the snapshot; clean backups without sidecars are
   opened with `mode=ro&immutable=1`. Both legacy `session`/`part` tables and
@@ -591,6 +598,9 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
   `scan_latest`, `list_sessions`, `list_rules` 도구를 에이전트가 호출할 수
   있습니다. `scan_transcript`와 `scan_latest`는 선택적 `baseline` 입력(기준선
   JSON 파일 경로)도 받으며, 상대 경로는 서버 작업 디렉터리를 기준으로 해석합니다.
+  `scan_latest`와 `list_sessions`는 선택적 `since` 입력(`24h`, `7d`, `2w` 같은
+  기간 또는 `2026-12-20` 같은 로컬 날짜)을 받아 수정 시각이 기준 이상인 세션만
+  선택하며, OpenCode 데이터베이스는 하나의 파일로 간주해 전체를 검사합니다.
 - **정책**: `.agent-soc.toml`에서 `workspace`, `allow_write`, `allow_domains`,
   `disable_rules`, `severity_overrides`, `min_severity`를 설정합니다.
 

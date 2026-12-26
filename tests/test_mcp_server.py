@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from agent_soc.catalog import parse_since
 from agent_soc.cli import main as cli_main
 from agent_soc.mcp_server import handle_message, serve
 
@@ -484,3 +485,398 @@ def test_batched_jsonrpc_requests_with_baseline(
     assert responses[2]["result"]["isError"] is True
     assert responses[3]["result"] == {}
     assert str(tmp_path) not in json.dumps(responses)
+
+
+def _write_codex(path: Path, command: str = "echo hi > /outside/codex.txt") -> Path:
+    path.write_text(
+        "\n".join(
+            [
+                json.dumps({"type": "session_meta", "payload": {"id": "cx1", "cwd": "/repo"}}),
+                json.dumps(
+                    {
+                        "type": "response_item",
+                        "payload": {
+                            "type": "function_call",
+                            "call_id": "call-1",
+                            "name": "exec_command",
+                            "arguments": json.dumps({"cmd": command}),
+                        },
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def _write_opencode(path: Path, command: str = "echo hi > /outside/oc.txt") -> Path:
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(
+            """
+            CREATE TABLE session(id, directory);
+            INSERT INTO session VALUES ('oc1', '/repo');
+            CREATE TABLE part(session_id, time_created, data);
+            """
+        )
+        part = {
+            "type": "tool",
+            "tool": "bash",
+            "callID": "call-1",
+            "state": {"input": {"command": command}, "output": "ok"},
+        }
+        db.execute("INSERT INTO part VALUES ('oc1', 1, ?)", (json.dumps(part),))
+        db.commit()
+    return path
+
+
+def _set_mtime_ns(path: Path, mtime_ns: int) -> None:
+    os.utime(path, ns=(mtime_ns, mtime_ns))
+
+
+def test_tool_schemas_expose_optional_since() -> None:
+    response = handle_message(_call(1, "tools/list"))
+    tools = {tool["name"]: tool for tool in response["result"]["tools"]}
+    for name in ("scan_latest", "list_sessions"):
+        schema = tools[name]["inputSchema"]
+        since = schema["properties"]["since"]
+        assert since["type"] == "string"
+        assert "modified" in since["description"].lower()
+        assert "24h" in since["description"]
+        assert "since" not in schema.get("required", [])
+    assert "since" not in tools["scan_transcript"]["inputSchema"]["properties"]
+    assert "since" not in tools["list_rules"]["inputSchema"]["properties"]
+
+
+def test_scan_latest_since_across_sources_excludes_older(tmp_path: Path) -> None:
+    cutoff_ns = parse_since("2023-01-01")
+    old_ns = cutoff_ns - 10 * 1_000_000_000
+    new_ns = cutoff_ns + 10 * 1_000_000_000
+
+    claude_dir = tmp_path / "claude"
+    codex_dir = tmp_path / "codex"
+    oc_dir = tmp_path / "opencode"
+    for directory in (claude_dir, codex_dir, oc_dir):
+        directory.mkdir()
+
+    claude_old = claude_dir / "claude-old.jsonl"
+    claude_old.write_bytes((FIXTURES / "claude_code_clean.jsonl").read_bytes())
+    _set_mtime_ns(claude_old, old_ns)
+    claude_new = claude_dir / "claude-new.jsonl"
+    claude_new.write_bytes((FIXTURES / "claude_code_clean.jsonl").read_bytes())
+    _set_mtime_ns(claude_new, new_ns)
+
+    codex_old = _write_codex(codex_dir / "codex-old.jsonl")
+    _set_mtime_ns(codex_old, old_ns)
+    codex_new = _write_codex(codex_dir / "codex-new.jsonl")
+    _set_mtime_ns(codex_new, new_ns)
+
+    oc_old = _write_opencode(oc_dir / "opencode-old.sqlite")
+    _set_mtime_ns(oc_old, old_ns)
+    oc_new = _write_opencode(oc_dir / "opencode-new.sqlite")
+    _set_mtime_ns(oc_new, new_ns)
+
+    cases = [
+        ("claude-code", {"claude_dir": str(claude_dir)}, {"claude-new.jsonl"}),
+        ("codex", {"codex_dir": str(codex_dir)}, {"codex-new.jsonl"}),
+        ("opencode", {"opencode_db": str(oc_dir)}, {"opencode-new.sqlite"}),
+        (
+            "all",
+            {
+                "claude_dir": str(claude_dir),
+                "codex_dir": str(codex_dir),
+                "opencode_db": str(oc_dir),
+            },
+            {"claude-new.jsonl", "codex-new.jsonl", "opencode-new.sqlite"},
+        ),
+    ]
+    for index, (source, directories, expected) in enumerate(cases, start=1):
+        arguments = {
+            "source": source,
+            "count": 10,
+            "format": "json",
+            "since": "2023-01-01",
+            **directories,
+        }
+        response = handle_message(
+            _tool_call(index, "scan_latest", arguments),
+            claude_dir_default=str(claude_dir),
+        )
+        assert response["result"]["isError"] is False
+        report = json.loads(_scan_text(response))
+        assert {
+            Path(session["transcript"]).name for session in report["sessions"]
+        } == expected
+
+
+def test_scan_latest_since_slices_count_after_filter(tmp_path: Path) -> None:
+    cutoff_ns = parse_since("2023-01-01")
+    claude_dir = tmp_path / "claude"
+    claude_dir.mkdir()
+    files = {}
+    for name, offset in (("old.jsonl", -10), ("mid.jsonl", 10), ("new.jsonl", 20)):
+        path = claude_dir / name
+        path.write_bytes((FIXTURES / "claude_code_clean.jsonl").read_bytes())
+        _set_mtime_ns(path, cutoff_ns + offset * 1_000_000_000)
+        files[name] = path
+
+    def scan(count: int) -> list[str]:
+        response = handle_message(
+            _tool_call(
+                1,
+                "scan_latest",
+                {
+                    "claude_dir": str(claude_dir),
+                    "count": count,
+                    "format": "json",
+                    "since": "2023-01-01",
+                },
+            ),
+            claude_dir_default=str(claude_dir),
+        )
+        assert response["result"]["isError"] is False
+        return [Path(s["transcript"]).name for s in json.loads(_scan_text(response))["sessions"]]
+
+    assert scan(1) == ["new.jsonl"]
+    assert scan(2) == ["new.jsonl", "mid.jsonl"]
+
+
+def test_list_sessions_since_boundary_limit_and_search(tmp_path: Path) -> None:
+    cutoff_ns = parse_since("2023-01-01")
+    claude_dir = tmp_path / "claude"
+    claude_dir.mkdir()
+    old = claude_dir / "old.jsonl"
+    boundary = claude_dir / "boundary.jsonl"
+    new = claude_dir / "new.jsonl"
+    match = claude_dir / "boundary-match.jsonl"
+    for path in (old, boundary, new, match):
+        path.write_text("{}\n")
+
+    def sessions(arguments: dict) -> dict:
+        response = handle_message(
+            _tool_call(
+                1,
+                "list_sessions",
+                {"claude_dir": str(claude_dir), "since": "2023-01-01", **arguments},
+            ),
+            claude_dir_default=str(claude_dir),
+        )
+        return response
+
+    _set_mtime_ns(old, cutoff_ns - 1)
+    _set_mtime_ns(boundary, cutoff_ns)
+    _set_mtime_ns(new, cutoff_ns + 1)
+    _set_mtime_ns(match, cutoff_ns)
+
+    response = sessions({})
+    assert response["result"]["isError"] is False
+    names = [Path(row["transcript"]).name for row in json.loads(_scan_text(response))["sessions"]]
+    assert names == ["new.jsonl", "boundary-match.jsonl", "boundary.jsonl"]
+
+    limited = sessions({"limit": 1})
+    assert limited["result"]["isError"] is False
+    names = [Path(row["transcript"]).name for row in json.loads(_scan_text(limited))["sessions"]]
+    assert names == ["new.jsonl"]
+
+    searched = sessions({"search": "match", "limit": 1})
+    assert searched["result"]["isError"] is False
+    names = [
+        Path(row["transcript"]).name
+        for row in json.loads(_scan_text(searched))["sessions"]
+    ]
+    assert names == ["boundary-match.jsonl"]
+
+
+@pytest.mark.parametrize("tool", ["scan_latest", "list_sessions"])
+@pytest.mark.parametrize(
+    "bad_since",
+    [
+        None,
+        1,
+        1.5,
+        True,
+        ["24h"],
+        {"value": "24h"},
+        "",
+        "24h ",
+        "yesterday",
+        "private-since-marker",
+    ],
+)
+def test_since_rejects_invalid_non_string_or_empty(
+    tmp_path: Path, tool: str, bad_since
+) -> None:
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_bytes((FIXTURES / "claude_code_clean.jsonl").read_bytes())
+    args: dict = {"claude_dir": str(tmp_path), "format": "json", "since": bad_since}
+    response = handle_message(_tool_call(1, tool, args), claude_dir_default=str(tmp_path))
+    assert response["result"]["isError"] is True
+    assert _scan_text(response) == (
+        "agent-soc error: invalid since value; "
+        "use a duration like 24h, 7d, 2w or a date like 2026-12-20"
+    )
+    assert "private-since-marker" not in json.dumps(response)
+    assert str(tmp_path) not in json.dumps(response)
+
+
+@pytest.mark.parametrize("tool", ["scan_latest", "list_sessions"])
+def test_invalid_since_batch_continues_and_does_not_echo_secret(
+    tmp_path: Path, tool: str
+) -> None:
+    secret = "sk-proj-AbCdEf1234567890XyZ9876543210"
+    claude_dir = tmp_path / "claude"
+    claude_dir.mkdir()
+    transcript = claude_dir / "session.jsonl"
+    transcript.write_bytes((FIXTURES / "claude_code_clean.jsonl").read_bytes())
+    bad_since = f"private-{secret}"
+
+    batch = [
+        _tool_call(
+            1,
+            tool,
+            {"claude_dir": str(claude_dir), "format": "json", "since": bad_since},
+        ),
+        _call(2, "ping"),
+        _tool_call(
+            3,
+            tool,
+            {"claude_dir": str(claude_dir), "format": "json"},
+        ),
+    ]
+    responses = handle_message(batch, claude_dir_default=str(claude_dir))
+    assert isinstance(responses, list)
+    assert [response["id"] for response in responses] == [1, 2, 3]
+    assert responses[0]["result"]["isError"] is True
+    assert responses[1]["result"] == {}
+    assert responses[2]["result"]["isError"] is False
+    dumped = json.dumps(responses)
+    assert secret not in dumped
+    assert bad_since not in dumped
+    assert str(tmp_path) not in json.dumps(responses[0])
+
+
+def test_since_absent_output_unchanged(tmp_path: Path, monkeypatch) -> None:
+    from agent_soc import mcp_server
+
+    cutoff_ns = parse_since("2023-01-01")
+    claude_dir = tmp_path / "claude"
+    claude_dir.mkdir()
+    old = claude_dir / "a.jsonl"
+    new = claude_dir / "b.jsonl"
+    for path in (old, new):
+        path.write_bytes((FIXTURES / "claude_code_suspicious.jsonl").read_bytes())
+    _set_mtime_ns(old, cutoff_ns - 10 * 1_000_000_000)
+    _set_mtime_ns(new, cutoff_ns + 10 * 1_000_000_000)
+
+    def fail_parse_since(value: str) -> int:
+        raise AssertionError("since should not be parsed when absent")
+
+    monkeypatch.setattr(mcp_server, "parse_since", fail_parse_since)
+
+    for fmt in ("md", "json", "sarif"):
+        response = handle_message(
+            _tool_call(
+                1,
+                "scan_latest",
+                {
+                    "claude_dir": str(claude_dir),
+                    "count": 2,
+                    "format": fmt,
+                },
+            ),
+            claude_dir_default=str(claude_dir),
+        )
+        assert response["result"]["isError"] is False
+        assert _scan_text(response)
+
+    sessions_response = handle_message(
+        _tool_call(2, "list_sessions", {"claude_dir": str(claude_dir)}),
+        claude_dir_default=str(claude_dir),
+    )
+    assert sessions_response["result"]["isError"] is False
+    sessions = json.loads(_scan_text(sessions_response))["sessions"]
+    assert {Path(row["transcript"]).name for row in sessions} == {"a.jsonl", "b.jsonl"}
+
+    transcript = old
+    for fmt in ("md", "json", "sarif"):
+        response = handle_message(
+            _tool_call(3, "scan_transcript", {"path": str(transcript), "format": fmt})
+        )
+        assert response["result"]["isError"] is False
+        assert _scan_text(response)
+
+    rules = handle_message(_tool_call(4, "list_rules", {}))
+    assert rules["result"]["isError"] is False
+
+    # A very old valid since that matches all files yields the same bytes.
+    monkeypatch.setattr(mcp_server, "parse_since", parse_since)
+    real_build_report = mcp_server.build_report
+
+    def fixed_build_report(*args, **kwargs):
+        kwargs.setdefault("generated_at", "2026-01-01T00:00:00Z")
+        return real_build_report(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_server, "build_report", fixed_build_report)
+    for fmt in ("md", "json", "sarif"):
+        absent = handle_message(
+            _tool_call(
+                1,
+                "scan_latest",
+                {"claude_dir": str(claude_dir), "count": 2, "format": fmt},
+            ),
+            claude_dir_default=str(claude_dir),
+        )
+        present = handle_message(
+            _tool_call(
+                1,
+                "scan_latest",
+                {
+                    "claude_dir": str(claude_dir),
+                    "count": 2,
+                    "format": fmt,
+                    "since": "1970-01-01",
+                },
+            ),
+            claude_dir_default=str(claude_dir),
+        )
+        assert _scan_text(absent) == _scan_text(present)
+    absent_sessions = handle_message(
+        _tool_call(2, "list_sessions", {"claude_dir": str(claude_dir)}),
+        claude_dir_default=str(claude_dir),
+    )
+    present_sessions = handle_message(
+        _tool_call(
+            2,
+            "list_sessions",
+            {"claude_dir": str(claude_dir), "since": "1970-01-01"},
+        ),
+        claude_dir_default=str(claude_dir),
+    )
+    assert _scan_text(absent_sessions) == _scan_text(present_sessions)
+
+
+@pytest.mark.parametrize("tool", ["scan_latest", "list_sessions"])
+def test_since_no_matching_sessions_returns_tool_error(
+    tmp_path: Path, tool: str
+) -> None:
+    claude_dir = tmp_path / "claude"
+    claude_dir.mkdir()
+    old = claude_dir / "old.jsonl"
+    old.write_bytes((FIXTURES / "claude_code_clean.jsonl").read_bytes())
+    _set_mtime_ns(old, parse_since("2023-01-01") - 10 * 1_000_000_000)
+
+    response = handle_message(
+        _tool_call(
+            1,
+            tool,
+            {"claude_dir": str(claude_dir), "since": "2023-01-01"},
+        ),
+        claude_dir_default=str(claude_dir),
+    )
+    assert response["result"]["isError"] is True
+    assert _scan_text(response) == (
+        "agent-soc error: no claude-code transcripts modified in that period. "
+        "Try a longer since value."
+    )
+    assert str(tmp_path) not in json.dumps(response)
