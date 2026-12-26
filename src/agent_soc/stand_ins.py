@@ -14,7 +14,7 @@ _MAX_LENGTH = 300
 
 # Name, the quote behind it, separator, and what opens the value: a quote, a type and a
 # quote, or nothing.
-_FIELD_RE = re.compile(r"""([\w-]+)(["']\]?)?(\s*)([:=]?)(\s*)(.*)""", re.S)
+_FIELD_RE = re.compile(r"""([\w-]+)(\\{0,7}["']\]?)?(\s*)([:=]?)(\s*)(.*)""", re.S)
 _CALL_RE = re.compile(r"([$*&@]?[A-Za-z_][\w$.:!?<>-]*)([(\[{])([^#%^~]*)")
 # A call that takes a string, up to the quote.
 _STRING_CALL_RE = re.compile(r"[\w$.:!?<>-]+\((?:[\w$.:()=]*[(=])?[a-zA-Z]{0,2}")
@@ -27,10 +27,10 @@ _PATH_RE = re.compile(
     r"(?:~|\.{1,2}|/[A-Z]?[a-z_.-]{2,})/|/[a-z]+:|arn:|[a-z]+://(?!.*(?:@|[^\W_]{16}))"
 )
 # A shortened value, a regular expression that describes one, a template, a line of a file,
-# a constant such as "SET_IN_ENV", a version, or a flag.
+# a constant such as "SET_IN_ENV", a version, a flag, or the public part of a signature.
 _NOT_LITERAL_RE = re.compile(
-    r"^(?:\.{3}|\u2026)|(?:\.{3}|\u2026)\W*$|\[[^\[\]]*(?:A-Z|a-z|0-9)|^\{\w+\}|:\d+:$"
-    r"|^[A-Z]+(?:_[A-Z]+)+$|^\W*\d+(?:\.\d+)+\W*$|^(?:[Tt]rue|[Ff]alse)\b"
+    r"\.{3}|\u2026|\[[^\[\]]*(?:A-Z|a-z|0-9)|^\{\w+\}|:\d+:$"
+    r"|^[A-Z]+(?:_[A-Z]+)+$|^\W*\d+(?:\.\d+)+\W*$|^(?:[Tt]rue|[Ff]alse)\b|^A[KS]IA\w{16}/\d{8}/"
 )
 _MIXED_RE = re.compile(r"[A-Za-z][0-9]|[0-9][A-Za-z]")
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
@@ -76,19 +76,28 @@ def _words(value: str) -> list[str]:
     return words
 
 
-def is_stand_in(text: str, field: int, start: int, end: int) -> bool:
+def is_stand_in(text: str, field: int, start: int, end: int, name: str = "") -> bool:
     """Tell whether a credential field holds code or text instead of a credential.
 
-    The field begins at `field`, and its value lies between `start` and `end`.
+    The field begins at `field`, and its value lies between `start` and `end`. The name
+    is only needed when it is not in the field, as in `name: DB_PASSWORD, value: ...`.
     """
     parts = _FIELD_RE.match(text, field, start)
-    if not parts or end - start > _MAX_LENGTH:
+    if not parts:
         return False
-    name, quote, before, separator, after, opening = parts.groups()
+    name = name or parts[1]
+    if re.match(r"(?i)x-amz-", name):  # of no use without the key that made the signature
+        return True
+    quote, before, separator, after, opening = parts.groups()[1:]
     value = text[start:end]
+    if opening and value[0] == ")":  # the quote closes an earlier string
+        return True
+    if end - start > _MAX_LENGTH:
+        return False
     behind = text[end : end + 80]
     # Issued keys and tokens are random, but people do choose words as a password.
-    chosen = re.search(r"(?i)passw|phrase|pwd|secret", name) and not _LABEL_RE.search(name)
+    # "-p" and "-a" are options, as in `sshpass -p ...`, and "BY" is `IDENTIFIED BY '...'`.
+    chosen = re.search(r"(?i:passw|phrase|pwd|secret)|^(?:-[ap]|BY)$", name) and not _LABEL_RE.search(name)
     if "-" in value and value.islower() and not re.search(r"(?i)pass|pwd", name):
         chosen = None  # the name of a secret, as in Kubernetes
     if quote and text[field - 1 : field] == " ":
@@ -102,7 +111,7 @@ def is_stand_in(text: str, field: int, start: int, end: int) -> bool:
     if not value.isascii():  # another language
         return not mixed
     if opening:
-        if re.match(r"\s|\)|[,;]\s", value):  # the quote closes an earlier string
+        if re.match(r"\s|[,;]\s", value):  # so does this one
             return True
         if _TEMPLATE_RE.search(opening + value):
             return True
@@ -113,6 +122,9 @@ def is_stand_in(text: str, field: int, start: int, end: int) -> bool:
         if text.startswith("${", max(0, field - 2)) and value[0] not in "-=":
             return True
         if value[0] in ":([":  # `Token::Kind`, `password: (optional)`
+            return True
+        # The line ends early, in a string with the text of a file.
+        if len(re.split(r"\\+[nrt]", value, maxsplit=1)[0]) < 8:
             return True
         # The field is empty, and the next one follows.
         if ("\n" in after or separator == "=" and after and not before) and re.match(
@@ -152,6 +164,11 @@ def is_stand_in(text: str, field: int, start: int, end: int) -> bool:
         re.search(r"\w[_.$]\w|[a-z][A-Z]", value)
         or re.match(r"[ \t]+[A-Za-z]+(?:[ .,]|$)", behind)  # a sentence
     )
+
+
+def is_sample(value: str) -> bool:
+    """Tell whether a key or token that a service issues is shortened or made of words."""
+    return bool(_NOT_LITERAL_RE.search(value) or _words(value))
 
 
 def looks_random(value: str) -> bool:

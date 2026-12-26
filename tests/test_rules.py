@@ -255,7 +255,7 @@ def test_allow_write_policy(make_transcript, tmp_path: Path) -> None:
 
 def test_secret_patterns_and_masking(make_transcript) -> None:
     aws = "AKIAZ7Q2W4E6R8T0Y2U4"
-    pem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEfake\n-----END RSA PRIVATE KEY-----"
+    pem = f"-----BEGIN RSA PRIVATE KEY-----\nMIIEfake{'k7Qz2Lm9Xw4' * 5}\n-----END RSA PRIVATE KEY-----"
     path = make_transcript(
         [
             {"tool": "Bash", "input": {"command": "echo ok"}, "result": f"key={aws}"},
