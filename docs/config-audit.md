@@ -56,7 +56,8 @@ rejected input.
 
 Server findings list a 1-based `server` index and sorted `flags`; only servers
 with at least one flag appear. MCP flags are `endpoint`, `http-reference`,
-`credential-argument`, `credential-binding` and `broad-tools`. Skill output
+`credential-argument`, `credential-binding`, `broad-tools`, `remote-code`,
+`unpinned-package`, `host-access` and `destructive-command`. Skill output
 has a sorted top-level `flags` list using `broad-tools`, `credential-mention`
 and `http-reference`.
 
@@ -82,6 +83,18 @@ remains in process memory.
   argument names and nonempty bindings whose env/header name looks
   credential-like, including placeholders. `autoApprove` and `allowedTools`
   lists trigger review for wildcards, shell-like tools or ten or more entries.
+  Launch commands are reviewed as command and args together, including common
+  `env`, shell `-c` and Windows `cmd /c` wrappers and `--flag value` or
+  `--flag=value` forms: `remote-code` flags download-to-exec patterns (pipe,
+  process or command substitution, or PowerShell `iex`/`Invoke-Expression`);
+  `unpinned-package` flags `npx`/`bunx`/`pnpm dlx`/`yarn dlx`/`uvx`/`pipx run`
+  package fetches with no exact version or with a tag/range (exact versions,
+  local paths and `npx --no-install` are not flagged); `host-access` flags
+  `docker`/`podman run` with `--privileged`, root/home-folder or container-
+  socket mounts, or host PID/network mode; `destructive-command` flags recursive
+  forced deletion of the root or home folder. These are heuristics with the same
+  limits as other flags: they do not prove risk or safety, and they may miss
+  obfuscated or non-standard forms.
 * Skills require `---` front matter. Text matching checks `allowed-tools`
   for shell or wildcard access and the whole file for credential terms and
   HTTP(S) references. Documentation examples can trigger these checks.
