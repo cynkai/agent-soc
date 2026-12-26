@@ -27,7 +27,8 @@ from .models import Finding, Session
 from .parsers import ClaudeCodeParser, ParseError, detect_claude_code
 from .parsers.agents import codex, opencode
 from .parsers.bounded import LIMIT_WARNING
-from .parsers.gemini_cli import detect_gemini, gemini
+from .parsers.copilot_cli import copilot, detect_copilot
+from .parsers.gemini_cli import detect_gemini, gemini, maybe_gemini_document
 from .policy import Policy
 from .rules import run_rules
 
@@ -61,6 +62,14 @@ class InputDiscoveryError(FileNotFoundError):
 
 def _supported_name(path: Path) -> bool:
     return path.name.endswith((".jsonl", ".jsonl.zst")) or path.suffix.lower() in (".db", ".sqlite", ".sqlite3")
+
+
+def _unrelated_json(path: Path) -> bool:
+    """Whether a .json file found in a folder is clearly not a recording."""
+    try:
+        return path.suffix == ".json" and not maybe_gemini_document(path)
+    except OSError:
+        return False  # report an unreadable file instead of hiding it
 
 
 def expand_inputs(paths: list[str]) -> list[Path]:
@@ -105,7 +114,7 @@ def expand_inputs(paths: list[str]) -> list[Path]:
                 raise
             if not stat.S_ISREG(info.st_mode):
                 continue
-            if directory and not _inside_root(root, child):
+            if directory and (not _inside_root(root, child) or _unrelated_json(child)):
                 continue
             found = True
             key = file_identity(child, info)
@@ -119,7 +128,8 @@ def expand_inputs(paths: list[str]) -> list[Path]:
             result.append(child)
         if directory and not found:
             raise InputDiscoveryError(
-                "no supported transcripts under directory. Check for .jsonl, .jsonl.zst or opencode.db files."
+                "no supported transcripts under directory. Check for .jsonl, .jsonl.zst, "
+                "Gemini CLI session-*.json or opencode.db files."
             )
     return result
 
@@ -156,6 +166,8 @@ def iter_sessions(
                     raise ParseError("no sessions in database")
             elif detect_gemini(p):
                 parsed = [gemini(p)]
+            elif detect_copilot(p):
+                parsed = [copilot(p)]
             elif detect_claude_code(p):
                 parsed = [parser.parse(p)]
             elif p.name.endswith((".jsonl", ".jsonl.zst")):
