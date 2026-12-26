@@ -29,11 +29,11 @@ def cli(tmp_path):
         pytest.skip("Console script unavailable in this interpreter's scripts directory")
     env = isolated_env(tmp_path)
 
-    def run(*args, input=None, io_encoding="utf-8"):
+    def run(*args, input=None, io_encoding="utf-8", capture_encoding="utf-8"):
         env["PYTHONIOENCODING"] = io_encoding
         return subprocess.run(
             [script, *args],
-            cwd=tmp_path, env=env, input=input, capture_output=True, encoding="utf-8", timeout=30,
+            cwd=tmp_path, env=env, input=input, capture_output=True, encoding=capture_encoding, timeout=30,
         )
     return run
 
@@ -336,3 +336,22 @@ def test_json_pipes(tmp_path, cli, encoding):
             assert data["id"] == label
         if args[0] == "sessions":
             assert label in data["sessions"][0]["transcript"]
+
+
+@pytest.mark.parametrize("suffix", ["", "-서울"])
+def test_markdown_cp932_preserves_distinct_session_labels(tmp_path, cli, suffix):
+    label = "東京〜大阪～" + suffix
+    path = tmp_path / "synthetic.jsonl"
+    path.write_text(json.dumps({
+        "type": "assistant", "sessionId": label,
+        "message": {"role": "assistant", "content": "SyntheticOnly42"},
+    }) + "\n", encoding="utf-8")
+    saved = tmp_path / "report.md"
+    result = cli("scan", path, "--no-config", "--md", saved,
+                 io_encoding="cp932", capture_encoding="cp932")
+    assert result.returncode == 0, result.stderr
+    stdout = result.stdout
+    report = saved.read_text(encoding="utf-8")
+    assert label in report
+    assert r"東京\u301c大阪～" + ascii(suffix)[1:-1] in stdout
+    assert "SyntheticOnly42" not in stdout + report
