@@ -1,0 +1,12 @@
+- id: agent-soc-mcp
+  name: Audit MCP configurations
+  entry: agent-soc config-audit --fail-on findings mcp --
+  language: python
+  files: '(^|/)\.mcp\.json$'
+  types: [file]
+- id: agent-soc-skill
+  name: Audit agent skills
+  entry: agent-soc config-audit --fail-on findings skill --
+  language: python
+  files: '(^|/)SKILL\.md$'
+  types: [file]

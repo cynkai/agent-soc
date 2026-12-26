@@ -1,11 +1,15 @@
 """Offline review of explicitly supplied MCP JSON or SKILL.md."""
 
+import argparse
 import base64
 import binascii
 import json
+import os
 import re
 import shlex
+import stat
 import sys
+from contextlib import ExitStack
 from importlib import resources
 from pathlib import Path
 
@@ -297,18 +301,77 @@ def review_stdin(kind: str) -> tuple[int, str]:
     return review(kind, data)
 
 
-def main() -> int:
-    args = sys.argv[1:]
-    if args in (["skill"], ["mcp"]):
-        code, out = review_stdin(args[0])
-    elif len(args) == 2 and "--example" in args:
-        kind = args[0] if args[1] == "--example" else args[1]
-        code, out = review_example(kind)
-    else:
+def _read_named(name: str) -> bytes:
+    # Pin each directory so concurrent replacements cannot redirect the read.
+    path = Path(name)
+    if not path.name or name.endswith(("/", "/.")):
+        raise ValueError
+    with ExitStack() as stack:
+        parent = None
+        flags = os.O_RDONLY
+        if os.name == "nt":
+            # Windows lacks openat. Reject junctions and other reparse points.
+            for component in (*reversed(path.parents), path):
+                if component.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise ValueError
+            flags |= os.O_BINARY
+        else:
+            flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+            for component in path.parts[:-1]:
+                parent = os.open(component, flags | os.O_DIRECTORY, dir_fd=parent)
+                stack.callback(os.close, parent)
+        target = name if parent is None else path.name
+        before = os.stat(target, dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISREG(before.st_mode):
+            raise ValueError
+        fd = os.open(target, flags, dir_fd=parent)
+        stack.callback(os.close, fd)
+        if not os.path.samestat(before, os.fstat(fd)):
+            raise ValueError
+        with open(fd, "rb", closefd=False) as stream:
+            return stream.read(LIMIT + 1)
+
+
+def add_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("kind", nargs="?", default="", help="configuration kind: skill or mcp")
+    parser.add_argument("files", nargs="*", metavar="FILE", help="explicit files (default: stdin)")
+    parser.add_argument("--example", action="store_true", help="review the bundled synthetic example")
+    parser.add_argument("--fail-on", choices=["findings"], help="exit 1 if any flags are reported")
+
+
+def run_audit(args: argparse.Namespace) -> int:
+    if args.kind not in ("skill", "mcp") or (args.example and args.files):
         print(INVALID)
         return 2
-    print(out)
-    return code
+    status = 0
+    for name in args.files or [None]:
+        if name is None:
+            code, out = (review_example if args.example else review_stdin)(args.kind)
+        else:
+            try:
+                code, out = review(args.kind, _read_named(name))
+            except (OSError, ValueError):
+                code, out = 2, INVALID
+        report = json.loads(out)
+        print(out if name is None else json.dumps({"path": name, **report}))
+        if args.fail_on and (report.get("flags") or report.get("findings")):
+            code = 1
+        status = max(status, code)
+    return status
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+    add_arguments(parser)
+    try:
+        args, extra = parser.parse_known_args()
+    except argparse.ArgumentError:
+        print(INVALID)
+        return 2
+    if extra:
+        print(INVALID)
+        return 2
+    return run_audit(args)
 
 
 if __name__ == "__main__":
