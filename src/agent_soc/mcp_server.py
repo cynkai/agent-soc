@@ -53,12 +53,19 @@ _POLICY_PROPERTIES = {
     "policy_preset": {
         "type": "string",
         "enum": list(PRESET_NAMES),
-        "description": "Base preset. Without config, also loads global and project policies.",
+        "description": (
+            "Built-in policy preset (default, relaxed, strict); the "
+            "lowest-precedence policy layer. An explicit config and "
+            "workspace/min_severity overrides apply on top."
+        ),
     },
     "config": {
         "type": "string",
         "minLength": 1,
-        "description": "Reviewed policy TOML path (up to 1 MiB). Replaces policy discovery.",
+        "description": (
+            "Path to an explicit policy TOML file; no discovered or global "
+            "policy files are loaded."
+        ),
     },
 }
 
@@ -180,7 +187,11 @@ def _load_scan_policy(args: dict[str, Any]) -> Policy:
         if "policy_preset" in args:
             if not isinstance(preset, str) or preset not in PRESET_NAMES:
                 raise ValueError
-            return load_policy_with_preset(preset, config_path=config, max_bytes=MAX_POLICY_BYTES)
+            # Explicit-inputs-only posture: a preset alone never loads
+            # discovered/global policy files (same as --no-config).
+            return load_policy_with_preset(
+                preset, config_path=config, no_config=True, max_bytes=MAX_POLICY_BYTES
+            )
         # A bare MCP scan skips discovery.
         return load_policy(config, max_bytes=MAX_POLICY_BYTES)
     except Exception:

@@ -21,11 +21,15 @@ For example, pass these arguments to `scan_latest` to scan up to three sessions 
 | Arguments | Policy order, lowest precedence first |
 | --- | --- |
 | Neither | Built-in defaults with no file discovery |
-| Preset alone | Preset, global config, server working directory's `.agent-soc.toml` |
+| Preset alone | Preset only (no discovered files) |
 | Config alone | Built-in defaults, explicit file |
 | Both | Preset, explicit file |
 
-An explicit file skips discovery. Review discovered files before requesting a preset alone, including `default`. The global file is `$XDG_CONFIG_HOME/agent-soc/config.toml` or `~/.config/agent-soc/config.toml`.
+No request form loads discovered or global policy files; the MCP server keeps
+the explicit-inputs-only posture. An explicit file is the only config source
+when `config` is given, and the preset is the lowest-precedence layer when a
+preset is given. Relative config paths resolve from the MCP server's working
+directory.
 
 Explicit `workspace` and `min_severity` override policy settings. For `scan_latest`, `since` filters sessions before the count limit. A `baseline` suppresses matching findings after policy evaluation. Each call starts fresh, including calls in a JSON-RPC batch.
 

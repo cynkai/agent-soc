@@ -944,9 +944,14 @@ def test_policy_discovery_and_isolation(tool, tmp_path, make_transcript, monkeyp
     explicit.write_text("")
     discovered = _tool_call(2, tool, dict(args, policy_preset="default"))
     configured = _tool_call(3, tool, dict(args, config=str(explicit), policy_preset="default"))
-    requests = [discovered, plain, configured]
+    config_only = _tool_call(4, tool, dict(args, config=str(explicit)))
+    # Explicit-inputs-only posture: none of these request forms loads
+    # discovered global/project policy files.
+    requests = [discovered, plain, configured, config_only]
     for replies in ([handle_message(req) for req in requests], handle_message(requests)):
-        assert json.loads(_scan_text(replies[0]))["summary"]["findings"] == 0
+        report = json.loads(_scan_text(replies[0]))
+        report.pop("generated_at")
+        assert report == expected
         for reply in replies[1:]:
             report = json.loads(_scan_text(reply))
             report.pop("generated_at")
@@ -1005,9 +1010,38 @@ def test_scan_policy_schemas():
         schema = tool["inputSchema"]
         props = schema["properties"]
         if tool["name"] in {"scan_latest", "scan_transcript"}:
-            assert props["policy_preset"]["enum"] == list(PRESET_NAMES)
+            assert props["policy_preset"]["enum"] == ["default", "relaxed", "strict"]
             assert props["policy_preset"]["type"] == props["config"]["type"] == "string"
             assert props["config"]["minLength"] == 1
+            assert "explicit policy TOML file" in props["config"]["description"]
             assert not {"policy_preset", "config"}.intersection(schema.get("required", []))
         else:
             assert not {"policy_preset", "config"}.intersection(props)
+
+
+def test_scan_without_policy_args_output_unchanged(suspicious_fixture: Path, monkeypatch) -> None:
+    from contextlib import redirect_stdout
+
+    from agent_soc import cli as cli_mod
+    from agent_soc import mcp_server
+
+    real_build_report = mcp_server.build_report
+
+    def fixed(*args: object, **kwargs: object) -> object:
+        kwargs.setdefault("generated_at", "2026-01-01T00:00:00Z")  # type: ignore[arg-type]
+        return real_build_report(*args, **kwargs)
+
+    monkeypatch.setattr(mcp_server, "build_report", fixed)
+    monkeypatch.setattr(cli_mod, "build_report", fixed)
+
+    for fmt in ("md", "json", "sarif"):
+        response = handle_message(
+            _tool_call(1, "scan_transcript", {"path": str(suspicious_fixture), "format": fmt})
+        )
+        assert response["result"]["isError"] is False
+        mcp_text = _scan_text(response)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli_main(["scan", str(suspicious_fixture), "--no-config", "--format", fmt])
+        assert rc == 0
+        assert mcp_text == buf.getvalue()
