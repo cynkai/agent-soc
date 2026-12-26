@@ -1,7 +1,7 @@
 # Releasing agent-soc
 
-Status: 0.4.0 was published to PyPI on 2026-12-26 via the GitHub
-`PYPI_API_TOKEN` repository secret, and GitHub release `v0.4.0` is published.
+Status: 0.4.1 was published to PyPI on 2026-12-26 via the GitHub
+`PYPI_API_TOKEN` repository secret, and GitHub release `v0.4.1` is published.
 Trusted publishing (OIDC) was the planned upload method, but the pending
 publisher failed with `invalid-publisher` for 0.3.0, so the workflow uses the
 API-token fallback. Only the owner performs the steps that need credentials,
@@ -69,8 +69,9 @@ exist. For future releases, keep these in place:
    fixes, minor for features; 0.x while pre-1.0), complete `CHANGELOG.md` from
    `git log --oneline vPREVIOUS..main`, and name the new tag in the install and
    Action examples (`README.md`, `docs/action.md`, `examples/`). Leave out bugs
-   that appeared after the previous release. Merge it right before step 5,
-   because the examples need the tag.
+   that appeared after the previous release, and run each example of an entry
+   exactly as it is written. Merge it right before step 5, because the examples
+   need the tag.
 3. Verify locally from that commit:
    ```sh
    python -m venv .venv
@@ -141,7 +142,7 @@ upload step and does not replace the old files.
 
 ## What remains for the owner
 
-Nothing remains to publish 0.4.0: PyPI has 0.4.0 and GitHub release `v0.4.0`
+Nothing remains to publish 0.4.1: PyPI has 0.4.1 and GitHub release `v0.4.1`
 is live. For each future release only:
 
 - Confirm access to the PyPI account with 2FA and the existing `agent-soc`
