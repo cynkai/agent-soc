@@ -98,11 +98,18 @@ def _display(text: str) -> str:
     encoding = getattr(sys.stdout, "encoding", None)
     if not encoding or text.isascii():
         return text
-    try:
-        text.encode(encoding)
-    except UnicodeEncodeError:
-        return text.encode(encoding, "backslashreplace").decode(encoding)
-    return text
+    if encoding == "utf-8":
+        return text
+    # Some codecs accept distinct characters as the same bytes (e.g. CP932
+    # maps both wave dash and fullwidth tilde to 0x8160).
+    rendered = text.encode(encoding, "backslashreplace").decode(encoding)
+    if rendered == text:
+        return text
+    return "".join(
+        char if char.isascii() or char.encode(encoding, "backslashreplace").decode(encoding) == char
+        else ascii(char)[1:-1]
+        for char in text
+    )
 
 
 def _session_row(rec: dict, columns: int | None) -> str:
