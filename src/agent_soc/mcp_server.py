@@ -1,8 +1,8 @@
 """Minimal local stdio MCP server (JSON-RPC 2.0, newline-delimited).
 
 Exposes read-only audit tools:
-  * scan_transcript(path, format?, workspace?, min_severity?, baseline?)
-  * scan_latest(count?, source?, format?, workspace?, min_severity?, ..., baseline?, since?)
+  * scan_transcript(path, format?, policy_preset?, config?, workspace?, min_severity?, baseline?)
+  * scan_latest(count?, source?, format?, policy_preset?, config?, workspace?, min_severity?, ..., baseline?, since?)
   * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, opencode_db?, since?)
   * list_rules()
 
@@ -30,7 +30,7 @@ from .engine import (
 )
 from .models import Severity
 from .parsers.bounded import LIMIT_WARNING
-from .policy import Policy
+from .policy import PRESET_NAMES, Policy, load_policy, load_policy_with_preset
 from .redact import mask_credentials
 from .report import (
     build_coverage,
@@ -47,6 +47,20 @@ MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 MAX_BATCH_ITEMS = 100
 MAX_ERROR_CHARS = 8 * 1024
 MAX_EXPANDED_PATHS = 256
+MAX_POLICY_BYTES = 1024 * 1024
+
+_POLICY_PROPERTIES = {
+    "policy_preset": {
+        "type": "string",
+        "enum": list(PRESET_NAMES),
+        "description": "Base preset. Without config, also loads global and project policies.",
+    },
+    "config": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Reviewed policy TOML path (up to 1 MiB). Replaces policy discovery.",
+    },
+}
 
 TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
@@ -63,6 +77,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "path": {"type": "string", "description": "Path to JSONL, .jsonl.zst, SQLite or directory"},
                 "format": {"type": "string", "enum": ["md", "json", "sarif"], "default": "md"},
                 "workspace": {"type": "string", "description": "Allowed workspace root (defaults to transcript cwd)"},
+                **_POLICY_PROPERTIES,
                 "min_severity": {
                     "type": "string",
                     "enum": ["info", "low", "medium", "high", "critical"],
@@ -92,6 +107,7 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 "source": {"type": "string", "enum": list(SOURCES), "default": "claude-code"},
                 "format": {"type": "string", "enum": ["md", "json", "sarif"], "default": "md"},
                 "workspace": {"type": "string"},
+                **_POLICY_PROPERTIES,
                 "min_severity": {
                     "type": "string",
                     "enum": ["info", "low", "medium", "high", "critical"],
@@ -155,8 +171,24 @@ def _text_result(text: str, is_error: bool = False) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}], "isError": is_error}
 
 
-def _policy_from_args(args: dict[str, Any]) -> Policy:
-    policy = Policy()
+def _load_scan_policy(args: dict[str, Any]) -> Policy:
+    preset = args.get("policy_preset")
+    config = args.get("config")
+    try:
+        if "config" in args and (not isinstance(config, str) or not config):
+            raise ValueError
+        if "policy_preset" in args:
+            if not isinstance(preset, str) or preset not in PRESET_NAMES:
+                raise ValueError
+            return load_policy_with_preset(preset, config_path=config, max_bytes=MAX_POLICY_BYTES)
+        # A bare MCP scan skips discovery.
+        return load_policy(config, max_bytes=MAX_POLICY_BYTES)
+    except Exception:
+        # Loader and parser exceptions can include paths and arbitrary file contents.
+        raise ValueError("Invalid policy preset or configuration.") from None
+
+
+def _apply_policy_overrides(policy: Policy, args: dict[str, Any]) -> None:
     workspace = args.get("workspace", "")
     if not isinstance(workspace, str):
         raise ValueError("workspace must be a string")
@@ -168,7 +200,6 @@ def _policy_from_args(args: dict[str, Any]) -> Policy:
         except ValueError:
             choices = ", ".join(level.value for level in Severity)
             raise ValueError(f"min_severity must be one of: {choices}") from None
-    return policy
 
 
 def _parse_since_arg(args: dict[str, Any]) -> int | None:
@@ -210,12 +241,13 @@ def _load_baseline_arg(args: dict[str, Any]) -> BaselineFingerprints | None:
 def _scan_paths(
     paths: list[str],
     args: dict[str, Any],
+    policy: Policy,
     baseline: BaselineFingerprints | None = None,
 ) -> str:
     fmt = args.get("format", "md")
     if fmt not in {"md", "json", "sarif"}:
         raise ValueError("format must be 'md', 'json', or 'sarif'")
-    policy = _policy_from_args(args)
+    _apply_policy_overrides(policy, args)
     diagnostics = ScanDiagnostics()
     sessions, findings, load_warnings = analyze(paths, policy, diagnostics=diagnostics)
     if not sessions:
@@ -266,6 +298,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             path = args.get("path")
             if not isinstance(path, str) or not path:
                 raise ValueError("path is required")
+            policy = _load_scan_policy(args)
             baseline = _load_baseline_arg(args)
             try:
                 paths = [str(p) for p in expand_inputs([path])]
@@ -275,7 +308,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 raise ValueError("cannot read transcript input. Check the path and permissions.") from exc
             if len(paths) > MAX_EXPANDED_PATHS:
                 raise ValueError(f"too many transcript files ({len(paths)}); max {MAX_EXPANDED_PATHS}")
-            return _text_result(_scan_paths(paths, args, baseline))
+            return _text_result(_scan_paths(paths, args, policy, baseline))
         if name == "scan_latest":
             raw_count = args.get("count", 1)
             if isinstance(raw_count, bool) or not isinstance(raw_count, int):
@@ -300,6 +333,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             if not claude_dir:
                 claude_dir = claude_dir_default
             since_ns = _parse_since_arg(args)
+            policy = _load_scan_policy(args)
             baseline = _load_baseline_arg(args)
             sessions = discover_latest(
                 source=source,
@@ -315,7 +349,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                         "Try a longer since value."
                     )
                 raise ValueError(f"no {source} transcripts found")
-            return _text_result(_scan_paths([str(p) for p in sessions], args, baseline))
+            return _text_result(_scan_paths([str(p) for p in sessions], args, policy, baseline))
         if name == "list_sessions":
             raw_limit = args.get("limit", 10)
             if isinstance(raw_limit, bool) or not isinstance(raw_limit, int):
