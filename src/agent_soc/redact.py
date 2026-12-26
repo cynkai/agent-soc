@@ -9,6 +9,7 @@ from __future__ import annotations
 import bisect
 import os
 import re
+import string
 from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
@@ -78,33 +79,22 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
 )
 
 GENERIC_CREDENTIAL_NAME = "generic_credential_assignment"
-_CREDENTIAL_FIELD_RE = re.compile(
-    r"(?i)(?P<key_quote>[\"']?)\b(?:password|passwd|pwd|secret|token|api[_-]?key|api[_-]?secret|"
-    r"secret[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|"
-    r"id[_-]?token|session[_-]?token|private[_-]?token|client[_-]?secret|"
-    r"webhook[_-]?secret|signing[_-]?secret|account[_-]?key|shared[_-]?access[_-]?key|"
-    r"sas[_-]?token|credentials?)\b(?P=key_quote)\s*(?P<separator>[:=])\s*"
+# Where a word begins in a name such as `db_password`, `DB-PASSWORD` or `dbPassword`.
+_EDGE = r"(?:(?<![a-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
+# The end of the name of a field. "pass" and "pwd" also end other words, such as "bypass".
+_NAME_END = (
+    r"(?=[acempst])(?:passw(?:or)?d|passphrase|secret|token|credentials?"
+    r"|(?:api|access|account|secret|private|encryption|signing|master)[ _-]?key"
+    rf"|{_EDGE}(?:pass|pwd))(?:[_-]?\d{{1,2}})?"
 )
-
-# Catch compound provider field names where the secret keyword is embedded in a
-# larger underscore-delimited key (e.g. aws_secret_access_key). The left
-# boundary allows underscores so the keyword can match mid-token, but the full
-# key must still look like a secret field name.
-#
-# This is intentionally split into "find a key token" + "validate suffix" in
-# Python. A single regex with a nested [a-z0-9]+(?:[_-][a-z0-9]+)* prefix
-# before the keyword alternation backtracks catastrophically on adversarial
-# underscore-heavy tokens (e.g. a_a_a_a_...=value).
-_COMPOUND_FIELD_RE = re.compile(
-    r"(?i)(?P<key_quote>[\"']?)(?<![A-Za-z0-9])"
-    r"(?P<key>[a-z0-9][a-z0-9_-]{0,200})"
-    r"(?![A-Za-z0-9])(?P=key_quote)\s*(?P<separator>[:=])\s*"
-)
-_COMPOUND_SECRET_SUFFIX_RE = re.compile(
-    r"(?i)(?:^|[_-])(?:secret[_-]?access[_-]?key|shared[_-]?access[_-]?key|secret[_-]?key|access[_-]?key|account[_-]?key"
-    r"|api[_-]?key|api[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token"
-    r"|private[_-]?token|session[_-]?token|sas[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret"
-    r"|password|passwd|pwd|secret|token|credential|credentials)$"
+_FIELD_RE = re.compile(rf"""(?i){_NAME_END}(?:["']\]?)?\s*(?P<separator>[:=])\s*""")
+_NAME_CHARACTERS = string.ascii_letters + string.digits + "_-"
+# A namespace, and tokens that stand for a page or a request. These values are not even masked,
+# so this must not depend on the text in front of the name: excerpts join lines.
+_OTHER_FIELD_RE = re.compile(
+    rf"(?i).*pass::|(?:.*{_EDGE}(?:next|prev|previous|first|last|start|starting|end"
+    r"|page|pagination|continuation|sync|skip|resume|sequence|forward|backward|idempotency|client[_-]?request)"
+    r"|-{0,2}(?:change|lock|creation|(?-i:[Cc]lient(?=T|-))))[_-]?token(?![\w-])"
 )
 
 _STRING = r"""[a-zA-Z@$]{0,2}(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)')"""
@@ -123,24 +113,29 @@ _EXPRESSION_RE = re.compile(
     + r"""|[ \t]+|["'()\[\]{},;\r\n]"""
 )
 
+# An option of a command and its value, also in a list: `--db-password VALUE`, `-Token "VALUE"`,
+# `"--api-key", "VALUE"` and `-u USER:VALUE`. A match ends before the name, so that a value with
+# an unclosed quote does not hide the next option.
+_OPTION_RE = re.compile(
+    rf"""(?i)-(?<![\w-]-)(?=-?(?!-|(?:no|ask|show|reset|with|use)-)(?:(?P<name>[\w-]{{0,60}}?{_NAME_END})"""
+    r"""|(?P<user>[a-z]{0,5}u|(?:proxy-)?user))(?:[ \t]+|=(?<=user=)|["'],\s*(?=["']))"""
+    r"""(?:"(?P<double>[^\s"-][^"\r\n]*)"(?!:)|'(?P<single>[^\s'-][^'\r\n]*)'(?!:)"""
+    r"""|(?P<bare>[^\s"'`;|&<>()\\-][^\s"'`;|&<>()]*)))"""
+)
+
 _AUTHORIZATION_RE = re.compile(
     r"""(?i)\b(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?"""
     r"(?:basic|bearer)[ \t]+([a-z0-9._~+/-]{8,}=*)"
 )
 
 
-def _credential_fields(text: str) -> list[tuple[int, int, int]]:
-    """Find the separator, the name and the value of each credential field."""
-    fields = {}
-    for field in _CREDENTIAL_FIELD_RE.finditer(text):
-        fields[field.start("separator")] = field.span()
-    # Compound keys are validated in Python (not a single backtracking regex)
-    # so hostile underscore-heavy tokens cannot cause catastrophic backtracking.
-    for field in _COMPOUND_FIELD_RE.finditer(text):
-        key = field["key"]
-        if ("_" in key or "-" in key) and _COMPOUND_SECRET_SUFFIX_RE.search(key):
-            fields[field.start("separator")] = field.span()
-    return [(separator, *span) for separator, span in sorted(fields.items())]
+def _credential_fields(text: str) -> Iterator[tuple[int, int, int]]:
+    """Yield the separator, the name and the value of each credential field."""
+    for field in _FIELD_RE.finditer(text):
+        before = text[max(0, field.start() - 200) : field.start()]
+        name = field.start() - len(before) + len(before.rstrip(_NAME_CHARACTERS))
+        if not _OTHER_FIELD_RE.match(text, name, field.end() + 1):
+            yield field.start("separator"), name, field.end()
 
 
 def _strings_in_code(text: str, start: int, spaced: bool) -> Iterator[tuple[int, int, bool]]:
@@ -167,6 +162,24 @@ def _strings_in_code(text: str, start: int, spaced: bool) -> Iterator[tuple[int,
             depth -= 1
         elif character in ")]}\"'" or not depth and (character in ",;\r\n" or not spaced):
             return
+
+
+def _option_values(text: str) -> Iterator[tuple[int, int, int]]:
+    """Yield the name and the value of each option that takes a credential."""
+    for option in _OPTION_RE.finditer(text):
+        name = option.start()
+        start, end = option.span(option.lastindex)
+        if option["user"]:
+            _, colon, password = text[start:end].partition(":")
+            if not colon or password.startswith("/"):  # `-u https://...`
+                continue
+            if password:
+                start = end - len(password)
+            else:  # `-u VALUE:`
+                end -= 1
+        elif _OTHER_FIELD_RE.match(text, name, option.end("name")):
+            continue
+        yield name, start, end
 
 
 def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, bool]]:
@@ -199,6 +212,10 @@ def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, bool
             if len(string) >= 8:
                 reported = is_value and looks_random(string) and not _is_placeholder(string)
                 yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, reported
+    for name, start, end in _option_values(text):
+        if end - start >= 8:
+            code = _is_placeholder(text[start:end]) or is_stand_in(text, name, start, end)
+            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, not code
 
 
 _PEM_MARKER_RE = re.compile(

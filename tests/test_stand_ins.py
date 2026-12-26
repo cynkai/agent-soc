@@ -41,6 +41,12 @@ CODE = [
     'token = cookies["__Secure-1PSID"]',
     'const token = sign(user, new Date("2026-01-01T00:00:00Z"));',
     'token = render("{:08x}-{:08x}", first, second)',
+    'token = r.json()["access_token"]',
+    "token = binascii.a2b_hex(utf8(cookie))",
+    "private_key = f.read()",
+    'password = getpass("Password: ").strip()',
+    '"oauth2ClientSecret": request.get("oauth2ClientSecret")',
+    'os.environ["API_TOKEN"] = base64.b64encode(data)',
     'token = raw.toString("base64url")',
     'token = fetch("https://auth.invalid/v1/token2")',
     'token = read("/srv/app1/run2/token3")',
@@ -67,6 +73,11 @@ CODE = [
     "const token = TOKEN_PREFIX + id;",
     "if (token==expected) {",
     "password: *default_password",
+    "def sign(private_key: ed25519.Ed25519PrivateKey, data: bytes):",
+    "id_token: Base64Binary",
+    "v3oidcpassword = keystoneauth1.loading.v3:OpenIDConnectPassword",
+    "if password:\n    encryption = choose()\n",
+    "RubyToken::TkIF_MOD",
     # empty fields
     "OPENAI_API_KEY=\nOPENAI_BASE_URL=https://api.openai.com/v1\n",
     "DB_PASSWORD=\nANTHROPIC_API_KEY=\n",
@@ -88,12 +99,22 @@ CODE = [
     f'API_TOKEN=$(cat token) deploy "{VALUE}"',
     f'API_TOKEN= BUILD_ID="{VALUE}" node run.mjs',
     f"token: it's in \"{VALUE}\"",
+    # another kind of "pass"
+    "--- PASS: TestParseConfig2 (0.00s)",
+    "PASS: test-utf8-2.sh",
+    "The 1st pass: 3x+5y/z2-1",
+    "notes.md:12:2nd pass:3x+5y/z2-1",
+    'llvm::Pass::Option<bool> wide{*this, "use-64bit-index"};',
+    "You *do* pass :file:`A.lib` to the linker.",
     # paths
     "GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp2.json",
     'credentials: "~/.config/app1/creds.json"',
     r"GOOGLE_APPLICATION_CREDENTIALS=C:\Users\dev\gcp2.json",
     "docker run -v app-secret:/repo:ro image",
     "PWD=/Users/dev/app2",
+    'encryptionKey: "arn:aws:kms:us-east-1:123456789012:key/12ab34cd"',
+    'scToken = "http://schemas.invalid/ws/2004/04/sct"',
+    "grep -rn _key: .\naccess_key:\nlib/site-1.2b3/auth.py:12:",
     # patterns, templates and shortened values
     "token: /^[A-Za-z0-9_-]{20,}$/,",
     'token = re.compile(r"key_[a-z0-9]{8}")',
@@ -102,6 +123,10 @@ CODE = [
     'password = f"{prefix}-{count}"',
     "export ANTHROPIC_API_KEY=sk-ant-api03-...",
     "token: abcd1234…",
+    '"2.0_password": "{url_path}/v2.0/tokens"',
+    'password: "SET_IN_ENV"',
+    "pip install tiktoken==0.12.10",
+    "all_pass=True\\nETA 5s",
     # messages
     '{"password": "Enter your password"}',
     '{"password": "Must be at least 8 characters"}',
@@ -110,6 +135,16 @@ CODE = [
     '{"password": "비밀번호를 입력하세요"}',
     "API_KEY=여기에_붙여넣기",
     "authorization_token = 'Bearer {}'.format(value)",
+    '{"password": "Contraseña"}',
+    '{"loginPassword": "WLAN-Passwort"}',
+    '{"confirmPassword": "Confirmar"}',
+    '{"Old password": "Precedente"}',
+    '{"diskPassword": "E2EE keeps the data on all your devices safe"}',
+    '{"password": "Required"}',
+    "secret: (unchanged)",
+    "--srppasswd=[specify a password]",
+    "password: device-level LWS password",
+    "password: Conditionally hidden in the log",
     # words
     'fetch(url, { credentials: "same-origin" })',
     'api_key="test-only"',
@@ -121,6 +156,25 @@ CODE = [
     "POSTGRES_PASSWORD=postgres",
     "if update_password == 'on_create':",
     'token: "k8s-prod-token"',
+    "existingSecret: grafana-admin",
+    'update_password: "on_create"',
+    '{"secret": "passphrase"}',
+    # options without a credential
+    "mysql --password --default-character-set=utf8mb4",
+    "mysql --password changeme123",
+    "psql --no-password report2026",
+    "docker login --password-stdin registry1.invalid",
+    'tool --password "$DB_PASSWORD1"',
+    "curl -u https://api.invalid/v1/users2",
+    "curl -u admin:pw1 https://api.invalid/",
+    "psql -U app_user_2f4b8c",
+    "docker run -u 1000:1000 image1",
+    "docker run --user www-data:www-data image1",
+    'add_argument("--api-key", "--apikey2")',
+    '{"secret": "--password", "client_cert": "--cert"}',
+    "aws sign --private-key file://signer2.pem",
+    "use --password together with --user",
+    "for --user and --password respectively.",
 ]
 
 FIELDS = [
@@ -132,6 +186,23 @@ FIELDS = [
     f"Your token:\n\n  {VALUE}  (keep it safe)\n",
     f"const token =\n  '{VALUE}';",
     f"DB_PASSWORD=${{DB_PASSWORD:-{VALUE}}}",
+    f"API key: {VALUE}",
+    f'"Admin password": "{VALUE}"',
+    f'os.environ["DB_PASSWORD"] = "{VALUE}"',
+    f"auth: {{ user: 'app', pass: '{VALUE}' }}",
+    f"WEBHOOK_SECRET=https://hooks.invalid/services/T0AB12CD3/{VALUE}{VALUE}",
+    # options
+    f"openssl rsa -in app.pem -passin pass:{VALUE}",
+    f"mysql --password {VALUE} app",
+    f'tool --db-password "{VALUE}"',
+    f"Connect-Database -Password '{VALUE}'",
+    f'args = ["--api-key", "{VALUE}"]',
+    f"curl -u admin:{VALUE} https://api.invalid/",
+    f"curl -sSu 'admin:{VALUE}' https://api.invalid/",
+    f'curl --user="dev@api.invalid:{VALUE}" https://api.invalid/',
+    f"curl --proxy-user :{VALUE} https://api.invalid/",
+    f"curl -u {VALUE}: https://api.invalid/",
+    f'run(["curl", "-u", "admin:{VALUE}"])',
     # a string that a call takes
     f'api_key=SecretStr("{VALUE}")',
     f'let password = String::from("{VALUE}");',
@@ -177,6 +248,11 @@ LOOKALIKES = [
     ("password: sunshine\n", "sunshine"),
     ("password: sunny-morning-coffee\n", "sunny-morning-coffee"),
     ('password = "sunnymorning"', "sunnymorning"),
+    ('dbPassword = "sunnymorning"', "sunnymorning"),
+    ("secret: Quartz2026Key", "Quartz2026Key"),
+    ("client_secret: HZNFP-VPEGH-EXEWW-SGAOD", "HZNFP-VPEGH-EXEWW-SGAOD"),
+    ("mysql --password sunnymorning", "sunnymorning"),
+    ("curl -u admin:Morning26! https://api.invalid/", "Morning26!"),
     ('password: String? = "sunnymorning"', "sunnymorning"),
     ('password := "sunnymorning"', "sunnymorning"),
     ("'password' => 'sunnymorning'", "sunnymorning"),
@@ -211,6 +287,28 @@ def write_findings(make_transcript, content):
     return sessions, [f for f in findings if f.rule == "SECRET_IN_FILE_WRITE"]
 
 
+@pytest.mark.parametrize("name", (
+    "password dbPassword DBPassword db-password _password PGPASSWORD MYSQL_PASSWD dbPwd pwd SMTP_PASS smtpPass pass"
+    " passphrase clientSecret AWS_CREDENTIALS credential apiKey accessKey AccountKey secret-key private_key"
+    " encryptionKey signing_key MASTER_KEY API_KEY_2 password1 spring.datasource.password userToken"
+    " backend_token client_token passwordChangeToken nextTokenSecret"
+).split())
+def test_names_of_credentials(name):
+    for text in (f"{name}={VALUE}", f"{name}: '{VALUE}'", f'"{name}": "{VALUE}"'):
+        assert [text[match.start : match.end] for match in find_secrets(text)] == [VALUE]
+        assert VALUE not in mask_credentials(text)
+
+
+@pytest.mark.parametrize("name", (
+    "bypass COMPASS tokens tokenizer page_token nextPageToken starting-token idempotencyToken clientRequestToken"
+    " ClientToken client-token change-token LockToken"
+).split())
+def test_other_names(name):
+    for text in (f"{name}={VALUE}", f'"{name}": "{VALUE}"', f"--{name} {VALUE}"):
+        assert not find_secrets(text)
+        assert mask_credentials(text) == text
+
+
 @pytest.mark.parametrize("content", CODE)
 def test_code_and_text_are_not_reported(make_transcript, content):
     assert not write_findings(make_transcript, content)[1]
@@ -232,6 +330,9 @@ def test_credentials_are_reported_and_masked(make_transcript, content, value):
     'password = Password(text="sunnymorning")',
     'password = os.getenv("DB_PASSWORD", "sunnymorning")',
     'password = args.password or "sunnymorning"',
+    "curl -u admin:sunnymorning https://api.invalid/",
+    "mysql --password sunnymorning app",
+    "SMTP_PASS=sunnymorning",
 ])
 def test_words_in_code_are_masked(make_transcript, content):
     assert not write_findings(make_transcript, content)[1]
@@ -254,6 +355,25 @@ def test_every_credential_in_an_expression_is_found_and_masked(make_transcript):
     assert VALUE not in report and other not in report
 
 
+def test_a_credential_in_a_command_is_reported_and_masked(make_transcript):
+    command = f"curl -u admin:{VALUE} --proxy-password {VALUE} https://api.invalid/"
+    path = make_transcript([{"tool": "Bash", "input": {"command": command}}])
+    sessions, findings, _ = analyze([path])
+    assert "SECRET_IN_COMMAND" in {finding.rule for finding in findings}
+    assert VALUE not in report_to_json(build_report(sessions, findings))
+
+
+def test_a_credential_below_another_line_is_masked_in_one_line():
+    for name in ("pass", "PASS", "Pass"):
+        text = f"user: admin\n{name}: {VALUE}\n"
+        assert VALUE not in redact_text(text) and VALUE not in mask_credentials(text)
+
+
+def test_an_unclosed_quote_does_not_hide_the_next_option():
+    text = f'tool --password "x\n--token "{VALUE}"'
+    assert VALUE not in redact_text(text) and VALUE not in mask_credentials(text)
+
+
 def test_text_behind_escaped_quotes_stays_readable():
     text = r'{"text": "token = find(\"a\", \"b\")\nrun(\"make test\")"}'
     assert mask_credentials(text) == text
@@ -274,13 +394,14 @@ def test_only_a_credential_starts_an_exfiltration_chain(make_transcript, line, c
 @pytest.mark.parametrize("unit", [
     "token=", "a_token=", "a_token=((((((((", 'token="token= ', "token='x\"", "credentials:\n ",
     "token=f(", "token=[[[[[[[[[[[[ ", "token=a.b.c.d.e.f ", "token: (x, ", "token: b'",
+    "token ", "a-", "a_b_token  ", "--token ", '--token "x ', '"--token", ', "-u a:", " -", " -a-b-c-d-e-f-g-h",
 ])
 def test_repeated_fields_take_linear_time(unit):
     text = unit * 5_000
-    started = time.perf_counter()
+    started = time.process_time()
     mask_for_excerpts(text, find_secrets(text))
     mask_credentials(text)
-    assert time.perf_counter() - started < 4
+    assert time.process_time() - started < 4
 
 
 def test_a_field_behind_a_long_value_is_masked():

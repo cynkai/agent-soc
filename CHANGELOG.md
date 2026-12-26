@@ -16,12 +16,20 @@ safe.
 ### Changed
 
 - A credential field is no longer reported when its value is code, a path, a
-  message or a shortened value, as in `token = getToken()` or
-  `password: "Enter your password"`. Such values stay masked in excerpts
-  ([#157]).
+  message or a shortened value, as in `token = getToken()`,
+  `password: "Enter your password"` or `password: "Passwort"`. Such values stay
+  masked in excerpts ([#157], [#173]).
+- Tokens that stand for a page or a request, such as `next_page_token` and
+  `--client-token`, are neither reported nor masked ([#173]).
 
 ### Fixed
 
+- Credentials behind more names are reported and masked: names in camel case, such
+  as `dbPassword` and `clientSecret`, and names such as `SMTP_PASS`, `PGPASSWORD`,
+  `passphrase` and `private_key` ([#173]).
+- Credentials that are passed as an option are reported and masked, as in
+  `--password ...`, `["--api-key", "..."]` and `curl -u user:...`. Only
+  `--password=...` was recognized before ([#173]).
 - Excerpts could show a credential that does not directly follow the name of its
   field. It can be passed to a call, as in `api_key=SecretStr("...")`, stand
   behind a type or another operator, as in `password := "..."`, be a default
@@ -531,3 +539,4 @@ evidence for risky tool calls.
 [#157]: https://github.com/cynkai/agent-soc/pull/157
 [#160]: https://github.com/cynkai/agent-soc/pull/160
 [#169]: https://github.com/cynkai/agent-soc/pull/169
+[#173]: https://github.com/cynkai/agent-soc/pull/173
