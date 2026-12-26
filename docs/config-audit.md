@@ -83,18 +83,19 @@ remains in process memory.
   argument names and nonempty bindings whose env/header name looks
   credential-like, including placeholders. `autoApprove` and `allowedTools`
   lists trigger review for wildcards, shell-like tools or ten or more entries.
-  Launch commands are reviewed as command and args together, including common
-  `env`, shell `-c` and Windows `cmd /c` wrappers and `--flag value` or
-  `--flag=value` forms: `remote-code` flags download-to-exec patterns (pipe,
-  process or command substitution, or PowerShell `iex`/`Invoke-Expression`);
-  `unpinned-package` flags `npx`/`bunx`/`pnpm dlx`/`yarn dlx`/`uvx`/`pipx run`
-  package fetches with no exact version or with a tag/range (exact versions,
-  local paths and `npx --no-install` are not flagged); `host-access` flags
-  `docker`/`podman run` with `--privileged`, root/home-folder or container-
-  socket mounts, or host PID/network mode; `destructive-command` flags recursive
-  forced deletion of the root or home folder. These are heuristics with the same
-  limits as other flags: they do not prove risk or safety, and they may miss
-  obfuscated or non-standard forms.
+  Launch checks use the command and its arguments together. Only fixed labels
+  are returned. The scanner's remote execution rule maps to `remote-code`,
+  including downloads piped to an interpreter or saved and then run.
+  Critical recursive deletion findings map to `destructive-command`.
+  * `unpinned-package` covers common invocations of `npx`, `npm exec`, `bunx`,
+    `pnpm dlx`, `yarn dlx`, `uvx` and `pipx run`. A major version or tag
+    can change. Exact three-part versions including prereleases and Git URLs
+    with a full 40-digit commit hash count as pinned.
+  * `host-access` covers Docker and Podman run options before the image,
+    including privileged mode, host PID or network mode, container sockets
+    and mounts of root or a whole home directory.
+  * Common shell lists, `env` and `sudo` are recognized. Unusual wrappers,
+    option combinations and dynamically constructed commands can be missed.
 * Skills require `---` front matter. Text matching checks `allowed-tools`
   for shell or wildcard access and the whole file for credential terms and
   HTTP(S) references. Documentation examples can trigger these checks.

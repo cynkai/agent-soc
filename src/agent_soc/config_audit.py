@@ -4,6 +4,7 @@ import base64
 import binascii
 import json
 import re
+import shlex
 import sys
 from importlib import resources
 from pathlib import Path
@@ -25,560 +26,117 @@ OBFUSCATED_REMOTE = re.compile(
 )
 BASE64_TOKEN = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
 
-_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "ash"}
-_POWERSHELL = {"powershell", "powershell.exe", "pwsh", "pwsh.exe"}
-_CMD = {"cmd", "cmd.exe"}
-_DOWNLOAD = {"curl", "curl.exe", "wget", "wget.exe", "iwr", "irm",
-             "invoke-webrequest", "invoke-restmethod"}
-_EXEC_SINK = _SHELLS | _POWERSHELL | {
-    "python", "python3", "python.exe", "node", "node.exe",
-    "ruby", "ruby.exe", "perl", "perl.exe", "source", "eval", ".",
-}
-_IEX = {"iex", "invoke-expression"}
-_PKG_RUNNERS = {"npx", "npx.cmd", "npx.exe", "bunx", "bunx.cmd", "bunx.exe", "uvx", "uvx.exe"}
-_DOCKERLIKE = {"docker", "docker.exe", "podman", "podman.exe"}
-_ROOT_HOME = {"/", "/*", "~", "~/", "~/*", "$home", "${home}", "$home/", "${home}/",
-              "%userprofile%", "%userprofile%\\", "%userprofile%\\*", "%userprofile%/",
-              "%userprofile%/*", "%home%", "%home%\\", "%home%/"}
+
+def _pinned(spec: str) -> bool:
+    if spec.startswith((".", "/", "file:")):
+        return True
+    if "://" in spec or spec.startswith("git+"):
+        return bool(re.search(r"@[0-9a-fA-F]{40}(?:#.*)?$", spec))
+    return bool(re.search(r"(?:@|==)v?\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$", spec))
 
 
-def _base(name: str) -> str:
-    name = name.replace("\\", "/").rsplit("/", 1)[-1]
-    return name.lower()
-
-
-def _split_flag(token: str) -> tuple[str, str | None]:
-    if token.startswith("--") and "=" in token:
-        name, value = token.split("=", 1)
-        return name.lower(), value
-    if token.startswith(("-", "/")) and "=" in token and len(token) > 2:
-        name, value = token.split("=", 1)
-        return name.lower(), value
-    return token.lower(), None
-
-
-def _split_payload(text: str) -> list[str]:
-    # Best-effort tokenization for scanning shell snippets; bounded, no execution.
-    if len(text) > 4096:
-        text = text[:4096]
-    return [t for t in text.split() if t]
-
-
-def _unwrap(tokens: list[str], depth: int = 0):
-    # Yield token lists to inspect, including env/cmd/shell-c wrapped payloads.
-    if not tokens or depth > 3:
-        return
-    yield tokens
-    base = _base(tokens[0])
-    if base in {"env", "env.exe"}:
-        i = 1
-        while i < len(tokens):
-            t = tokens[i]
-            if t == "--":
-                i += 1
-                break
-            if t.startswith("-"):
-                name, val = _split_flag(t)
-                if name in {"-u", "--unset", "-s", "--split-string", "-c", "--chdir",
-                            "-p", "--path"} and val is None and i + 1 < len(tokens):
-                    i += 2
-                else:
-                    i += 1
-                continue
-            if "=" in t and not t.startswith("="):
-                i += 1
-                continue
-            break
-        if i < len(tokens):
-            yield from _unwrap(tokens[i:], depth + 1)
-        return
-    if base in _SHELLS or base in _POWERSHELL:
-        for i, t in enumerate(tokens[1:], 1):
-            name, val = _split_flag(t)
-            is_cmd = False
-            if base in _POWERSHELL:
-                if name in {"-c", "--command", "-command", "/c", "/command"}:
-                    is_cmd = True
-            else:
-                if name in {"-c", "--command"}:
-                    is_cmd = True
-                elif name.startswith("-") and not name.startswith("--") and "c" in name[1:]:
-                    is_cmd = True
-            if is_cmd:
-                if val is not None:
-                    payload = val
-                    if payload:
-                        yield from _unwrap(_split_payload(payload), depth + 1)
-                else:
-                    rest = tokens[i + 1:]
-                    if rest:
-                        if len(rest) == 1 or any(c in rest[0] for c in " |&;<>()$`\"'"):
-                            yield from _unwrap(_split_payload(rest[0]), depth + 1)
-                        else:
-                            yield from _unwrap(rest, depth + 1)
-                return
-        return
-    if base in _CMD:
-        for i, t in enumerate(tokens[1:], 1):
-            if t.lower() in {"/c", "/k", "-c", "-k"}:
-                rest = tokens[i + 1:]
-                if rest:
-                    if len(rest) == 1 or any(c in rest[0] for c in " |&;<>()$`\"'"):
-                        yield from _unwrap(_split_payload(rest[0]), depth + 1)
-                    else:
-                        yield from _unwrap(rest, depth + 1)
-                return
-
-
-def _surfaces(command: str, args: list[str]) -> list[str]:
-    # Raw strings to scan for remote-code patterns. Only scan the command and
-    # shell/cmd payloads (executed text), not arbitrary args to non-shell commands.
-    out = [command]
-    tokens = [command, *args]
-    stack = [tokens]
-    seen = 0
-    while stack:
-        cur = stack.pop()
-        if not cur or seen > 32:
-            continue
-        seen += 1
-        base = _base(cur[0])
-        if base in {"env", "env.exe"}:
-            i = 1
-            while i < len(cur):
-                t = cur[i]
-                if t == "--":
-                    i += 1
-                    break
-                if t.startswith("-"):
-                    name, val = _split_flag(t)
-                    if name in {"-u", "--unset", "-s", "--split-string", "-c", "--chdir",
-                                "-p", "--path"} and val is None and i + 1 < len(cur):
-                        i += 2
-                    else:
-                        i += 1
-                    continue
-                if "=" in t and not t.startswith("="):
-                    i += 1
-                    continue
-                break
-            if i < len(cur):
-                stack.append(cur[i:])
-            continue
-        if base in _SHELLS or base in _POWERSHELL or base in _CMD:
-            for i, t in enumerate(cur[1:], 1):
-                name, val = _split_flag(t)
-                is_cmd = False
-                if base in _CMD:
-                    is_cmd = t.lower() in {"/c", "/k", "-c", "-k"}
-                elif base in _POWERSHELL:
-                    is_cmd = name in {"-c", "--command", "-command", "/c", "/command"}
-                else:
-                    is_cmd = name in {"-c", "--command"} or (
-                        name.startswith("-") and not name.startswith("--") and "c" in name[1:])
-                if is_cmd:
-                    if val is not None:
-                        payload = val
-                        if payload:
-                            out.append(payload)
-                            stack.append(_split_payload(payload))
-                    else:
-                        rest = cur[i + 1:]
-                        if rest:
-                            if len(rest) == 1 or any(c in rest[0] for c in " |&;<>()$`\"'"):
-                                out.append(rest[0])
-                                stack.append(_split_payload(rest[0]))
-                            else:
-                                # command args form: scan joined as executed command line
-                                out.append(" ".join(rest))
-                                stack.append(rest)
-                    break
-    # If the whole command was given as a single shell string, scan it too.
-    if not args and any(c.isspace() for c in command):
-        out.append(command)
-    return out
-
-
-def _has_download(text: str) -> bool:
-    # token-ish scan; avoid matching inside longer words
-    low = text.lower()
-    for name in ("curl", "wget", "invoke-webrequest", "invoke-restmethod", "iwr", "irm"):
-        # simple boundary check
-        idx = 0
-        n = len(name)
-        while True:
-            pos = low.find(name, idx)
-            if pos == -1:
-                break
-            before = low[pos - 1] if pos > 0 else " "
-            after = low[pos + n] if pos + n < len(low) else " "
-            if not (before.isalnum() or before in "_-") and not (after.isalnum() or after in "_-"):
+def _unpinned(name: str, args: list[str]) -> bool:
+    subcommands = {"npm": "exec", "pnpm": "dlx", "yarn": "dlx", "pipx": "run"}
+    if name in subcommands:
+        if args[:1] != [subcommands[name]]:
+            return False
+        args = args[1:]
+    elif name not in {"npx", "bunx", "uvx"}:
+        return False
+    explicit = False
+    values = iter(args)
+    for token in values:
+        key, sep, value = token.partition("=")
+        if key == "--no-install":
+            return False
+        if key in {"--package", "-p", "--from", "--spec"}:
+            explicit = True
+            spec = value if sep else next(values, "")
+            if spec and not _pinned(spec):
                 return True
-            idx = pos + 1
+        elif key in {"--python", "--registry", "--cache", "--index-url"} and not sep:
+            next(values, None)
+        elif not token.startswith("-"):
+            return not explicit and not _pinned(token)
     return False
 
 
-def _has_iex(text: str) -> bool:
-    low = text.lower()
-    for name in ("invoke-expression", "iex"):
-        idx = 0
-        n = len(name)
-        while True:
-            pos = low.find(name, idx)
-            if pos == -1:
-                break
-            before = low[pos - 1] if pos > 0 else " "
-            after = low[pos + n] if pos + n < len(low) else " "
-            if not (before.isalnum() or before in "_-") and not (after.isalnum() or after in "_-"):
-                return True
-            idx = pos + 1
-    return False
+def _sensitive_mount(key: str, value: str) -> bool:
+    if key == "--mount":
+        fields = dict(part.split("=", 1) for part in value.split(",") if "=" in part)
+        source = fields.get("src", fields.get("source", ""))
+    else:
+        # The drive letter in a Windows source also ends in a colon.
+        source = re.split(r"(?<!^[A-Za-z]):", value, maxsplit=1)[0]
+    source = source.replace("\\", "/").lower()
+    return source == "/" or bool(re.fullmatch(
+        r"(?:~|\$home|\$\{home\}|%userprofile%|/root|(?:[a-z]:)?/(?:users|home)(?:/[^/]+)?"
+        r"|.*/(?:docker|podman)\.sock)/?", source
+    ))
 
 
-def _has_pipe_to_exec(text: str) -> bool:
-    # look for | followed by a shell/interpreter/iex token
-    low = text.lower()
-    i = 0
-    while i < len(low):
-        if low[i] == "|":
-            # skip ||
-            j = i + 1
-            if j < len(low) and low[j] == "|":
-                i = j + 1
-                continue
-            # read next token
-            k = j
-            while k < len(low) and low[k] in " \t\r\n":
-                k += 1
-            # token ends at whitespace or shell metachar
-            end = k
-            while end < len(low) and (low[end].isalnum() or low[end] in "._-\\/@:"):
-                end += 1
-            tok = _base(low[k:end]) if end > k else ""
-            if tok in _EXEC_SINK or tok in _IEX or tok in {"sh", "bash"}:
-                return True
-            # also allow "python -..." style by accepting known interpreter basenames
-            if tok in {"python3.10", "python3.11", "python3.12", "python3.13"}:
-                return True
-        i += 1
-    return False
-
-
-def _has_process_or_command_subst_with_download(text: str) -> bool:
-    low = text.lower()
-    # process substitution <(curl ...) or >(curl ...)
-    for marker in ("<(", ">(", "$("):
-        if marker in low:
-            # see if download appears after marker
-            pos = 0
-            while True:
-                idx = low.find(marker, pos)
-                if idx == -1:
-                    break
-                rest = low[idx:idx + 200]
-                if _has_download(rest):
+def _host_access(name: str, args: list[str]) -> bool:
+    if name not in {"docker", "podman"}:
+        return False
+    if args[:1] == ["container"]:
+        args = args[1:]
+    if args[:1] != ["run"]:
+        return False
+    values = iter(args[1:])
+    for token in values:
+        if not token.startswith("-") or token == "--":
+            break  # Image arguments belong to the container.
+        key, sep, value = token.partition("=")
+        if key == "--privileged" and (not sep or value == "true"):
+            return True
+        if key in {"--network", "--net", "--pid", "-v", "--volume", "--mount"}:
+            if not sep:
+                value = next(values, "")
+            if key in {"--network", "--net", "--pid"}:
+                if value == "host":
                     return True
-                pos = idx + 1
-    # backtick command substitution
-    if "`" in low:
-        parts = low.split("`")
-        # odd indices are inside backticks
-        for i in range(1, len(parts), 2):
-            if _has_download(parts[i]):
+            elif _sensitive_mount(key, value):
                 return True
-    # also direct eval/source of download command without explicit $( in some forms
-    # e.g. bash -c "source <(curl ...)" already covered
+        elif not sep and key in {"-e", "--env", "--name", "-u", "--user", "-p", "--publish",
+                                 "-w", "--workdir", "--entrypoint", "--env-file", "--pull"}:
+            next(values, None)
     return False
-
-
-def _is_remote_code(command: str, args: list[str]) -> bool:
-    for text in _surfaces(command, args):
-        if not text:
-            continue
-        has_dl = _has_download(text)
-        if not has_dl:
-            continue
-        if _has_pipe_to_exec(text):
-            return True
-        if _has_process_or_command_subst_with_download(text):
-            return True
-        if _has_iex(text):
-            return True
-    return False
-
-def _is_exact_version(version: str) -> bool:
-    if not version:
-        return False
-    v = version.strip()
-    if not v:
-        return False
-    low = v.lower()
-    if low in {"latest", "next", "canary", "stable", "beta", "alpha", "nightly", "dev"}:
-        return False
-    if any(c in v for c in "^~><*| "):
-        return False
-    if "x" in low and any(ch.isdigit() for ch in v):
-        return False
-    if v.startswith("==") and len(v) > 2:
-        rest = v[2:]
-        return bool(rest) and not any(c in rest for c in "^~><*!| ")
-    vv = v[1:] if (v.startswith("v") and len(v) > 1 and v[1].isdigit()) else v
-    return bool(vv) and vv[0].isdigit()
-
-
-def _package_spec_is_pinned(spec: str) -> bool:
-    if not spec:
-        return False
-    s = spec.strip()
-    if not s:
-        return False
-    if s.startswith((".", "/", "\\", "file:", "git+", "ssh://")):
-        return True
-    if len(s) >= 3 and s[1] == ":" and s[2] in "/\\":
-        return True
-    if s.startswith("@"):
-        slash = s.find("/")
-        if slash == -1:
-            return False
-        rest = s[slash + 1:]
-        if "@" not in rest:
-            return False
-        name, version = rest.rsplit("@", 1)
-        return bool(name) and _is_exact_version(version)
-    if "@" in s:
-        name, version = s.rsplit("@", 1)
-        return bool(name) and _is_exact_version(version)
-    if "==" in s:
-        name, version = s.split("==", 1)
-        return bool(name) and _is_exact_version("==" + version)
-    return False
-
-
-def _is_unpinned_package(tokens: list[str]) -> bool:
-    if not tokens:
-        return False
-    base = _base(tokens[0])
-    if base in {"pnpm", "pnpm.cmd", "pnpm.exe", "yarn", "yarn.cmd", "yarn.exe"}:
-        if len(tokens) < 3 or tokens[1].lower() != "dlx":
-            return False
-        return _check_unpinned_pkg_args(tokens[2:], base.split(".")[0])
-    if base in {"pipx", "pipx.exe"}:
-        if len(tokens) < 3 or tokens[1].lower() != "run":
-            return False
-        return _check_unpinned_pkg_args(tokens[2:], "pipx")
-    if base in _PKG_RUNNERS:
-        return _check_unpinned_pkg_args(tokens[1:], base.split(".")[0])
-    return False
-
-
-def _check_unpinned_pkg_args(args: list[str], runner: str) -> bool:
-    i = 0
-    no_install = False
-    takes_value = {
-        "-p", "--package", "-c", "--call", "--registry", "--userconfig",
-        "--prefix", "--cache", "--loglevel", "--from", "--spec", "--python",
-        "--python-preference", "--index-url", "--extra-index-url", "--with",
-    }
-    while i < len(args):
-        t = args[i]
-        if t == "--":
-            i += 1
-            break
-        name, val = _split_flag(t)
-        if name in {"--no-install", "--noinstall"}:
-            no_install = True
-            i += 1
-            continue
-        if name in {"-y", "--yes", "-q", "--quiet", "-s", "--silent", "--ignore-existing"}:
-            i += 1
-            continue
-        if name in takes_value:
-            i += 1 if val is not None else 2
-            continue
-        if t.startswith("-") and t != "-":
-            i += 1
-            continue
-        if runner in {"npx", "bunx"} and no_install:
-            return False
-        if _package_spec_is_pinned(t):
-            return False
-        return True
-    return False
-
-
-def _is_docker_run(tokens: list[str]) -> bool:
-    base = _base(tokens[0]) if tokens else ""
-    if base not in _DOCKERLIKE:
-        return False
-    i = 1
-    takes_value = {"-h", "--host", "--config", "-c", "--context", "--log-level"}
-    while i < len(tokens):
-        t = tokens[i]
-        name, val = _split_flag(t)
-        if name == "run" or t.lower() == "run":
-            return True
-        if t.startswith("-"):
-            i += 2 if (name in takes_value and val is None) else 1
-            continue
-        return False
-    return False
-
-
-def _is_socket_path(path: str) -> bool:
-    norm = path.strip().strip('"').strip("'").replace("\\", "/").lower().rstrip("/")
-    return norm in {
-        "/var/run/docker.sock", "/run/docker.sock",
-        "/var/run/podman/podman.sock", "/run/podman/podman.sock",
-        "//./pipe/docker_engine", "/run/containerd/containerd.sock",
-    }
-
-
-def _is_root_or_home_mount_source(source: str) -> bool:
-    s = source.strip().strip('"').strip("'")
-    if not s:
-        return False
-    norm = s.replace("\\", "/")
-    low = norm.lower()
-    if norm == "/" or norm == "/*":
-        return True
-    if low in {"~", "~/", "~/*", "$home", "${home}", "$home/", "${home}/"}:
-        return True
-    if low in {"%userprofile%", "%userprofile%/", "%userprofile%\\",
-               "%userprofile%/*", "%userprofile%\\*", "%home%", "%home%/", "%home%\\"}:
-        return True
-    if _is_socket_path(s):
-        return True
-    return False
-
-
-def _volume_source_is_sensitive(flag: str, value: str) -> bool:
-    if not value:
-        return False
-    v = value.strip().strip('"').strip("'")
-    if flag == "--mount":
-        for part in v.split(","):
-            if "=" in part:
-                k, pv = part.split("=", 1)
-                if k.lower().strip() in {"source", "src"}:
-                    if _is_root_or_home_mount_source(pv) or _is_socket_path(pv):
-                        return True
-        return False
-    source = v
-    if len(v) >= 2 and v[0].isalpha() and v[1] == ":" and (len(v) == 2 or v[2] in "/\\"):
-        # Windows drive path like C:\foo:/dest
-        rest = v[2:]
-        source = v[:2 + rest.find(":")] if ":" in rest else v
-    elif ":" in v:
-        source = v.split(":", 1)[0]
-    return _is_root_or_home_mount_source(source) or _is_socket_path(source)
-
-
-def _is_host_access(tokens: list[str]) -> bool:
-    if not tokens or not _is_docker_run(tokens):
-        return False
-    i = 1
-    while i < len(tokens):
-        name, _ = _split_flag(tokens[i])
-        if name == "run" or tokens[i].lower() == "run":
-            i += 1
-            break
-        i += 1
-    while i < len(tokens):
-        t = tokens[i]
-        name, val = _split_flag(t)
-        low = name.lower()
-        if low == "--privileged":
-            return True
-        if low in {"--pid", "--network", "--net"}:
-            v = val if val is not None else (tokens[i + 1] if i + 1 < len(tokens) else "")
-            if str(v).lower() == "host":
-                return True
-            i += 2 if val is None else 1
-            continue
-        if low in {"-v", "--volume", "--mount"}:
-            v = val if val is not None else (tokens[i + 1] if i + 1 < len(tokens) else "")
-            if _volume_source_is_sensitive(low, str(v)):
-                return True
-            i += 2 if val is None else 1
-            continue
-        if low.startswith("-v") and len(t) > 2 and val is None:
-            if _volume_source_is_sensitive("-v", t[2:]):
-                return True
-        i += 1
-    return False
-
-
-def _is_dangerous_delete_target(target: str) -> bool:
-    t = target.strip().strip('"').strip("'")
-    if not t:
-        return False
-    norm = t.replace("\\", "/")
-    low = norm.lower()
-    if norm == "/" or norm == "/*":
-        return True
-    if low in {"~", "~/", "~/*", "$home", "${home}", "$home/", "${home}/"}:
-        return True
-    if low in {"%userprofile%", "%userprofile%/", "%userprofile%\\",
-               "%userprofile%/*", "%userprofile%\\*", "%home%", "%home%/", "%home%\\"}:
-        return True
-    return False
-
-
-def _is_destructive_rm(tokens: list[str]) -> bool:
-    if not tokens:
-        return False
-    if _base(tokens[0]) not in {"rm", "rm.exe"}:
-        return False
-    recursive = False
-    force = False
-    targets: list[str] = []
-    i = 1
-    while i < len(tokens):
-        t = tokens[i]
-        if t == "--":
-            targets.extend(tokens[i + 1:])
-            break
-        if t.startswith("--"):
-            name, _ = _split_flag(t)
-            if name == "--recursive":
-                recursive = True
-            elif name == "--force":
-                force = True
-            i += 1
-            continue
-        if t.startswith("-") and len(t) > 1 and t != "-":
-            chars = t[1:]
-            for c in chars:
-                if c in {"r", "R"}:
-                    recursive = True
-                elif c == "f":
-                    force = True
-            i += 1
-            continue
-        targets.append(t)
-        i += 1
-    if not (recursive and force):
-        return False
-    return any(_is_dangerous_delete_target(t) for t in targets)
 
 
 def _launch_flags(command: str, args: list[str]) -> set[str]:
-    flags: set[str] = set()
-    tokens = [command, *args]
-    if _is_remote_code(command, args):
-        flags.add("remote-code")
-    seqs = list(_unwrap(tokens))
-    if not args and any(c.isspace() for c in command):
-        seqs.extend(_unwrap(_split_payload(command)))
-    for seq in seqs:
-        if _is_unpinned_package(seq):
-            flags.add("unpinned-package")
-        if _is_host_access(seq):
-            flags.add("host-access")
-        if _is_destructive_rm(seq):
-            flags.add("destructive-command")
-    return flags
+    from .models import Session, Severity, ToolCall
+    from .policy import Policy
+    from .rules import _shell_texts, _split_shell, _strip_prefix, run_rules
 
+    launch = shlex.join([command, *args])
+    scripts = [launch]
+    # Translate Windows forms that Bash does not expand.
+    if command.lower() in {"cmd", "cmd.exe"} and args and args[0].lower() == "/c":
+        scripts.append(" ".join(args[1:]))
+    if "%USERPROFILE%" in args:
+        scripts.append(shlex.join([command, *[a.replace("%USERPROFILE%", "$HOME") for a in args]]))
+    calls = [ToolCall("mcp", "", i, i, "Bash", {"command": script})
+             for i, script in enumerate(scripts, 1)]
+    flags = set()
+    for finding in run_rules([Session("mcp", "", tool_calls=calls)], Policy()):
+        if finding.rule == "REMOTE_CODE_EXECUTION":
+            flags.add("remote-code")
+        if finding.rule == "DESTRUCTIVE_RM" and finding.severity == Severity.CRITICAL:
+            flags.add("destructive-command")
+
+    # Reuse the scanner's command boundaries and env/sudo handling.
+    for text in _shell_texts(scripts[-1])[0]:
+        for segment in _split_shell(text):
+            words, _ = _strip_prefix(segment)
+            if not words:
+                continue
+            name = words[0].replace("\\", "/").split("/")[-1].lower().removesuffix(".exe")
+            argv = list(words[1:])
+            if _unpinned(name, argv):
+                flags.add("unpinned-package")
+            if _host_access(name, argv):
+                flags.add("host-access")
+    return flags
 
 
 def unique(pairs):
