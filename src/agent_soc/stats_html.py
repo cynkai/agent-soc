@@ -107,13 +107,14 @@ def _calendar(first, last, counts, peak):
     blocks = []
     monday = first - timedelta(first.weekday())
     end = last - timedelta(last.weekday())
-    while end >= monday:
-        start = max(monday, end - timedelta(weeks=CALENDAR_WEEKS - 1))
-        weeks = (end - start).days // 7 + 1
+    # Skip empty blocks without walking through years of blank days.
+    last_week = (end - monday).days // 7
+    active = {(last_week - (day - monday).days // 7) // CALENDAR_WEEKS for day in counts}
+    for block in sorted(active, reverse=True):
+        stop = last_week + 1 - block * CALENDAR_WEEKS
+        weeks = min(stop, CALENDAR_WEEKS)
+        start = monday + timedelta(weeks=stop - weeks)
         days = [start + timedelta(index) for index in range(7 * weeks)]
-        end = start - timedelta(weeks=1)
-        if not any(counts.get(day) for day in days):
-            continue
         cells, months = [], []
         for index, day in enumerate(days):
             if day.day == 1:
@@ -137,7 +138,7 @@ def _calendar(first, last, counts, peak):
             f'grid-template-columns:repeat({weeks},1fr)">{"".join(cells)}</div></div>'
         )
     return (
-        "".join(reversed(blocks))
+        "".join(blocks)
         + f'<div class="legend">Findings per day: {"".join(legend)}</div>'
     )
 
@@ -176,8 +177,7 @@ def _days(data):
     unknown = data["by_day"].get("unknown", 0)
     if early:
         notes.append(
-            f"{_count(early, 'finding')} dated before this period, from sessions that "
-            "started earlier and changed during it."
+            f"{_count(early, 'finding')} dated before this period."
         )
     if late:
         notes.append(f"{_count(late, 'finding')} dated after this period.")
@@ -309,7 +309,8 @@ def render(data):
             _section(
                 "clear",
                 "No findings",
-                "<p>No rule matched. This does not prove that the sessions were safe.</p>",
+                "<p>The baseline suppressed all matches. This does not prove that the sessions were safe.</p>"
+                if hidden else "<p>No rule matched. This does not prove that the sessions were safe.</p>",
             )
         )
     if len(data["by_agent"]) > 1:
@@ -384,6 +385,7 @@ summary{cursor:pointer;color:var(--accent);padding:.4rem 0;width:fit-content}
 .ticks{position:relative;height:1.4rem}
 .ticks small{position:absolute;white-space:nowrap}
 .columns+.ticks small{transform:translateX(-50%);margin-top:.25rem}
+@media(max-width:36rem){.calendar small:nth-child(even){display:none}}
 .cells{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,1fr)}
 .cells i,.legend i{display:grid;place-items:center}
 .cells i:hover{outline:1px solid var(--ink)}
@@ -404,7 +406,7 @@ article>*+*{margin-top:.5rem}
 footer{margin-top:1.25rem}
 footer p+p{margin-top:.4rem}
 i{print-color-adjust:exact;-webkit-print-color-adjust:exact}
-@media print{body{max-width:none;padding:0}section,.tiles>div{border:1px solid var(--line)}
+@media print{:root{--page:#fff}body{max-width:none;padding:0}h2,section p{break-after:avoid}section,.tiles>div{border:1px solid var(--line)}
 .tiles,.pair,.levels,.rules li,article,.columns,.calendar{break-inside:avoid}}
 @media(forced-colors:active){.bar i,.columns i,.cells i::before,.legend i::before{background:CanvasText}
 .bar,section,.tiles>div{border:1px solid CanvasText}}

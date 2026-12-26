@@ -382,3 +382,14 @@ def test_days_outside_the_period_are_counted_but_not_drawn():
 @pytest.mark.parametrize("since,name", [("1d", "Last day"), ("24h", "Last 24 hours"), ("2w", "Last 2 weeks"), ("2026-01-08", "Since 2026-01-08")])
 def test_period_names(since, name):
     assert f"{name} · 2026-01-08" in Page(render(stats(since=since))).text
+
+
+def test_suppressed_matches_are_not_reported_as_no_match():
+    text = Page(render(stats(baseline_suppressed=2))).text
+    assert "The baseline suppressed all matches." in text
+    assert "No rule matched" not in text
+
+
+def test_calendar_handles_earliest_start():
+    page = render(stats({"2026-01-14": 1}, start="0001-01-02"))
+    assert 'title="2026-01-14: 1 finding"' in page
