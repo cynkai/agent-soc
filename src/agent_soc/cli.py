@@ -523,14 +523,9 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
 
 
 def _cmd_config_audit(args: argparse.Namespace) -> int:
-    from .config_audit import review_example, review_stdin
+    from .config_audit import run_audit
 
-    if args.example:
-        code, out = review_example(args.kind)
-    else:
-        code, out = review_stdin(args.kind)
-    print(out)
-    return code
+    return run_audit(args)
 
 
 def _cmd_completion(args: argparse.Namespace) -> int:
@@ -759,19 +754,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     config_audit = sub.add_parser(
         "config-audit",
-        help="review one explicit SKILL.md or MCP JSON config from stdin or --example",
-        description=(
-            "Review one explicitly supplied SKILL.md or MCP JSON configuration on "
-            "stdin, or a bundled synthetic example with --example. Takes no file "
-            "path arguments, reads no transcripts, starts no servers and contacts "
-            "no endpoints. Prints only fixed JSON flags; exit 2 means invalid input."
-        ),
+        help="review explicit skill or MCP files, stdin or a bundled example",
+        description="Review files or stdin offline. Exit 2 for invalid input, 1 for gated findings.",
     )
-    config_audit.add_argument("kind", nargs="?", default="", help="configuration kind: skill or mcp")
-    config_audit.add_argument(
-        "--example", action="store_true",
-        help="review the bundled synthetic example instead of reading stdin",
-    )
+    from .config_audit import add_arguments
+
+    add_arguments(config_audit)
     config_audit.set_defaults(func=_cmd_config_audit)
 
     completion = sub.add_parser(

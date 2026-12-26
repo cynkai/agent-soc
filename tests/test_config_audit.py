@@ -209,7 +209,7 @@ def test_invalid_skill(monkeypatch, capsys, data):
     assert run(monkeypatch, capsys, data, "skill", status=2) == {"error": "invalid input"}
 
 
-@pytest.mark.parametrize("args", [(), ("other",), ("skill", "extra"), ("--help",)])
+@pytest.mark.parametrize("args", [(), ("other",), ("skill", "--example", "extra"), ("--help",)])
 def test_invalid_arguments(monkeypatch, capsys, args):
     code, out = invoke(monkeypatch, capsys, b"{}", *args)
     assert code == 2 and json.loads(out) == {"error": "invalid input"}
@@ -674,3 +674,95 @@ def test_launch_labels_only(monkeypatch, capsys, argv, expected):
         flags.append(expected)
     findings = [{"server": 1, "flags": sorted(flags)}] if flags else []
     assert report == {"servers": 1, "findings": findings}
+
+
+@pytest.mark.parametrize("kind,data,expected", [
+    ("skill", b"---\n---\nRead", '{"flags": []}\n'),
+    ("mcp", b'{"mcpServers":{"hidden":{"command":"hidden"}}}', '{"servers": 1, "findings": []}\n'),
+    ("mcp", b"bad", '{"error":"invalid input"}\n'),
+])
+def test_stdin_bytes(monkeypatch, capsys, kind, data, expected):
+    code = 2 if data == b"bad" else 0
+    assert invoke(monkeypatch, capsys, data, kind) == (code, expected)
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+    assert cli_main(["config-audit", kind]) == code
+    assert capsys.readouterr() == (expected, "")
+
+
+def test_named_batch(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    Path("flag").write_bytes(b'{"mcpServers":{"PRIVATE":{"url":"https://private.invalid",'
+                             b'"headers":{"Authorization":"SECRET"}}}}')
+    Path("clean").write_bytes(b'{"mcpServers":{"PRIVATE":{"command":"PRIVATE"}}}')
+    Path("large").write_bytes(b" " * LIMIT + Path("clean").read_bytes())
+    Path("bad").write_bytes(b"{SECRET")
+    args = ["--fail-on", "findings", "mcp", "--"]
+    assert invoke(monkeypatch, capsys, b"", *args, "clean")[0] == 0
+    status, out = invoke(monkeypatch, capsys, b"", "mcp", "./flag")
+    assert status == 0
+    assert json.loads(out) == {"path": "./flag", "servers": 1, "findings": [
+        {"server": 1, "flags": ["credential-binding", "endpoint"]}]}
+    assert invoke(monkeypatch, capsys, b"", *args, "./flag") == (1, out)
+    invalid = ["missing", "large", "bad", "."]
+    args.extend([*invalid, "./flag", "clean"])
+    assert cli_main(["config-audit", *args]) == 2
+    batch, err = capsys.readouterr()
+    assert not err
+    assert invoke(monkeypatch, capsys, b"", *args) == (2, batch)
+    assert list(map(json.loads, batch.splitlines())) == [
+        *({"path": name, "error": "invalid input"} for name in invalid),
+        json.loads(out), {"path": "clean", "servers": 1, "findings": []}]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX filenames and FIFO")
+def test_named_special_files(monkeypatch, capsys, tmp_path):
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    name = "-odd\n\x1b\t.md"
+    Path(name).write_bytes(b"---\n---\nhttps://private.invalid")
+    Path("link").symlink_to(name)
+    Path("parent").symlink_to(".")
+    os.mkfifo("pipe")
+    code, out = invoke(monkeypatch, capsys, b"", "skill", "--", name, "link", "parent/" + name, "pipe")
+    assert code == 2
+    assert out == "".join(json.dumps(row) + "\n" for row in [
+        {"path": name, "flags": ["http-reference"]},
+        {"path": "link", "error": "invalid input"},
+        {"path": "parent/" + name, "flags": ["http-reference"]},
+        {"path": "pipe", "error": "invalid input"}])
+
+
+def test_absolute_symlinked_parent(monkeypatch, capsys, tmp_path):
+    parent = tmp_path / "alias"
+    target = tmp_path / "configs"
+    target.mkdir()
+    (target / "ok.json").write_bytes(b'{"mcpServers":{"demo":{"command":"local"}}}')
+    try:
+        parent.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks unavailable")
+    name = str(parent / "ok.json")
+    code, out = invoke(monkeypatch, capsys, b"", "mcp", name)
+    assert code == 0
+    assert json.loads(out) == {"path": name, "servers": 1, "findings": []}
+
+
+def test_searchable_parent_without_read_permission(monkeypatch, capsys, tmp_path):
+    import os
+
+    if os.name != "posix" or os.geteuid() == 0:
+        pytest.skip("requires unprivileged POSIX permissions")
+    parent = tmp_path / "noread"
+    parent.mkdir()
+    path = parent / "ok.json"
+    path.write_bytes(b'{"mcpServers":{"demo":{"command":"local"}}}')
+    parent.chmod(0o311)
+    try:
+        if os.access(parent, os.R_OK):
+            pytest.skip("filesystem permits directory reads")
+        code, out = invoke(monkeypatch, capsys, b"", "mcp", str(path))
+        assert code == 0
+        assert json.loads(out) == {"path": str(path), "servers": 1, "findings": []}
+    finally:
+        parent.chmod(0o700)

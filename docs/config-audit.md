@@ -1,8 +1,8 @@
-# Review one skill or MCP configuration offline
+# Review skills and MCP configurations offline
 
 This is a separate explicit-input review, not transcript scanning
-(`agent-soc scan` or `agent-soc demo`). It reviews one `SKILL.md` or MCP JSON
-configuration passed on stdin, or a bundled synthetic example with `--example`,
+(`agent-soc scan` or `agent-soc demo`). It reviews named skill or MCP JSON files,
+one document on stdin, or a bundled synthetic example with `--example`,
 and returns heuristic review flags. It does not read recorded sessions,
 discover configuration files, resolve environment references, start servers or
 contact endpoints.
@@ -45,14 +45,52 @@ agent-soc config-audit mcp < .mcp.json
 example, `PYTHONPATH=src python -m agent_soc.config_audit mcp < examples/config-audit/mcp.json`
 reads the bundled example file through stdin.
 
-The review reads at most 256 KiB plus one overflow byte. It reads only stdin:
-it does not take a path, discover files, follow symlinks, resolve environment
-references, start servers or contact endpoints. It writes no files and sends
-no telemetry.
+### Named files and exit codes
 
-Exit 0 returns JSON review flags, including an empty list when nothing matched.
-Exit 2 returns a fixed error for a missing or unknown mode, or for oversized or
-rejected input.
+```sh
+agent-soc config-audit mcp .mcp.json service/.mcp.json
+agent-soc config-audit --fail-on findings skill -- skills/demo/SKILL.md
+```
+
+Use `--` before filenames beginning with a dash. Each named file produces
+one JSON line in argument order, including the supplied `path` even on error.
+For instance, a missing file yields `{"path": "missing", "error": "invalid input"}`.
+The audit continues after errors. With no files, stdin and `--example` retain
+their single JSON response. Do not combine files with `--example`.
+
+Each document is limited to 256 KiB plus one byte to detect overflow. Named
+inputs are opened read-only. Parent directories resolve normally, including
+through symlinks. The final component must be a regular file, and cannot be
+a symlink or a Windows reparse point. Windows checks reparse points before
+opening, so avoid replacing the file during review.
+
+- **0** means all inputs were valid. Findings are informational by default.
+- **1** means `--fail-on findings` was set and at least one flag matched.
+- **2** means invalid usage or invalid input, including missing, unreadable
+  or oversized files. This takes precedence over findings.
+
+### Run before committing
+
+Use the first agent-soc release containing both hook IDs in
+`.pre-commit-hooks.yaml` or a later release. Replace the placeholder with
+that tag in your repository's `.pre-commit-config.yaml`. Earlier tags
+cannot provide these hooks. Before release, use a full commit SHA containing
+the manifest.
+
+```yaml
+repos:
+  - repo: https://github.com/cynkai/agent-soc
+    rev: REPLACE_WITH_TAG_OR_FULL_SHA
+    hooks:
+      - id: agent-soc-mcp
+      - id: agent-soc-skill
+```
+
+Run `pre-commit install` and then `pre-commit run --all-files` for an initial
+check. On commit, [pre-commit](https://pre-commit.com/) passes matching staged
+files named `.mcp.json` and `SKILL.md` at any depth. Both hooks enable
+`--fail-on findings`. Review each flag before committing. Installing hook
+environments may require network access.
 
 Server findings list a 1-based `server` index and sorted `flags`; only servers
 with at least one flag appear. MCP flags are `endpoint`, `http-reference`,
@@ -63,11 +101,11 @@ and `http-reference`.
 
 ## Privacy
 
-Server numbers start at one in JSON input order. Output includes only the
+Server numbers start at one in JSON input order. Apart from the caller-supplied path, output includes only the
 server count, flagged server indices and fixed flag labels: server names,
 commands, arguments, URLs, environment and header values, and skill text are
 never echoed. JSON output is ASCII-escaped, so input cannot inject terminal
-control sequences. Error output is the fixed `{"error":"invalid input"}`.
+control sequences. Without a path, error output is the fixed `{"error":"invalid input"}`.
 
 The server count and flagged indices are still visible and can reveal the
 shape of a configuration. Keep reports private, avoid putting secret values
