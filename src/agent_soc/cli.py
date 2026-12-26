@@ -213,6 +213,12 @@ def _cmd_replay(args: argparse.Namespace) -> int:
             return EXIT_ERROR
         args.transcript = str(latest[0])
         args.demo = False
+    if not args.demo:
+        try:
+            args.policy = _load_policy(args)
+        except (ValueError, OSError) as exc:
+            print(f"agent-soc: config error: {_terminal_safe(exc)}", file=sys.stderr)
+            return EXIT_ERROR
     return replay(args)
 
 
@@ -660,6 +666,10 @@ def build_parser() -> argparse.ArgumentParser:
             "database is replayed whole."
         ),
     )
+    player.add_argument("--config", default=None,
+                        help="policy TOML file whose custom rules are applied "
+                             "(default: discovered global/project policy)")
+    player.add_argument("--no-config", action="store_true", help="skip global/project policy discovery")
     player.set_defaults(func=_cmd_replay, latest=False)
 
     from . import stats

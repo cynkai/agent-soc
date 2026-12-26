@@ -9,10 +9,12 @@ from collections import defaultdict
 from html import escape
 from pathlib import Path
 
+from .custom_rules import run_policy_rules
 from .engine import iter_sessions
 from .models import Session, Severity, ToolCall
 from .outputs import staged
 from .policy import Policy
+from .redact import mask_credentials
 from .rules import RULES, run_rules
 
 
@@ -62,7 +64,7 @@ def render(sessions, synthetic=False, incomplete=False):
     return out.getvalue()
 
 
-def render_into(out, sessions, synthetic=False, warnings=()):
+def render_into(out, sessions, synthetic=False, warnings=(), policy=None):
     """Write the replay page to `out` without holding it in memory.
 
     Rows and finding shortcuts use separate bounded spools because the header (event and finding
@@ -70,7 +72,9 @@ def render_into(out, sessions, synthetic=False, warnings=()):
     been rendered. Sessions can be a lazy iterator, so only one parsed session
     is alive at a time.
     """
+    policy = policy or Policy()
     advice = {r.id: r.remediation for r in RULES}
+    advice.update({r.id: mask_credentials(r.remediation) for r in policy.custom_rules if r.remediation})
     total = 0
     count = 0
 
@@ -86,7 +90,10 @@ def render_into(out, sessions, synthetic=False, warnings=()):
                 continue
             number += 1
             alerts = defaultdict(list)
-            for finding in run_rules([session], Policy()):
+            # Replay has always shown all built-in findings, even under a restrictive policy.
+            findings = (run_policy_rules([session], policy, builtin_policy=Policy())
+                        if policy.custom_rules else run_rules([session], Policy()))
+            for finding in findings:
                 e = finding.evidence
                 alerts[e.line, e.tool_use_id, e.location == "tool_output"].append(
                     finding
@@ -107,7 +114,7 @@ def render_into(out, sessions, synthetic=False, warnings=()):
                         "EXTERNAL_DATA_TRANSFER": "An outbound command includes a data payload.",
                         "POSSIBLE_EXFIL_CHAIN": "Sensitive material and an outbound attempt coincide. Success is unknown.",
                         "DESTRUCTIVE_RM": "Recursive forced removal can erase a directory without confirmation.",
-                    }.get(flag.rule, "")
+                    }.get(flag.rule, "Custom rule." if flag.category == "custom" else "")
                     related = "".join(f" Related: S{number} L{int(ev.line)}." for ev in flag.related)
                     badge_parts.append(
                         f"<strong>{escape(level.upper())} · {escape(flag.rule)} · L{line}</strong>"
@@ -145,7 +152,7 @@ def replay(args):
         with spool:
             warnings: list[str] = []
             sessions = [demo()] if args.demo else iter_sessions([args.transcript], warnings)
-            render_into(spool, sessions, args.demo, warnings)
+            render_into(spool, sessions, args.demo, warnings, getattr(args, "policy", None))
             spool.seek(0)
             destination = Path(args.output)
             with staged(destination) as (out, temporary):

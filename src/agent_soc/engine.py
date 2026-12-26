@@ -23,6 +23,7 @@ from .catalog import (
     discover_opencode_dbs,
     file_identity,
 )
+from .custom_rules import run_policy_rules
 from .models import Finding, Session
 from .parsers import ClaudeCodeParser, ParseError, detect_claude_code
 from .parsers.agents import codex, opencode
@@ -30,7 +31,6 @@ from .parsers.bounded import LIMIT_WARNING
 from .parsers.copilot_cli import copilot, detect_copilot
 from .parsers.gemini_cli import detect_gemini, gemini, maybe_gemini_document
 from .policy import Policy
-from .rules import run_rules
 
 __all__ = [
     "DEFAULT_CLAUDE_DIR",
@@ -229,5 +229,5 @@ def analyze(
                     call.result_text = ""
             sessions.append(session)
 
-    findings = run_rules(parsed(), policy or Policy())
+    findings = run_policy_rules(parsed(), policy or Policy())
     return sessions, findings, all_warnings

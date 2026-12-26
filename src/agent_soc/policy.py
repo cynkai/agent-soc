@@ -20,9 +20,12 @@ import os
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .models import Severity
+
+if TYPE_CHECKING:
+    from .custom_rules import CustomRule
 
 
 @dataclass
@@ -34,6 +37,7 @@ class Policy:
     severity_overrides: dict[str, Severity] = field(default_factory=dict)
     min_severity: Severity = Severity.INFO
     sources: list[str] = field(default_factory=list)
+    custom_rules: tuple[CustomRule, ...] = ()
 
 
 # Built-in policy presets. Presets are the lowest-precedence policy layer:
@@ -146,6 +150,7 @@ def _parse_policy_data(data: dict[str, Any], *, source: str | None = None) -> Po
         "disable_rules",
         "severity_overrides",
         "min_severity",
+        "custom_rules",
     }
     unknown = set(data) - known
     if unknown:
@@ -184,6 +189,11 @@ def _parse_policy_data(data: dict[str, Any], *, source: str | None = None) -> Po
     if not isinstance(overrides, dict):
         raise ValueError("severity_overrides must be a table")
     known_rules = _known_rule_ids()
+    if "custom_rules" in data:
+        from .custom_rules import parse_custom_rules
+
+        policy.custom_rules = parse_custom_rules(data["custom_rules"], known_rules)
+        known_rules |= {rule.id for rule in policy.custom_rules}
     for rule, sev in overrides.items():
         parsed = _severity(f"severity override for {rule}", sev)
         _validate_rule_name("severity_overrides", rule, known_rules)
@@ -244,6 +254,10 @@ def _merge_policy_data(base: dict[str, Any], override: dict[str, Any]) -> dict[s
     merged = dict(base)
     for key, value in override.items():
         merged[key] = value
+    # Custom rules add up instead. A project file, which may come from a cloned
+    # repository, cannot drop or redefine a rule from the global file.
+    if "custom_rules" in base and "custom_rules" in override:
+        merged["custom_rules"] = [*base["custom_rules"], *override["custom_rules"]]
 
     # Resolve cross-source conflicts: when one source disables a rule and the
     # other overrides its severity, the higher-precedence source's key wins.
