@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import stat
 import sys
 from pathlib import Path
 from typing import Any
 
+from .baseline import BaselineFingerprints, apply_baseline, load_baseline
 from .engine import ScanDiagnostics, analyze
 from .models import Severity
 from .policy import load_discovered_policies
@@ -22,6 +24,7 @@ MAX_STDIN_BYTES = 1024 * 1024
 _ERR_INPUT = "agent-soc: hook: invalid hook input"
 _ERR_EVENT = "agent-soc: hook: only SessionEnd is supported"
 _ERR_TRANSCRIPT = "agent-soc: hook: missing or unsupported transcript"
+_ERR_BASELINE = "agent-soc: hook: baseline missing, invalid, or unsupported"
 
 
 def _read_stdin() -> str:
@@ -78,6 +81,19 @@ def _severity_counts(findings: list[Any]) -> dict[str, int]:
     return {k: counts[k] for k in reversed(order) if k in counts}
 
 
+def _load_hook_baseline(value: object) -> BaselineFingerprints | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        path = Path(value).expanduser()
+        if not stat.S_ISREG(path.stat().st_mode):
+            return None
+        return load_baseline(path)
+    except Exception:
+        # Keep the error fixed and private: no path, contents, or exception text.
+        return None
+
+
 def _format_message(total: int, counts: dict[str, int], incomplete: bool) -> str:
     parts = [f"{name}: {count}" for name, count in counts.items()]
     detail = ", ".join(parts) if parts else "none"
@@ -91,7 +107,7 @@ def _format_message(total: int, counts: dict[str, int], incomplete: bool) -> str
     return msg
 
 
-def run_hook(*, min_severity: str = "high") -> int:
+def run_hook(*, min_severity: str = "high", baseline: str | None = None) -> int:
     try:
         severity = Severity.parse(min_severity)
     except ValueError:
@@ -142,6 +158,18 @@ def run_hook(*, min_severity: str = "high") -> int:
         print(_ERR_TRANSCRIPT, file=sys.stderr)
         return EXIT_ERROR
 
+    baseline_fingerprints: BaselineFingerprints | None = None
+    if baseline is not None:
+        baseline_fingerprints = _load_hook_baseline(baseline)
+        if baseline_fingerprints is None:
+            print(_ERR_BASELINE, file=sys.stderr)
+            return EXIT_ERROR
+
+    suppressed_count = 0
+    if baseline_fingerprints is not None and findings:
+        findings, suppressed = apply_baseline(findings, baseline_fingerprints)
+        suppressed_count = len(suppressed)
+
     coverage = build_coverage(
         sessions, skipped_files=diagnostics.skipped_files, partial_records=diagnostics.partial_records
     )
@@ -151,6 +179,8 @@ def run_hook(*, min_severity: str = "high") -> int:
         return EXIT_OK
 
     message = _format_message(len(findings), _severity_counts(findings), incomplete)
+    if suppressed_count:
+        message += f" Suppressed {suppressed_count} finding(s) matched the baseline."
     # SessionEnd cannot be blocked; the reference's exit-code table shows
     # stderr is visible to the user for SessionEnd on exit 2.
     print(message, file=sys.stderr)

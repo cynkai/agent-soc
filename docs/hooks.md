@@ -93,6 +93,45 @@ To include medium findings too:
 
 Allowed values: `info`, `low`, `medium`, `high`, `critical`.
 
+## Suppress known findings with a baseline
+
+Create a baseline from a session you have reviewed:
+
+```bash
+agent-soc scan "$TRANSCRIPT" --write-baseline baseline.json
+```
+
+Then pass the same baseline file to the hook:
+
+```json
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-soc hook --baseline baseline.json",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+The hook uses the same secret-free baseline format as `agent-soc scan --baseline`.
+Known matching findings are suppressed. Only remaining findings are reported, and
+if all findings are suppressed the hook prints nothing and exits 0. When some
+findings remain, the short stderr message may append the number of suppressed
+findings; it shows counts only, never paths or excerpts.
+
+If the baseline is missing, unreadable, not a regular file, not UTF-8, invalid
+JSON (including deeply nested JSON or a wrong schema), or otherwise unsupported,
+the hook prints one fixed error line and exits 1 without scanning or reporting.
+The error never includes the baseline path, file contents, or exception text.
+
 ## Turn it off
 
 Remove the `agent-soc hook` entry from the settings file.
@@ -104,7 +143,7 @@ You can also remove the whole `SessionEnd` block if you do not use other Session
 - It does not send data over the network.
 - It does not write report files.
 - It does not print transcript text, excerpts, file paths, session names, or values from the hook input.
-- The message shows only counts and fixed text.
+- It does not print baseline paths or baseline contents; the message shows only counts and fixed text.
 
 ## Limits
 
@@ -113,4 +152,5 @@ You can also remove the whole `SessionEnd` block if you do not use other Session
 - Bad or missing hook input, or a missing or unsupported transcript, makes the hook exit with code 1 and print one short error line to stderr.
 - For SessionEnd findings, the hook exits 2 so Claude Code shows the stderr message; SessionEnd cannot be blocked. In other cases it never exits 2.
 - A wrong hook option exits 1, so a typo in settings does not block another event.
+- A missing or invalid `--baseline` file exits 1 with one fixed error line and does not fall back to a scan without a baseline.
 - Large transcripts still follow the normal agent-soc read limits.
