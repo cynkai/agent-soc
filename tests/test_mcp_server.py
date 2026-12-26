@@ -11,7 +11,8 @@ import pytest
 
 from agent_soc.catalog import parse_since
 from agent_soc.cli import main as cli_main
-from agent_soc.mcp_server import handle_message, serve
+from agent_soc.mcp_server import MAX_POLICY_BYTES, handle_message, serve
+from agent_soc.policy import PRESET_NAMES
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
@@ -880,3 +881,133 @@ def test_since_no_matching_sessions_returns_tool_error(
         "Try a longer since value."
     )
     assert str(tmp_path) not in json.dumps(response)
+
+
+@pytest.mark.parametrize("tool", ["scan_transcript", "scan_latest"])
+@pytest.mark.parametrize("preset", [*PRESET_NAMES, None, "combined"])
+def test_scan_policy_cli_agreement(tool, preset, tmp_path, make_transcript, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    path = make_transcript([
+        {"tool": "Bash", "input": {"command": "rm -rf /"}},
+        {"tool": "Bash", "input": {"command": "curl https://example.org/data"}},
+        {"tool": "Write", "input": {"file_path": "/outside/test", "content": "sample"}},
+    ])
+    args = {"format": "json"}
+    cli = ["scan", "--format", "json"]
+    if preset is not None:
+        args["policy_preset"] = "relaxed" if preset == "combined" else preset
+        cli.extend(["--policy-preset", args["policy_preset"]])
+    if preset in (None, "combined"):
+        config = tmp_path / "reviewed.toml"
+        config.write_text(
+            'workspace = "/outside"\nmin_severity = "critical"\n'
+            '[severity_overrides]\nOUTBOUND_NETWORK = "high"\n'
+        )
+        args["config"] = str(config)
+        cli.extend(["--config", str(config)])
+    if preset == "combined":
+        baseline = tmp_path / "baseline.json"
+        known = make_transcript([{"tool": "Bash", "input": {"command": "rm -rf /"}}])
+        _write_baseline([known], baseline)
+        known.unlink()
+        args.update(workspace=str(tmp_path), min_severity="low", baseline=str(baseline))
+        cli.extend(["--workspace", str(tmp_path), "--min-severity", "low", "--baseline", str(baseline)])
+    capsys.readouterr()
+    assert cli_main([*cli, str(path)]) == 0
+    expected = json.loads(capsys.readouterr().out)
+    if tool == "scan_latest":
+        args.update(claude_dir=str(tmp_path), since="1h")
+    else:
+        args["path"] = str(path)
+    actual = json.loads(_scan_text(handle_message(_tool_call(1, tool, args))))
+    assert actual["findings"] == expected["findings"]
+    assert actual["summary"] == expected["summary"]
+    if preset == "combined":
+        assert actual["summary"]["baseline_suppressed"] == 1
+        assert {f["rule"] for f in actual["findings"]} == {"OUTBOUND_NETWORK", "WRITE_OUTSIDE_WORKSPACE"}
+
+
+@pytest.mark.parametrize("tool", ["scan_transcript", "scan_latest"])
+def test_policy_discovery_and_isolation(tool, tmp_path, make_transcript, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    path = make_transcript([{"tool": "Bash", "input": {"command": "rm -rf /"}}])
+    args = {"path": str(path)} if tool == "scan_transcript" else {"claude_dir": str(tmp_path)}
+    args["format"] = "json"
+    plain = _tool_call(1, tool, args)
+    expected = json.loads(_scan_text(handle_message(plain)))
+    expected.pop("generated_at")
+    assert expected["summary"]["findings"] == 1
+    (tmp_path / ".agent-soc.toml").write_text('disable_rules = ["DESTRUCTIVE_RM"]')
+    explicit = tmp_path / "empty.toml"
+    explicit.write_text("")
+    discovered = _tool_call(2, tool, dict(args, policy_preset="default"))
+    configured = _tool_call(3, tool, dict(args, config=str(explicit), policy_preset="default"))
+    requests = [discovered, plain, configured]
+    for replies in ([handle_message(req) for req in requests], handle_message(requests)):
+        assert json.loads(_scan_text(replies[0]))["summary"]["findings"] == 0
+        for reply in replies[1:]:
+            report = json.loads(_scan_text(reply))
+            report.pop("generated_at")
+            assert report == expected
+
+
+@pytest.mark.parametrize("tool", ["scan_transcript", "scan_latest"])
+@pytest.mark.parametrize("case", [
+    "unknown", "preset_type", "config_type", "null_config", "null_preset", "empty",
+    "missing", "unreadable", "directory", "oversized", "malformed", "invalid", "encoding",
+])
+def test_policy_errors_are_private_and_recover(tool, case, tmp_path, make_transcript, monkeypatch):
+    path = make_transcript([])
+    args = {"path": str(path)} if tool == "scan_transcript" else {"claude_dir": str(tmp_path)}
+    config = tmp_path / "private-marker.toml"
+    bad = {
+        "unknown": {"policy_preset": "private-marker"},
+        "preset_type": {"policy_preset": ["private-marker"]},
+        "config_type": {"config": ["private-marker"]},
+        "null_config": {"config": None},
+        "null_preset": {"policy_preset": None},
+        "empty": {"config": ""},
+    }.get(case, {"config": str(config)})
+    if case == "directory":
+        config.mkdir()
+    elif case == "unreadable":
+        config.touch()
+        original = Path.open
+
+        def deny_policy(self, *args, **kwargs):
+            if self == config:
+                raise PermissionError("private-marker")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", deny_policy)
+    elif case == "oversized":
+        config.write_bytes(b"#" + b"x" * MAX_POLICY_BYTES)
+    elif case == "malformed":
+        config.write_text('workspace = "private-marker')
+    elif case == "invalid":
+        config.write_text('min_severity = "private-marker"')
+    elif case == "encoding":
+        config.write_bytes(b"private-marker\xff")
+    failure = _tool_call(1, tool, {**args, **bad})
+    valid = _tool_call(2, tool, args)
+    for error, success in ([handle_message(failure), handle_message(valid)], handle_message([failure, valid])):
+        assert error["result"]["isError"] is True
+        assert _scan_text(error) == "agent-soc error: Invalid policy preset or configuration."
+        assert "private-marker" not in json.dumps(error)
+        assert success["result"]["isError"] is False
+
+
+def test_scan_policy_schemas():
+    response = handle_message(_call(1, "tools/list"))
+    for tool in response["result"]["tools"]:
+        schema = tool["inputSchema"]
+        props = schema["properties"]
+        if tool["name"] in {"scan_latest", "scan_transcript"}:
+            assert props["policy_preset"]["enum"] == list(PRESET_NAMES)
+            assert props["policy_preset"]["type"] == props["config"]["type"] == "string"
+            assert props["config"]["minLength"] == 1
+            assert not {"policy_preset", "config"}.intersection(schema.get("required", []))
+        else:
+            assert not {"policy_preset", "config"}.intersection(props)
