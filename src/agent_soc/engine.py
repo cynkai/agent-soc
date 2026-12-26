@@ -27,6 +27,7 @@ from .models import Finding, Session
 from .parsers import ClaudeCodeParser, ParseError, detect_claude_code
 from .parsers.agents import codex, opencode
 from .parsers.bounded import LIMIT_WARNING
+from .parsers.gemini_cli import detect_gemini, gemini
 from .policy import Policy
 from .rules import run_rules
 
@@ -84,7 +85,8 @@ def expand_inputs(paths: list[str]) -> list[Path]:
             for dirpath, dirnames, filenames in os.walk(p, followlinks=False, onerror=lambda e: None):
                 dirnames[:] = sorted(dirnames)
                 for name in sorted(filenames):
-                    if name.endswith((".jsonl", ".jsonl.zst")) or name == "opencode.db":
+                    if (name.endswith((".jsonl", ".jsonl.zst")) or name == "opencode.db"
+                            or (name.startswith("session-") and name.endswith(".json"))):
                         candidates.append(Path(dirpath) / name)
             candidates.sort()
         else:
@@ -152,6 +154,8 @@ def iter_sessions(
                 parsed = opencode(p)
                 if not parsed:
                     raise ParseError("no sessions in database")
+            elif detect_gemini(p):
+                parsed = [gemini(p)]
             elif detect_claude_code(p):
                 parsed = [parser.parse(p)]
             elif p.name.endswith((".jsonl", ".jsonl.zst")):
