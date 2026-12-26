@@ -1100,7 +1100,10 @@ def test_main_all_findings_suppressed_by_baseline(tmp_path: Path, monkeypatch) -
     assert json.loads(values["by-severity"]) == {"critical": 0, "high": 0, "info": 0, "low": 0, "medium": 0}
     assert values["coverage"] in ("complete", "incomplete")
     text = summary.read_text()
-    assert "| Baseline | applied |" in text
+    row = [line for line in text.splitlines() if line.startswith("| Baseline |")][0]
+    assert row.startswith("| Baseline | applied, ")
+    assert row.endswith(" suppressed |")
+    assert int(row.split("applied, ")[1].split(" suppressed")[0]) > 0
     assert "Findings in the baseline are not counted." in text
     assert "Failed" not in text
 
@@ -1129,7 +1132,7 @@ def test_main_baseline_keeps_new_finding(tmp_path: Path, monkeypatch) -> None:
     assert values["exit-code"] == "2"
     assert int(values["findings"]) > 0
     text = summary.read_text()
-    assert "| Baseline | applied |" in text
+    assert "| Baseline | applied, 0 suppressed |" in text
     assert "Findings in the baseline are not counted." in text
     assert "Failed" in text
 
@@ -1349,7 +1352,9 @@ def test_main_leading_dash_baseline_path(tmp_path: Path, monkeypatch) -> None:
     assert values["exit-code"] == "0"
     assert values["findings"] == "0"
     text = summary.read_text()
-    assert "| Baseline | applied |" in text
+    row = [line for line in text.splitlines() if line.startswith("| Baseline |")][0]
+    assert row.startswith("| Baseline | applied, ")
+    assert int(row.split("applied, ")[1].split(" suppressed")[0]) > 0
     assert "Findings in the baseline are not counted." in text
 
 
@@ -1392,7 +1397,10 @@ def test_main_baseline_resolved_against_workspace(tmp_path: Path, monkeypatch) -
     values = outputs(output)
     assert values["exit-code"] == "0"
     assert values["findings"] == "0"
-    assert "Baseline | applied" in summary.read_text()
+    text = summary.read_text()
+    row = [line for line in text.splitlines() if line.startswith("| Baseline |")][0]
+    assert row.startswith("| Baseline | applied, ")
+    assert int(row.split("applied, ")[1].split(" suppressed")[0]) > 0
 
 
 def test_main_baseline_unusual_path_is_literal(tmp_path: Path, monkeypatch) -> None:
@@ -1428,6 +1436,9 @@ def test_main_baseline_unusual_path_is_literal(tmp_path: Path, monkeypatch) -> N
     values = outputs(output)
     assert values["exit-code"] == "0"
     assert values["findings"] == "0"
+    row = [line for line in summary.read_text().splitlines() if line.startswith("| Baseline |")][0]
+    assert row.startswith("| Baseline | applied, ")
+    assert int(row.split("applied, ")[1].split(" suppressed")[0]) > 0
 
 
 def test_main_baseline_with_incomplete_coverage(tmp_path: Path, monkeypatch) -> None:
@@ -1459,7 +1470,9 @@ def test_main_baseline_with_incomplete_coverage(tmp_path: Path, monkeypatch) -> 
     assert values["findings"] == "0"
     assert values["coverage"] == "incomplete"
     text = summary.read_text()
-    assert "| Baseline | applied |" in text
+    row = [line for line in text.splitlines() if line.startswith("| Baseline |")][0]
+    assert row.startswith("| Baseline | applied, ")
+    assert int(row.split("applied, ")[1].split(" suppressed")[0]) > 0
     assert "Incomplete audit" in text
     published = text + output.read_text() + log.getvalue()
     assert "canary" not in published
@@ -1526,3 +1539,65 @@ def test_main_scan_audit_error_with_baseline_does_not_show_applied(tmp_path: Pat
     values = outputs(output)
     assert values["exit-code"] == "1"
     assert "applied" not in summary.read_text().lower()
+
+
+def test_main_baseline_suppressed_missing_from_summary(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
+    target = str(FIXTURES / "claude_code_clean.jsonl")
+    baseline = _write_baseline(tmp_path, target)
+    output = tmp_path / "output"
+    summary = tmp_path / "summary"
+
+    def run(cmd, **kwargs):
+        if cmd[0] == "agent-soc":
+            return completed(cmd, action.EXIT_OK, counts_json())
+        return run_cli(cmd, **kwargs)
+
+    code = action.main(
+        env={
+            "INPUT_PATH": target,
+            "INPUT_BASELINE": str(baseline),
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(summary),
+        },
+        run=run,
+        out=io.StringIO(),
+        err=io.StringIO(),
+    )
+    assert code == action.EXIT_OK
+    values = outputs(output)
+    assert values["exit-code"] == "0"
+    assert "| Baseline | applied |" in summary.read_text()
+
+
+def test_main_baseline_suppressed_invalid_values(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "src"))
+    target = str(FIXTURES / "claude_code_clean.jsonl")
+    baseline = _write_baseline(tmp_path, target)
+
+    for i, bad in enumerate(("3", -1, True, 1.5, None, [1])):
+        output = tmp_path / f"output-{i}"
+        summary = tmp_path / f"summary-{i}"
+        payload = json.loads(counts_json())
+        payload["baseline_suppressed"] = bad
+        body = json.dumps(payload)
+
+        def run(cmd, *, _body=body, **kwargs):
+            if cmd[0] == "agent-soc":
+                return completed(cmd, action.EXIT_OK, _body)
+            return run_cli(cmd, **kwargs)
+
+        code = action.main(
+            env={
+                "INPUT_PATH": target,
+                "INPUT_BASELINE": str(baseline),
+                "GITHUB_OUTPUT": str(output),
+                "GITHUB_STEP_SUMMARY": str(summary),
+            },
+            run=run,
+            out=io.StringIO(),
+            err=io.StringIO(),
+        )
+        assert code == action.EXIT_OK
+        assert "| Baseline | applied |" in summary.read_text()
+        assert "suppressed" not in summary.read_text()

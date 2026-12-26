@@ -11,6 +11,16 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
+## [Unreleased]
+
+### Added
+
+- The GitHub Action accepts a `baseline` input and passes it to
+  `agent-soc scan --baseline`, so reviewed findings can be suppressed in CI
+  ([#177]).
+- `scan --summary` and JSON/Markdown reports include the number of findings
+  suppressed by a baseline (`baseline_suppressed`) ([#178]).
+
 ## 0.4.1 - 2026-12-26
 
 ### Added
@@ -600,3 +610,5 @@ evidence for risky tool calls.
 [#174]: https://github.com/cynkai/agent-soc/pull/174
 [#175]: https://github.com/cynkai/agent-soc/pull/175
 [#176]: https://github.com/cynkai/agent-soc/pull/176
+[#177]: https://github.com/cynkai/agent-soc/pull/177
+[#178]: https://github.com/cynkai/agent-soc/pull/178

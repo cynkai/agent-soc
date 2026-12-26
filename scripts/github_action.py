@@ -278,6 +278,10 @@ def parse_counts(stdout: str) -> dict:
         findings=_count(data.get("findings")),
         by_severity={level: _count(by_severity.get(level)) for level in SEVERITIES},
     )
+    if "baseline_suppressed" in data:
+        suppressed = data.get("baseline_suppressed")
+        if isinstance(suppressed, int) and not isinstance(suppressed, bool) and suppressed >= 0:
+            counts["baseline_suppressed"] = suppressed
     return counts
 
 
@@ -299,7 +303,7 @@ def _coverage_details(counts: Mapping[str, object]) -> str:
 
 def render_summary(
     counts: Mapping[str, object], fail_on: str, exit_code: int, *, no_changes: bool = False,
-    baseline_applied: bool = False,
+    baseline_applied: bool = False, baseline_suppressed: int | None = None,
 ) -> str:
     """Markdown job summary built from aggregate counts only."""
     if exit_code == EXIT_OK:
@@ -327,7 +331,10 @@ def render_summary(
         ("Coverage", _coverage_details(counts)),
     ]
     if baseline_applied:
-        rows.append(("Baseline", "applied"))
+        if baseline_suppressed is None:
+            rows.append(("Baseline", "applied"))
+        else:
+            rows.append(("Baseline", f"applied, {baseline_suppressed} suppressed"))
     lines = [
         "### agent-soc session audit",
         "",
@@ -382,6 +389,7 @@ def write_outputs(stream: TextIO, counts: Mapping[str, object], exit_code: int) 
 def publish(
     env: Mapping[str, str], counts: Mapping[str, object], fail_on: str, exit_code: int,
     *, no_changes: bool = False, baseline_applied: bool = False,
+    baseline_suppressed: int | None = None,
 ) -> None:
     output_path = env.get("GITHUB_OUTPUT")
     if output_path:
@@ -394,6 +402,7 @@ def publish(
                 render_summary(
                     counts, fail_on, exit_code,
                     no_changes=no_changes, baseline_applied=baseline_applied,
+                    baseline_suppressed=baseline_suppressed,
                 )
             )
 
@@ -470,9 +479,13 @@ def main(
         else EXIT_ERROR
     )
     counts = parse_counts(result.stdout)
+    baseline_suppressed = counts.get("baseline_suppressed")
+    if not isinstance(baseline_suppressed, int) or isinstance(baseline_suppressed, bool):
+        baseline_suppressed = None
     publish(
         env, counts, inputs.fail_on, exit_code,
         baseline_applied=baseline_applied and exit_code in (EXIT_OK, EXIT_FINDINGS),
+        baseline_suppressed=baseline_suppressed,
     )
     # The scan's stderr is intentionally not echoed: parser diagnostics can
     # contain private paths and database error text.

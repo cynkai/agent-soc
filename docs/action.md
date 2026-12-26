@@ -103,7 +103,7 @@ summary and outputs.
 
 ## Baselines
 
-The `baseline` input needs an agent-soc release after `v0.4.0` (the `v0.4.0`
+The `baseline` input needs an agent-soc release after `v0.4.1` (the `v0.4.1`
 action does not have this input; GitHub would warn and ignore it).
 
 Use a baseline to suppress findings that were already reviewed. Create it from a
@@ -116,16 +116,17 @@ agent-soc scan --write-baseline baseline.json transcripts/
 Commit the file and pass its path:
 
 ```yaml
-      - uses: cynkai/agent-soc@<release after v0.4.0>
+      - uses: cynkai/agent-soc@<release after v0.4.1>
         with:
           path: transcripts/
           baseline: baseline.json
 ```
 
 When a baseline is applied, only findings not in the baseline count toward
-`fail-on`, the step outputs, and the job summary. The summary states that a
-baseline was applied. A missing, invalid, or unsupported baseline fails the
-step with a fixed error message and the scan is not run without it.
+`fail-on`, the step outputs, and the job summary. The summary shows that a
+baseline was applied and includes the suppressed count when the scan summary
+provides it. A missing, invalid, or unsupported baseline fails the step with a
+fixed error message and the scan is not run without it.
 
 The baseline file is read from the checked-out revision. On a pull request,
 that means a workflow that checks out the PR branch can be influenced by a PR
@@ -155,7 +156,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           git show "$BASE_REF:$BASELINE_PATH" > "$RUNNER_TEMP/trusted-baseline.json"
-      - uses: cynkai/agent-soc@<release after v0.4.0>
+      - uses: cynkai/agent-soc@<release after v0.4.1>
         with:
           baseline: ${{ runner.temp }}/trusted-baseline.json
           fail-on: high
@@ -165,10 +166,10 @@ If the baseline file is not present on the base branch, `git show` fails and so
 does the step. Decide explicitly whether the first audited PR should introduce
 the baseline.
 
-A baseline written by agent-soc after version 0.4.0 includes stable tool-call
+A baseline written by agent-soc 0.4.1 or later includes stable tool-call
 identities, so it can still match when the transcript path differs on the
-runner. A baseline written by 0.4.0 or older needs the same transcript path to
-suppress those findings.
+runner. A baseline written by 0.4.0 needs the same transcript path to suppress
+those findings.
 
 ## Changed sessions
 
