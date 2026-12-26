@@ -51,6 +51,17 @@ inputs:
       policy files so a changed policy cannot silently weaken the gate.
     required: false
     default: ""
+  policy-preset:
+    description: >-
+      Policy preset: default (normal rules), relaxed (reports less: only
+      medium and higher findings, and the outbound-network rule is disabled),
+      or strict (reports more: raises severity for sudo, permission widening,
+      git history rewrites, instruction or trusted-automation file edits,
+      writes outside the workspace, and outbound network). Empty keeps the
+      default behaviour. When config is set, config overrides the preset
+      (same as the CLI).
+    required: false
+    default: ""
   baseline:
     description: >-
       Path to a baseline JSON file of findings to suppress. Empty disables
@@ -108,6 +119,7 @@ runs:
         INPUT_MIN_SEVERITY: ${{ inputs.min-severity }}
         INPUT_WORKSPACE: ${{ inputs.workspace }}
         INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_POLICY_PRESET: ${{ inputs.policy-preset }}
         INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_STRICT_COVERAGE: ${{ inputs.strict-coverage }}
       run: python "$GITHUB_ACTION_PATH/scripts/github_action.py"
