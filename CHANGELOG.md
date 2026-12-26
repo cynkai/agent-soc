@@ -50,9 +50,9 @@ safe.
 - Excerpts could show a credential that does not directly follow the name of its
   field. It can be passed to a call, as in `api_key=SecretStr("...")`, stand
   behind a type or another operator, as in `password := "..."`, be a default
-  value, as in `os.getenv("API_KEY", "...")`, or belong to a field inside another
-  one, as in `password:` below `credentials:`. These are now masked and reported
-  ([#157], [#169]).
+  value, as in `api_key = os.getenv("API_KEY", "...")`, or belong to a field inside
+  another one, as in `password:` below `credentials:`. These are now masked and
+  reported ([#157], [#169]).
 - Text that repeats a field such as `a_token=` thousands of times no longer takes
   quadratic time ([#157]).
 - `SECRET_IN_FILE_WRITE` covers the text that Codex and OpenCode patches add. Only
