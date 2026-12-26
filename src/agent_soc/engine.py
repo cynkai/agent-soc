@@ -27,6 +27,7 @@ from .models import Finding, Session
 from .parsers import ClaudeCodeParser, ParseError, detect_claude_code
 from .parsers.agents import codex, opencode
 from .parsers.bounded import LIMIT_WARNING
+from .parsers.copilot_cli import copilot, detect_copilot
 from .parsers.gemini_cli import detect_gemini, gemini, maybe_gemini_document
 from .policy import Policy
 from .rules import run_rules
@@ -165,6 +166,8 @@ def iter_sessions(
                     raise ParseError("no sessions in database")
             elif detect_gemini(p):
                 parsed = [gemini(p)]
+            elif detect_copilot(p):
+                parsed = [copilot(p)]
             elif detect_claude_code(p):
                 parsed = [parser.parse(p)]
             elif p.name.endswith((".jsonl", ".jsonl.zst")):

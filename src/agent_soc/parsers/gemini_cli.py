@@ -71,8 +71,8 @@ def maybe_gemini_document(path: Path) -> bool:
     if len(raw) <= limit:
         try:
             obj = json.loads(raw)
-            return isinstance(obj, dict) and "sessionId" in obj and (
-                "messages" in obj or "projectHash" in obj)
+            return isinstance(obj, dict) and len(
+                {"sessionId", "projectHash", "messages"}.intersection(obj)) >= 2
         except (ValueError, RecursionError):
             pass
     start = raw[:4096].translate(None, b"\0 \t\r\n")

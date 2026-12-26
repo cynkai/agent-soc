@@ -183,4 +183,12 @@ def test_formats_message(tmp_path, capsys):
     path = tmp_path / "session-a.json"
     path.write_text("{}")
     assert main(["scan", str(path), "--no-config"]) == 1
-    assert "Gemini CLI" in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "Gemini CLI" in error and "Copilot CLI" in error
+
+
+def test_folder_scan_reports_missing_session_id(tmp_path):
+    path = tmp_path / "session-damaged.json"
+    path.write_text(json.dumps({"projectHash": "project", "messages": [message()]}))
+    assert expand_inputs([str(tmp_path)]) == [path]
+    assert analyze([path])[2]

@@ -17,6 +17,7 @@ from . import TOOL_NAME, __version__
 from .baseline import apply_baseline, load_baseline, render_baseline
 from .catalog import (
     DEFAULT_CODEX_DIR,
+    DEFAULT_COPILOT_DIR,
     DEFAULT_GEMINI_DIR,
     DEFAULT_OPENCODE_DB,
     SOURCES,
@@ -49,8 +50,9 @@ _SOURCE_LABEL = {
     "claude-code": "Claude Code",
     "codex": "Codex",
     "gemini": "Gemini CLI",
+    "copilot": "Copilot CLI",
     "opencode": "OpenCode",
-    "all": "Claude Code, Codex, OpenCode, or Gemini CLI",
+    "all": "Claude Code, Codex, OpenCode, Gemini CLI, or Copilot CLI",
 }
 
 
@@ -191,6 +193,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
             claude_dir=args.claude_dir,
             codex_dir=args.codex_dir,
             gemini_dir=args.gemini_dir,
+            copilot_dir=args.copilot_dir,
             opencode_db=args.opencode_db,
             since_ns=since_ns,
         )
@@ -215,7 +218,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
 
 def _source_hint(source: str) -> str:
     flags = {"claude-code": "--claude-dir", "codex": "--codex-dir", "opencode": "--opencode-db",
-             "gemini": "--gemini-dir"}
+             "gemini": "--gemini-dir", "copilot": "--copilot-dir"}
     options = ", ".join(flags.values()) if source == "all" else flags[source]
     return f"Check {options} and read permissions, or try --source all." if source != "all" else (
         f"Check {options} and read permissions."
@@ -240,6 +243,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         source=args.source,
         codex_dir=str(args.codex_dir),
         gemini_dir=str(args.gemini_dir),
+        copilot_dir=str(args.copilot_dir),
         opencode_db=str(args.opencode_db) if args.opencode_db is not None else None,
         search=args.search,
         limit=args.limit,
@@ -256,6 +260,10 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         if args.source in ("gemini", "all"):
             data["gemini_dir"] = mask_credentials(
                 compact_path(os.path.expanduser(str(args.gemini_dir)))
+            )
+        if args.source in ("copilot", "all"):
+            data["copilot_dir"] = mask_credentials(
+                compact_path(os.path.expanduser(str(args.copilot_dir)))
             )
         if args.source in ("opencode", "all"):
             data["opencode_db"] = mask_credentials(
@@ -371,6 +379,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             claude_dir=args.claude_dir,
             codex_dir=args.codex_dir,
             gemini_dir=args.gemini_dir,
+            copilot_dir=args.copilot_dir,
             opencode_db=args.opencode_db,
             since_ns=since_ns,
         )
@@ -431,7 +440,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             print(LIMIT_WARNING + " exceeded.", file=sys.stderr)
         print("agent-soc: no supported transcripts could be parsed", file=sys.stderr)
         print("Check for empty or malformed input. Use readable Claude Code or Codex "
-              "JSONL (.jsonl or .jsonl.zst), Gemini CLI JSON or JSONL, or an OpenCode SQLite database "
+              "JSONL (.jsonl or .jsonl.zst), Gemini CLI JSON or JSONL, "
+              "Copilot CLI events.jsonl, or an OpenCode SQLite database "
               "with session and part tables.", file=sys.stderr)
         return EXIT_ERROR
 
@@ -582,6 +592,12 @@ def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
         help=f"Gemini CLI sessions directory (default: {DEFAULT_GEMINI_DIR})",
     )
     parser.add_argument(
+        "--copilot-dir",
+        default=DEFAULT_COPILOT_DIR,
+        type=Path,
+        help=f"Copilot CLI sessions directory (default: {DEFAULT_COPILOT_DIR})",
+    )
+    parser.add_argument(
         "--opencode-db",
         default=None,
         type=Path,
@@ -603,7 +619,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog=TOOL_NAME,
         description=(
             "Local-first security audit for AI coding agent transcripts. "
-            "Reads Claude Code, Codex, OpenCode and Gemini CLI sessions, reports evidence with masked excerpts, "
+            "Reads Claude Code, Codex, OpenCode, Gemini CLI and Copilot CLI sessions, reports evidence with masked excerpts, "
             "and never sends data over the network."
         ),
         epilog="First run? Try agent-soc demo without any local sessions.",
@@ -747,7 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sessions = sub.add_parser(
         "sessions",
-        help="list Claude Code, Codex, OpenCode, and Gemini CLI transcripts (metadata only)",
+        help="list Claude Code, Codex, OpenCode, Gemini CLI, and Copilot CLI transcripts (metadata only)",
     )
     _add_source_root_args(sessions)
     sessions.add_argument("--search", default="", help="case-insensitive displayed path substring")
