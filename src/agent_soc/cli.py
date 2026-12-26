@@ -167,6 +167,31 @@ def _cmd_demo(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_replay(args: argparse.Namespace) -> int:
+    from .replay import replay
+
+    if args.latest:
+        source = normalize_source(args.source)
+        args.source = source
+        latest = discover_latest(
+            source=source,
+            claude_dir=args.claude_dir,
+            codex_dir=args.codex_dir,
+            opencode_db=args.opencode_db,
+        )
+        if not latest:
+            message = (
+                f"no {_SOURCE_LABEL[source]} transcripts found. "
+                + _source_hint(source)
+                + " Try: agent-soc replay --demo"
+            )
+            print(f"agent-soc: {message}", file=sys.stderr)
+            return EXIT_ERROR
+        args.transcript = str(latest[0])
+        args.demo = False
+    return replay(args)
+
+
 def _source_hint(source: str) -> str:
     flags = {"claude-code": "--claude-dir", "codex": "--codex-dir", "opencode": "--opencode-db"}
     options = ", ".join(flags.values()) if source == "all" else flags[source]
@@ -493,8 +518,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--version", action="version", version=f"{TOOL_NAME} {__version__}"
     )
     sub = parser.add_subparsers(dest="command")
-    from .replay import replay
-
     replay_help = "Save an offline HTML replay (new file only, requires hard links)"
     sample = sub.add_parser(
         "demo", help="Try a synthetic audit without local sessions",
@@ -509,8 +532,14 @@ def build_parser() -> argparse.ArgumentParser:
     source = player.add_mutually_exclusive_group(required=True)
     source.add_argument("transcript", nargs="?")
     source.add_argument("--demo", action="store_true", help="Use synthetic events")
+    source.add_argument(
+        "--latest",
+        action="store_true",
+        help="replay the newest transcript (default source: claude-code)",
+    )
+    _add_source_root_args(player)
     player.add_argument("-o", "--output", default="replay.html", help=replay_help)
-    player.set_defaults(func=replay)
+    player.set_defaults(func=_cmd_replay, latest=False)
 
     scan = sub.add_parser(
         "scan",
