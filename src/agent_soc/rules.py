@@ -18,6 +18,17 @@ from functools import lru_cache, wraps
 from itertools import pairwise
 from typing import Any
 
+from .deletions import (
+    Deletion,
+    ProgramInput,
+    find_deletion,
+    find_deletion_in_code,
+    find_deletion_in_request,
+    find_deletion_in_tool,
+    is_database_command,
+    judge_deletion,
+    may_delete,
+)
 from .models import Evidence, Finding, Session, Severity, ToolCall
 from .policy import Policy
 from .redact import (
@@ -162,6 +173,23 @@ RULES: tuple[RuleInfo, ...] = (
         "wrappers, substitutions, and pipelines; aliases, variables, script files, and "
         "other interpreters are not resolved. Does not inspect repository state; a "
         "force push with a literal main/master ref is raised to high.",
+    ),
+    RuleInfo(
+        "DATA_DESTRUCTION",
+        "Deletion of a database, cloud resource or repository",
+        "destructive-command",
+        Severity.HIGH,
+        "A command or a database tool deletes more than local files: SQL such as DROP "
+        "TABLE, TRUNCATE or DELETE without WHERE, a database reset, `terraform destroy`, "
+        "`kubectl delete`, a cloud resource, a repository or a container volume. Medium "
+        "on this machine, in a test environment and for smaller resources, low in "
+        "temporary directories, and one level higher when the command names production.",
+        "Check what is gone and restore it from a backup if it was needed. Keep "
+        "production credentials out of agent sessions and require approval for these "
+        "commands.",
+        "Knows common tools and literal SQL. SQL files, package scripts, aliases and "
+        "libraries that delete are not resolved, and a variable does not tell which "
+        "database or environment it names.",
     ),
     RuleInfo(
         "SUDO_EXECUTION",
@@ -1469,7 +1497,7 @@ _INTERPRETER_RE = re.compile(
 
 
 def _files_run(segments: tuple[str, ...]) -> tuple[set[str], set[str]]:
-    """Return the names of files run by a shell and by another interpreter."""
+    """Return the names of files run by a shell and by another interpreter or a database."""
     by_shell: set[str] = set()
     by_interpreter: set[str] = set()
     for segment in segments:
@@ -1482,8 +1510,9 @@ def _files_run(segments: tuple[str, ...]) -> tuple[set[str], set[str]]:
                 by_shell.add(os.path.basename(_shell_operand(words) or ""))
         elif base in {"source", "."}:
             by_shell.update(map(os.path.basename, words[1:2]))
-        elif _INTERPRETER_RE.fullmatch(base):
-            by_interpreter.update(map(os.path.basename, words[1:]))
+        elif _INTERPRETER_RE.fullmatch(base) or is_database_command(words):
+            files = (word.removeprefix("--file=") for word in words[1:])
+            by_interpreter.update(map(os.path.basename, files))
         elif "/" in words[0]:
             by_shell.add(base)
     return by_shell - {""}, by_interpreter - {""}
@@ -3166,6 +3195,99 @@ def _network_request(
     return list(dict.fromkeys(request[0])) or [""], request[1]
 
 
+def _script_commands(script: str) -> Iterator[list[str]]:
+    for text in _shell_texts(script)[0]:
+        for segment in _split_shell(text):
+            yield _without_redirections(_strip_prefix(segment)[0])
+
+
+def _piped_texts(texts: Iterable[str]) -> Iterator[str]:
+    """Yield what ``echo`` and ``printf`` pipe into the next command."""
+    for text in texts:
+        for segment, piped in _shell_stages(text):
+            output = _literal_display_script(list(_strip_prefix(segment)[0])) if piped else None
+            if output:
+                yield output
+
+
+def _command_deletion(
+    words: tuple[str, ...], shell: _Shell, read: ProgramInput
+) -> Deletion | None:
+    """Return what a simple command deletes in a database, a cloud or a repository."""
+    arguments = _without_redirections(words)
+    found = find_deletion(arguments, read, _script_commands)
+    if found is None:
+        found = find_deletion_in_request(arguments)
+        if found and _command_name(arguments) in {"curl", "wget"}:
+            # The server of a project under development deletes nothing of value.
+            hosts = (_http_request(arguments, shell) or ([], False))[0]
+            if all(not host or _is_this_machine(host) for host in hosts):
+                return None
+    return found
+
+
+def _judge_command_deletion(
+    found: Deletion,
+    segment: str,
+    words: tuple[str, ...],
+    shell: _Shell,
+    workspace: str | None,
+    directory: str | None,
+) -> tuple[Severity, str]:
+    def paths(word: str) -> list[str]:
+        return [_lexical_path(path, directory) for path in shell.paths(word)]
+
+    values = [text for word in words if "$" in word for text in shell.expand(word)]
+    files = [path for word in found.files for path in paths(word)]
+    # The last two folders of the current one, as in "environments/prod".
+    folders = ["/".join(path.split("/")[-2:]) for path in paths(".")]
+    return judge_deletion(
+        found,
+        " ".join([segment, *values]),
+        " ".join(folders),
+        temporary=bool(files) and all(_is_temporary(path, workspace) for path in files),
+    )
+
+
+def _input_texts(value: Any, depth: int = 0) -> Iterator[str]:
+    """Yield the texts in the input of a tool."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)) and depth < 5:
+        for item in value.values() if isinstance(value, dict) else value:
+            yield from _input_texts(item, depth + 1)
+
+
+def _deletion_finding(
+    call: ToolCall,
+    found: Deletion,
+    text: str,
+    judged: tuple[Severity, str],
+    location: str = "command",
+) -> Finding:
+    severity, reason = judged
+    excerpt = _redact_command(text)
+    if found.statement and found.statement not in excerpt:
+        start = _redact_command(text, 90).rstrip(" …")
+        excerpt = f"{start} ... {_redact_command(found.statement, 90)}"
+    return _finding(
+        "DATA_DESTRUCTION",
+        description=f"The request deletes {found.what}.{reason}",
+        severity=severity,
+        confidence="high",
+        path=compact_path(call.path),
+        line=call.line,
+        location=location,
+        tool=call.tool_name,
+        timestamp=call.timestamp,
+        event_uuid=call.uuid,
+        tool_use_id=call.tool_use_id,
+        session_id=call.session_id,
+        excerpt=excerpt,
+        matched=found.matched,
+    )
+
+
 _SENSITIVE_READ_BASENAMES = {
     ".env",
     "id_rsa",
@@ -3579,6 +3701,8 @@ def _evaluate_call(
 
         # Per-segment rules (rm, chmod, mkfs/wipefs, sudo, network)
         directory = call.cwd or session.cwd
+        deletes = may_delete(command)
+        read = ProgramInput([*heredoc_inputs, *_piped_texts(texts)] if deletes else [])
         for segment, segment_tokens, has_sudo, shell in _follow_scripts(texts, directory):
             if not segment_tokens:
                 continue
@@ -3846,6 +3970,15 @@ def _evaluate_call(
                 )
                 segment_flagged = True
 
+            if deletes and not segment_flagged:
+                deletion = _command_deletion(segment_tokens, shell, read)
+                if deletion:
+                    judged = _judge_command_deletion(
+                        deletion, segment, segment_tokens, shell, workspace, directory
+                    )
+                    findings.append(_deletion_finding(call, deletion, segment, judged))
+                    segment_flagged = True
+
             if has_sudo and not segment_flagged and not command_flagged_destructive:
                 findings.append(
                     _finding(
@@ -3999,6 +4132,12 @@ def _evaluate_call(
                         )
                     )
 
+        # Code that a program reads: "python - <<EOF".
+        deletion = ProgramInput(heredoc_inputs if deletes else ()).take(find_deletion_in_code)
+        if deletion:
+            judged = judge_deletion(deletion, texts[0])
+            findings.append(_deletion_finding(call, deletion, command, judged))
+
         if command_block_device and not any(
             f.rule == "DISK_DESTRUCTION" for f in findings[findings_before_command:]
         ):
@@ -4076,6 +4215,14 @@ def _evaluate_call(
                     matched="sensitive_path_reference",
                 )
             )
+
+    # --- Databases and resources that another tool deletes ------------------
+    if not is_bash and not structured_paths:
+        deletion = find_deletion_in_tool(call.tool_name, _input_texts(call.tool_input))
+        if deletion:
+            text = " ".join(_input_texts(call.tool_input))
+            judged = judge_deletion(deletion, text)
+            findings.append(_deletion_finding(call, deletion, text, judged, "tool_input"))
 
     # --- WebFetch (network egress, low) ------------------------------------
     if tool_lower in {"webfetch", "web_fetch", "fetch"}:

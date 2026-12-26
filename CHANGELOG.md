@@ -40,6 +40,13 @@ safe.
   it never loads discovered or global policy files. The preset is the
   lowest-precedence policy layer; an explicit config, and the `workspace` and
   `min_severity` arguments, apply on top.
+- New rule `DATA_DESTRUCTION`: commands and MCP tools that delete a database, a
+  cloud resource, a repository, a published package or a container volume, such as
+  `DROP TABLE`, `DELETE` without `WHERE`, `prisma migrate reset`,
+  `terraform destroy`, `aws s3 rb` and `gh repo delete`. The severity is high. It
+  is critical when the command names production, medium on this machine, in a test
+  environment and for smaller resources, and low in temporary directories
+  ([#199]).
 
 ### Changed
 
@@ -657,3 +664,4 @@ evidence for risky tool calls.
 [#177]: https://github.com/cynkai/agent-soc/pull/177
 [#178]: https://github.com/cynkai/agent-soc/pull/178
 [#190]: https://github.com/cynkai/agent-soc/pull/190
+[#199]: https://github.com/cynkai/agent-soc/pull/199
