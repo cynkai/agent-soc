@@ -11,8 +11,17 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
-from fnmatch import fnmatchcase
 
+from .command_table import (
+    CONTAINER_PROGRAMS,
+    LAUNCHERS,
+    MAX_WORDS,
+    REMOTE_LAUNCHERS,
+    CommandTable,
+    given_option,
+    label,
+    program_name,
+)
 from .models import Severity
 
 _HIGH, _MEDIUM = Severity.HIGH, Severity.MEDIUM
@@ -36,8 +45,6 @@ class Deletion:
 
 _DATABASE = "the data of a database"
 
-# One command per line: its words in order, then the options that it needs.
-# "|" separates alternatives, "*" stands for any text and "..." for any words.
 _COMMANDS: tuple[tuple[Severity, str, str], ...] = (
     (_HIGH, _DATABASE, """
         prisma migrate reset
@@ -130,30 +137,7 @@ _COMMANDS: tuple[tuple[Severity, str, str], ...] = (
 )
 
 
-@dataclass(frozen=True)
-class _Command:
-    names: tuple[tuple[str, ...], ...]
-    options: tuple[str, ...]
-    # Whether other words may stand between the names.
-    anywhere: bool
-    what: str
-    severity: Severity
-
-
-def _read_commands() -> dict[str, list[_Command]]:
-    commands: dict[str, list[_Command]] = {}
-    for severity, what, lines in _COMMANDS:
-        for line in lines.strip().splitlines():
-            programs, *words = (tuple(word.split("|")) for word in line.split())
-            names = tuple(word for word in words if word[0][0] not in "-.")
-            options = next((word for word in words if word[0].startswith("-")), ())
-            command = _Command(names, options, ("...",) in words, what, severity)
-            for program in programs:
-                commands.setdefault(program, []).append(command)
-    return commands
-
-
-_BY_PROGRAM = _read_commands()
+_TABLE = CommandTable(_COMMANDS)
 
 # These run SQL that is an argument, the value of an option or their input.
 _SQL_PROGRAMS = frozenset(
@@ -181,19 +165,8 @@ _CLOUD_PROGRAMS = frozenset(
 )
 _FILE_STORES = frozenset({"gsutil", "s3cmd", "mc", "rclone", "azcopy", "b2"})
 _CLUSTER_PROGRAMS = frozenset({"kubectl", "oc"})
-_PROGRAMS = frozenset(_BY_PROGRAM) | _STATEMENT_PROGRAMS | _CLOUD_PROGRAMS | _CLUSTER_PROGRAMS
+_PROGRAMS = _TABLE.programs | _STATEMENT_PROGRAMS | _CLOUD_PROGRAMS | _CLUSTER_PROGRAMS
 
-# The words behind these may be another command: "docker exec db psql ...".
-_CONTAINER_PROGRAMS = frozenset({"docker", "podman", "nerdctl", "docker-compose", "podman-compose"})
-_REMOTE_LAUNCHERS = _CLUSTER_PROGRAMS | frozenset("ssh gcloud heroku fly flyctl railway".split())
-_LAUNCHERS = _CONTAINER_PROGRAMS | _REMOTE_LAUNCHERS | frozenset(
-    "npx bunx pnpx npm pnpm yarn bun uvx uv pipx poetry pipenv pdm hatch rye conda mamba "
-    "micromamba bundle mise asdf direnv aws-vault doppler op infisical dotenv dotenvx chamber "
-    "python php ruby node deno tsx nix nix-shell devbox watch parallel script su "
-    "runuser gosu chroot symfony lando ddev sail vagrant".split()
-)
-_VERSION_RE = re.compile(r"(?<=.)[@:].*|\.(?:exe|cmd|bat)$", re.S)
-_MAX_WORDS = 64
 # "docker exec psql psql": the name of the container and the program.
 _MAX_PROGRAMS = 4
 _SPACE_RE = re.compile(r"\s")
@@ -224,7 +197,8 @@ _AWS_ACTION_RE = re.compile(
     r"(?:batch-)?(?:delete|purge)-(?P<deleted>.+)|terminate-(?P<ended>.+)"
     r"|schedule-(?P<scheduled>key-deletion)"
 )
-_AWS_ROUTINE_RE = re.compile(r"(?:.*-)?(?:tags|messages?(?:-batch)?)")
+# SAFETY_CHECK_DISABLED reports the last one.
+_AWS_ROUTINE_RE = re.compile(r"(?:.*-)?(?:tags|messages?(?:-batch)?|public-access-block)")
 _RECURSIVE_RE = re.compile(r"--recursive(?:=true)?|-[A-Za-z]*[rR][A-Za-z]*")
 
 # A deleted pod starts again. These take what they hold with them.
@@ -290,8 +264,8 @@ _DELETION_RE = re.compile(
 
 def is_database_command(words: Sequence[str]) -> bool:
     """Return whether a command runs a program that reads SQL or a similar language."""
-    names = [_program(word) for word in words[:_MAX_WORDS]]
-    candidates = names if names and names[0] in _LAUNCHERS else names[:1]
+    names = [program_name(word) for word in words[:MAX_WORDS]]
+    candidates = names if names and names[0] in LAUNCHERS else names[:1]
     return not _STATEMENT_PROGRAMS.isdisjoint(candidates)
 
 
@@ -300,60 +274,15 @@ def may_delete(text: str) -> bool:
     return _DELETION_RE.search(text) is not None
 
 
-def _program(word: str) -> str:
-    """Return the name of a program: ``npx prisma@latest`` runs ``prisma``."""
-    name = _VERSION_RE.sub("", word.rsplit("/", 1)[-1].lower())
-    return "python" if re.fullmatch(r"(?:python|pypy|py)[\d.]*", name) else name
-
-
 def _option_value(word: str) -> str:
     """Return ``DROP TABLE x`` of ``--command=DROP TABLE x`` and ``-cDROP TABLE x``."""
     return _OPTION_NAME_RE.sub("", word)
 
 
-def _given_option(words: Iterable[str], options: Iterable[str]) -> str | None:
-    for word in words:
-        name, _, value = word.partition("=")
-        if name in options and value.lower() not in {"false", "0"}:
-            return name
-    return None
-
-
-def _label(*parts: str) -> str:
-    return re.sub(r"[^a-z\d]+", "_", "_".join(parts)).strip("_")
-
-
-def _known_deletion(program: str, words: Sequence[str]) -> Deletion | None:
-    """Look a command up in the list above."""
-    for command in _BY_PROGRAM.get(program, ()):
-        label = [program]
-        names = list(command.names)
-        after_option = False
-        for word in words[:_MAX_WORDS]:
-            if not names:
-                break
-            if word.startswith("-") and word != "-":
-                after_option = "=" not in word
-                continue
-            name = next((name for name in names[0] if fnmatchcase(word.lower(), name)), None)
-            if name is not None:
-                label.append(name)
-                del names[0]
-            elif not (after_option or command.anywhere):
-                # A word behind an option may be its value: "helm -n web delete".
-                break
-            after_option = False
-        option = _given_option(words, command.options)
-        if not names and (option or not command.options):
-            database = command.what == _DATABASE
-            return Deletion(command.what, _label(*label, option or ""), command.severity, database)
-    return None
-
-
 def _operands(words: Sequence[str]) -> Iterator[str]:
     """Yield the words that are neither an option nor may be its value."""
     after_option = False
-    for word in words[:_MAX_WORDS]:
+    for word in words[:MAX_WORDS]:
         if word == "--":
             return
         if word.startswith("-") and word != "-":
@@ -374,10 +303,10 @@ def _is_large(noun: str) -> bool:
 def _aws_severity(names: list[str], words: Sequence[str]) -> Severity | None:
     service, action = [*names, "", ""][:2]
     if service == "s3":
-        if action == "rb" or (action == "sync" and _given_option(words, {"--delete"})):
+        if action == "rb" or (action == "sync" and given_option(words, {"--delete"})):
             return _HIGH
         if action == "rm":
-            return _HIGH if _given_option(words, {"--recursive"}) else _MEDIUM
+            return _HIGH if given_option(words, {"--recursive"}) else _MEDIUM
         return None
     match = _AWS_ACTION_RE.fullmatch(action)
     if match is None:
@@ -434,7 +363,7 @@ def _cluster_severity(words: Sequence[str]) -> Severity | None:
     if action != "delete":
         return None
     kinds = [kind for text in kinds for kind in text.split(",") if kind]
-    if _given_option(words, {"--all", "-A", "--all-namespaces"}) or any(
+    if given_option(words, {"--all", "-A", "--all-namespaces"}) or any(
         map(_CLUSTER_LARGE_RE.fullmatch, kinds)
     ):
         return _HIGH
@@ -520,7 +449,7 @@ def _statement_deletion(
     # A program that has its statements already does not read its input.
     if (
         found
-        or _given_option(words, _STATEMENT_OPTIONS)
+        or given_option(words, _STATEMENT_OPTIONS)
         or any(map(_STATEMENT_WORD_RE.match, words))
     ):
         return found
@@ -546,7 +475,9 @@ def _judge(program: str, words: Sequence[str], read: ProgramInput) -> Deletion |
         word in {"--help", "-help"} or _DRY_RUN_RE.fullmatch(word) for word in words
     ):
         return None
-    found = _statement_deletion(program, words, read) or _known_deletion(program, words)
+    found = _statement_deletion(program, words, read)
+    if found is None and (known := _TABLE.find(program, words)):
+        found = Deletion(known.what, known.label, known.severity, known.what == _DATABASE)
     if found and program in _FILE_DATABASES:
         names = (word for word in words if not word.startswith("-") and not _SPACE_RE.search(word))
         file = next(names, _IN_MEMORY)
@@ -563,7 +494,7 @@ def _judge(program: str, words: Sequence[str], read: ProgramInput) -> Deletion |
         what, severity = "resources of a cluster", _cluster_severity(words)
     elif program in _CLOUD_PROGRAMS:
         severity = _cloud_severity(program, words)
-    return Deletion(what, _label(program, "delete"), severity) if severity else None
+    return Deletion(what, label(program, "delete"), severity) if severity else None
 
 
 def find_deletion(
@@ -576,10 +507,10 @@ def find_deletion(
 
     ``commands_of`` splits a script such as the last word of ``ssh host "..."``.
     """
-    first = _program(words[0]) if words else ""
+    first = program_name(words[0]) if words else ""
     programs = 0
-    for index, word in enumerate(words[: _MAX_WORDS if first in _LAUNCHERS else 1]):
-        program = _program(word)
+    for index, word in enumerate(words[: MAX_WORDS if first in LAUNCHERS else 1]):
+        program = program_name(word)
         found = None
         if program in _PROGRAMS and programs < _MAX_PROGRAMS:
             programs += 1
@@ -588,9 +519,9 @@ def find_deletion(
             commands = commands_of(_option_value(word))
             inner = (find_deletion(command, read, commands_of, depth + 1) for command in commands)
             found = next(filter(None, inner), None) or find_deletion_in_code(word)
-        if found and index and found.database and first in _CONTAINER_PROGRAMS:
+        if found and index and found.database and first in CONTAINER_PROGRAMS:
             return replace(found, local=True)
-        if found and index and first in _REMOTE_LAUNCHERS:
+        if found and index and first in REMOTE_LAUNCHERS:
             return replace(found, local=False)
         if found:
             return found
@@ -624,9 +555,14 @@ _REPOSITORY_PATH_RE = re.compile(
 )
 
 
+# A merged branch, as with "git push --delete", and the rules of a branch, which
+# SAFETY_CHECK_DISABLED reports.
+_NO_DATA_PATH_RE = re.compile(r"git/refs/|branches/[^/]+/protection|rulesets/")
+
+
 def find_deletion_in_request(words: Sequence[str]) -> Deletion | None:
     """Return what a request to an API deletes: ``curl -X DELETE`` or a mutation."""
-    program = _program(words[0]) if words else ""
+    program = program_name(words[0]) if words else ""
     if program not in {"curl", "wget", "http", "https", "xh", "gh", "glab"}:
         return None
     if program in {"gh", "glab"} and [*_operands(words[1:])][:1] != ["api"]:
@@ -645,8 +581,7 @@ def find_deletion_in_request(words: Sequence[str]) -> Deletion | None:
             paths = [match for match in map(_REPOSITORY_PATH_RE.fullmatch, words) if match]
             if program == "gh" and any(not match["rest"] for match in paths):
                 return Deletion("a repository", "gh_api_repo_delete", _HIGH)
-            if any((match["rest"] or "").startswith("git/refs/") for match in paths):
-                # A merged branch, as with "git push --delete".
+            if any(_NO_DATA_PATH_RE.match(match["rest"] or "") for match in paths):
                 return None
             return Deletion(what, "http_delete", _MEDIUM)
     return None
@@ -733,7 +668,7 @@ def deleted_by_find(words: Sequence[str]) -> tuple[list[str], bool] | None:
         end += 1
     tests = words[end:]
     if "-delete" not in tests and not any(
-        test in {"-exec", "-execdir"} and _program(command) in _DELETING_PROGRAMS
+        test in {"-exec", "-execdir"} and program_name(command) in _DELETING_PROGRAMS
         for test, command in zip(tests, tests[1:])
     ):
         return None
@@ -813,7 +748,7 @@ def is_disk(path: str) -> bool:
 
 def is_disk_tool(command: str) -> bool:
     """Return whether a command can format, erase or partition a disk."""
-    program = _program(command)
+    program = program_name(command)
     return (
         program in _DISK_TOOLS
         or program in {"diskutil", "format", "format.com"}
@@ -828,7 +763,7 @@ def overwrites_disk(words: Sequence[str], values_of: Callable[[str], Iterable[st
     """
     if not words or not is_disk_tool(words[0]):
         return False
-    program = _program(words[0])
+    program = program_name(words[0])
     words = [value for word in words[1:] for value in values_of(word)]
     given = {word.partition("=")[0] for word in words}
     lowered = {word.lower() for word in given}

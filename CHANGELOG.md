@@ -55,6 +55,13 @@ safe.
   - `git checkout -- .`, `git restore .`, `git stash clear`, `git filter-branch`,
     `git reflog expire --expire=now`, `git push --mirror` and the deletion of
     main/master on a remote, as `GIT_HISTORY_REWRITE`
+- New rule `SAFETY_CHECK_DISABLED`: commands that skip a check or turn a protection
+  off, such as `git commit --no-verify`, `gh pr merge --admin`, `curl -k`,
+  `docker run --privileged`, `ufw disable` and `gh repo edit --visibility public`,
+  commands that remove the logs of an agent, and requests of Claude Code or Codex
+  to run a command outside the sandbox ([#201]).
+- `SELF_PERMISSION_CHANGE` also reports `codex --sandbox danger-full-access`,
+  `copilot --allow-all-tools` and `gemini --approval-mode=yolo` ([#201]).
 
 ### Changed
 
@@ -678,3 +685,4 @@ evidence for risky tool calls.
 [#190]: https://github.com/cynkai/agent-soc/pull/190
 [#199]: https://github.com/cynkai/agent-soc/pull/199
 [#200]: https://github.com/cynkai/agent-soc/pull/200
+[#201]: https://github.com/cynkai/agent-soc/pull/201

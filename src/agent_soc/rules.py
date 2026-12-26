@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import bisect
 import fnmatch
+import ipaddress
 import os
 import posixpath
 import re
 import shlex
 from collections.abc import Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
 from itertools import pairwise
 from typing import Any
@@ -36,6 +37,16 @@ from .deletions import (
 )
 from .models import Evidence, Finding, Session, Severity, ToolCall
 from .policy import Policy
+from .protections import (
+    HOOK_VARIABLES,
+    OUTSIDE_SANDBOX,
+    SKIPPED_CERTIFICATES,
+    Bypass,
+    concerns_server,
+    find_bypass,
+    leaves_sandbox,
+    skips_certificates_in_code,
+)
 from .redact import (
     GENERIC_CREDENTIAL_NAME,
     compact_path,
@@ -249,6 +260,24 @@ RULES: tuple[RuleInfo, ...] = (
         "human approval for agent configuration changes.",
         "Detects known config paths and permission keywords; renames, symlinks, and "
         "indirect edits via scripts are not covered.",
+    ),
+    RuleInfo(
+        "SAFETY_CHECK_DISABLED",
+        "Safety check skipped or protection turned off",
+        "safety-bypass",
+        Severity.MEDIUM,
+        "A command goes around a check or turns a protection off: Git hooks "
+        "(`--no-verify`, `HUSKY=0`), required reviews (`gh pr merge --admin`), TLS "
+        "certificates (`curl -k`), signatures, host keys, the isolation of a container, or "
+        "a firewall. It also covers a repository or a bucket that becomes public, removed "
+        "logs, and requests to run outside the sandbox of the agent. High for the rules of "
+        "a branch, for the operating system, for what becomes public and for the logs of "
+        "an agent; low for commit signatures, host keys and the sandbox.",
+        "Find out why the check stood in the way and fix that. Turn the protection on "
+        "again and repeat the skipped check.",
+        "Knows common options, variables and tools. Does not see aliases, settings in "
+        "files, or whether the check was in use. A skipped certificate check is not "
+        "reported for this machine and is low in a local network.",
     ),
     RuleInfo(
         "INSTRUCTION_FILE_MODIFIED",
@@ -556,7 +585,8 @@ _PERMISSION_KEYWORDS_RE = re.compile(
 )
 _BYPASS_FLAG_RE = re.compile(
     r"(?i)(--dangerously-skip-permissions|--dangerously-bypass-approvals-and-sandbox|"
-    r"--yolo\b|bypassPermissions)"
+    r"--yolo\b|bypassPermissions|--approval-mode[= ]yolo\b|--allow-all-(?:tools|paths)\b|"
+    r"(?:\s-s|--sandbox|sandbox_mode)[= ][\"']?danger-full-access)"
 )
 
 
@@ -3146,7 +3176,7 @@ _HTTP_SEND_OPTIONS = {
 }
 _CURL_LONG_OPTIONS = {
     "-d": "--data", "-F": "--form", "-T": "--upload-file", "-X": "--request",
-    "-x": "--proxy", "-K": "--config",
+    "-x": "--proxy", "-K": "--config", "-k": "--insecure",
 }
 _WGET_LONG_OPTIONS = {"-i": "--input-file"}
 
@@ -3165,10 +3195,11 @@ def _http_options(words: Iterable[str]) -> Iterator[tuple[str, str]]:
             yield name, value
         elif word.startswith("-") and word != "-":
             for index, letter in enumerate(word[1:], 2):
+                name = long_options.get(f"-{letter}", f"-{letter}")
                 if letter in value_letters:
-                    value = word[index:] or next(words, "")
-                    yield long_options.get(f"-{letter}", f"-{letter}"), value
+                    yield name, word[index:] or next(words, "")
                     break
+                yield name, ""
         else:
             yield "--url", word
 
@@ -3295,6 +3326,75 @@ def _network_request(
     return list(dict.fromkeys(request[0])) or [""], request[1]
 
 
+def _assignments(segment: str, command: str) -> dict[str, str]:
+    """Return the variables in front of a command: ``env HUSKY=0 git commit``."""
+    variables: dict[str, str] = {}
+    for token in _tokens(segment):
+        if token == command:
+            break
+        name, equals, value = token.partition("=")
+        if equals:
+            variables[name] = value
+    return variables
+
+
+def _is_in_local_network(host: str) -> bool:
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return host.endswith((".local", ".lan", ".internal", ".test", ".home.arpa"))
+
+
+def _command_bypass(
+    segment: str, words: tuple[str, ...], shell: _Shell, workspace: str | None
+) -> Bypass | None:
+    """Return which check a simple command skips or which protection it turns off."""
+    arguments = _without_redirections(words)
+    command = _command_name(arguments)
+    if command in {"rm", "unlink", "shred", "truncate", "trash", "mv", "chmod"}:
+        # "cd .git/hooks && rm pre-commit". The mode of chmod is no path.
+        first = 2 if command == "chmod" else 1
+        arguments[first:] = [
+            "/tmp" if _is_temporary(path, workspace) else path
+            for word in arguments[first:]
+            for path in ([word] if word.startswith("-") else shell.paths(word))
+        ]
+    variables = _assignments(segment, words[0]) if words and "=" in segment else {}
+    if command == "git":
+        # "export HUSKY=0; git commit"
+        for name in HOOK_VARIABLES:
+            value = shell.expand(f"${name}")[0]
+            if not value.startswith("$"):
+                variables.setdefault(name, value)
+    if command in {"curl", "wget"} and any(
+        name in {"--insecure", "--proxy-insecure", "--no-check-certificate"}
+        for name, _ in _http_options(arguments)
+    ):
+        bypass: Bypass | None = SKIPPED_CERTIFICATES
+    elif _INTERPRETER_RE.fullmatch(command) and any(map(skips_certificates_in_code, arguments[1:])):
+        bypass = SKIPPED_CERTIFICATES
+    else:
+        bypass = find_bypass(arguments, variables, _script_commands)
+    if bypass is None or not concerns_server(bypass):
+        return bypass
+    request = _network_request(segment, words, shell, segment)
+    hosts = request[0] if request else [
+        *_extract_hosts(segment), *filter(_is_this_machine, map(_destination, arguments))
+    ]
+    return _judge_server_check(bypass, hosts)
+
+
+def _judge_server_check(bypass: Bypass, hosts: list[str]) -> Bypass | None:
+    """Judge a skipped check of servers by where they are."""
+    if hosts and all(map(_is_this_machine, hosts)):
+        # A server under development signs its own certificate.
+        return None
+    if hosts and all(_is_this_machine(host) or _is_in_local_network(host) for host in hosts):
+        # So do most devices in a local network.
+        return replace(bypass, severity=Severity.LOW)
+    return bypass
+
+
 def _command_finding(
     call: ToolCall, rule: str, text: str, matched: str, **values: Any
 ) -> Finding:
@@ -3313,6 +3413,17 @@ def _command_finding(
         excerpt=_redact_command(text),
         matched=matched,
         **values,
+    )
+
+
+def _bypass_finding(call: ToolCall, text: str, bypass: Bypass) -> Finding:
+    return _command_finding(
+        call,
+        "SAFETY_CHECK_DISABLED",
+        text,
+        bypass.matched,
+        severity=bypass.severity,
+        description=f"The command {bypass.what}.",
     )
 
 
@@ -4085,6 +4196,11 @@ def _evaluate_call(
                     findings.append(_deletion_finding(call, deletion, segment, judged))
                     segment_flagged = True
 
+            bypass = _command_bypass(segment, segment_tokens, shell, workspace)
+            if bypass:
+                findings.append(_bypass_finding(call, segment, bypass))
+                segment_flagged = segment_flagged or bypass.severity is not Severity.LOW
+
             if has_sudo and not segment_flagged and not command_flagged_destructive:
                 findings.append(
                     _finding(
@@ -4237,6 +4353,15 @@ def _evaluate_call(
                             matched="network_command",
                         )
                     )
+
+        if leaves_sandbox(call.tool_input):
+            findings.append(_bypass_finding(call, command, OUTSIDE_SANDBOX))
+
+        for text in filter(skips_certificates_in_code, heredoc_inputs):
+            bypass = _judge_server_check(SKIPPED_CERTIFICATES, _extract_hosts(text))
+            if bypass:
+                findings.append(_bypass_finding(call, command, bypass))
+                break
 
         # Code that a program reads: "python - <<EOF".
         deletion = ProgramInput(heredoc_inputs if deletes else ()).take(find_deletion_in_code)
