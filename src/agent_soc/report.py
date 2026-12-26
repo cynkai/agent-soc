@@ -243,7 +243,9 @@ def _md_code(text: object) -> str:
     value = _md_line(text)
     longest = max((len(run) for run in _BACKTICK_RUN_RE.findall(value)), default=0)
     fence = "`" * (longest + 1)
-    pad = " " if value.startswith("`") or value.endswith("`") else ""
+    # CommonMark strips one paired space unless the span contains only spaces.
+    paired_spaces = value.startswith(" ") and value.endswith(" ") and bool(value.strip(" "))
+    pad = " " if value.startswith("`") or value.endswith("`") or paired_spaces else ""
     return f"{fence}{pad}{value}{pad}{fence}"
 
 
