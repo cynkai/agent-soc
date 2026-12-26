@@ -39,6 +39,9 @@ class InputError(ValueError):
     """Invalid action input or an unusable Git revision."""
 
 
+BASELINE_ERROR = "baseline is missing, invalid, or unsupported"
+
+
 @dataclass(frozen=True)
 class Inputs:
     paths: tuple[str, ...] = ()
@@ -48,6 +51,7 @@ class Inputs:
     min_severity: str = ""
     workspace: str = ""
     config: str = ""
+    baseline: str = ""
     strict_coverage: bool = False
 
 
@@ -94,6 +98,7 @@ def parse_inputs(env: Mapping[str, str]) -> Inputs:
         min_severity=min_severity,
         workspace=_text(env, "INPUT_WORKSPACE"),
         config=_text(env, "INPUT_CONFIG"),
+        baseline=_text(env, "INPUT_BASELINE"),
         strict_coverage=_flag(env, "INPUT_STRICT_COVERAGE", False),
     )
 
@@ -191,11 +196,42 @@ def scan_command(targets: Sequence[str], inputs: Inputs) -> list[str]:
         # Ignore an ambient .agent-soc.toml so a changed policy file cannot
         # silently weaken the gate. Pass config to apply a reviewed policy.
         command.append("--no-config")
+    if inputs.baseline:
+        command.append(f"--baseline={inputs.baseline}")
     if inputs.min_severity:
         command += ["--min-severity", inputs.min_severity]
     if inputs.strict_coverage:
         command.append("--strict-coverage")
     return [*command, "--", *targets]
+
+
+def validate_baseline(path: str, *, cwd: str | None = None) -> None:
+    """Raise InputError when a baseline path cannot be used.
+
+    The message is fixed so it never leaks the path or file contents.
+    """
+    base = Path(cwd) if cwd else None
+    target = Path(path)
+    if base is not None and not target.is_absolute():
+        target = base / target
+    try:
+        raw = target.read_text(encoding="utf-8-sig")
+        data = json.loads(raw)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise InputError(BASELINE_ERROR) from exc
+    if not isinstance(data, dict):
+        raise InputError(BASELINE_ERROR)
+    if data.get("schema_version") != 1:
+        raise InputError(BASELINE_ERROR)
+    fingerprints = data.get("fingerprints")
+    if not isinstance(fingerprints, list):
+        raise InputError(BASELINE_ERROR)
+    for item in fingerprints:
+        if not isinstance(item, dict):
+            raise InputError(BASELINE_ERROR)
+        fp = item.get("fingerprint")
+        if not isinstance(fp, str) or not fp:
+            raise InputError(BASELINE_ERROR)
 
 
 def empty_counts() -> dict:
@@ -262,7 +298,8 @@ def _coverage_details(counts: Mapping[str, object]) -> str:
 
 
 def render_summary(
-    counts: Mapping[str, object], fail_on: str, exit_code: int, *, no_changes: bool = False
+    counts: Mapping[str, object], fail_on: str, exit_code: int, *, no_changes: bool = False,
+    baseline_applied: bool = False,
 ) -> str:
     """Markdown job summary built from aggregate counts only."""
     if exit_code == EXIT_OK:
@@ -289,6 +326,8 @@ def render_summary(
         ("Fail on", f"`{fail_on}`"),
         ("Coverage", _coverage_details(counts)),
     ]
+    if baseline_applied:
+        rows.append(("Baseline", "applied"))
     lines = [
         "### agent-soc session audit",
         "",
@@ -299,6 +338,11 @@ def render_summary(
         f"**{result}** (exit {exit_code}).",
         "",
     ]
+    if baseline_applied:
+        lines.extend([
+            "> Baseline was applied. Findings in the baseline are not counted.",
+            "",
+        ])
     if counts.get("read_limit"):
         lines.extend([
             "> **Incomplete audit: read limit exceeded.** Remaining records were not scanned.",
@@ -337,7 +381,7 @@ def write_outputs(stream: TextIO, counts: Mapping[str, object], exit_code: int) 
 
 def publish(
     env: Mapping[str, str], counts: Mapping[str, object], fail_on: str, exit_code: int,
-    *, no_changes: bool = False,
+    *, no_changes: bool = False, baseline_applied: bool = False,
 ) -> None:
     output_path = env.get("GITHUB_OUTPUT")
     if output_path:
@@ -346,7 +390,12 @@ def publish(
     summary_path = env.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as stream:
-            stream.write(render_summary(counts, fail_on, exit_code, no_changes=no_changes))
+            stream.write(
+                render_summary(
+                    counts, fail_on, exit_code,
+                    no_changes=no_changes, baseline_applied=baseline_applied,
+                )
+            )
 
 
 def main(
@@ -364,6 +413,8 @@ def main(
         publish(env, empty_counts(), "unavailable", EXIT_ERROR)
         return EXIT_ERROR
 
+    baseline_applied = bool(inputs.baseline)
+
     def launch_error(program: str) -> int:
         print(
             f"agent-soc action: could not start {program}. Check the workspace and PATH.",
@@ -378,6 +429,11 @@ def main(
         return EXIT_ERROR
 
     cwd = env.get("GITHUB_WORKSPACE") or None
+    if inputs.baseline:
+        try:
+            validate_baseline(inputs.baseline, cwd=cwd)
+        except InputError as exc:
+            return fail(str(exc))
     targets = list(inputs.paths)
     if not targets:
         if not inputs.changed:
@@ -414,7 +470,10 @@ def main(
         else EXIT_ERROR
     )
     counts = parse_counts(result.stdout)
-    publish(env, counts, inputs.fail_on, exit_code)
+    publish(
+        env, counts, inputs.fail_on, exit_code,
+        baseline_applied=baseline_applied and exit_code in (EXIT_OK, EXIT_FINDINGS),
+    )
     # The scan's stderr is intentionally not echoed: parser diagnostics can
     # contain private paths and database error text.
     print(
