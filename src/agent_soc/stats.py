@@ -190,7 +190,14 @@ def _lines(data):
             if counts:
                 yield "  " + label
                 peak = max(counts.values())
-                for key, count in sorted(counts.items()):
+                if field == "by_severity":
+                    keys = [level.value for level in Severity]
+                elif field == "by_rule":
+                    keys = sorted(counts, key=lambda rule: (-counts[rule], rule))
+                else:
+                    keys = sorted(counts)
+                for key in keys:
+                    count = counts[key]
                     chart = (
                         " " + bar * max(1, round(30 * count / peak))
                         if field == "by_day"
@@ -219,7 +226,7 @@ def run(parser, argv, load_policy):
             )
             return int(bool(result["skipped_files"]))
     print(
-        "agent-soc stats: check options, policy, baseline and input access",
+        "agent-soc stats: check options, policy, baseline and input access.\nTry agent-soc stats --help",
         file=sys.stderr,
     )
     return 1

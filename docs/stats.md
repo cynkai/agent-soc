@@ -21,9 +21,9 @@ All sessions
   Severity
     critical  0
     high  1
-    info  0
-    low  2
     medium  0
+    low  2
+    info  0
   Rule
     OUTBOUND_NETWORK  2
     PERMISSION_WIDENING  1
@@ -38,7 +38,8 @@ files, including all sessions in a selected OpenCode database. The chart
 uses local finding timestamps, so older days can appear. Timestamps without
 an offset are local. Missing or invalid timestamps count under `unknown`.
 Each chart scales its busiest day to 30 characters and omits zero days.
-When multiple agents have sessions, each gets its own section.
+Severity runs from critical to info. Rules appear by descending count,
+then alphabetically for ties. When multiple agents have sessions, each gets its own section.
 
 ## JSON version 1
 
@@ -63,7 +64,8 @@ An empty selection returns zero counts, an empty agent map and exit 0.
 Partial sessions count toward the totals and can understate activity.
 Unreadable discovered files appear in the global skipped count and cause
 exit 1. Their session count and agent may be unknown. Invalid options,
-policy, baseline or discovery errors also exit 1 with a generic diagnostic.
+policy, baseline or discovery errors also exit 1 with a generic diagnostic
+and a pointer to `agent-soc stats --help`.
 Findings alone do not change the exit status.
 
 The reader processes one session at a time, keeping discovery metadata and

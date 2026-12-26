@@ -37,6 +37,8 @@ def invoke(tmp_path, capsys, *options, code=0):
         "tu-01",
     ):
         assert marker not in out + err
+    if code and not out:
+        assert "agent-soc stats --help" in err
     return out
 
 
@@ -162,3 +164,20 @@ def test_all_sources(tmp_path, sample, capsys, monkeypatch):
     assert result["sessions_scanned"] == 2
     text = invoke(tmp_path, capsys, *options)
     assert "claude-code" in text and "codex" in text
+
+
+def test_text_order(tmp_path, sample, capsys):
+    text = invoke(tmp_path, capsys, "--no-config")
+    sections = text.split("  Severity\n")[1]
+    levels, rest = sections.split("  Rule\n")
+    assert [line.split()[0] for line in levels.splitlines()] == [
+        "critical",
+        "high",
+        "medium",
+        "low",
+        "info",
+    ]
+    rules = rest.split("  Local day\n")[0].splitlines()
+    pairs = [(int(count), rule) for rule, count in (line.split() for line in rules)]
+    assert len(set(count for count, _ in pairs)) > 1
+    assert pairs == sorted(pairs, key=lambda pair: (-pair[0], pair[1]))
