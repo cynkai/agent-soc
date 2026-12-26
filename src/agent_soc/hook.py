@@ -11,7 +11,7 @@ from typing import Any
 from .baseline import BaselineFingerprints, apply_baseline, load_baseline
 from .engine import ScanDiagnostics, analyze
 from .models import Severity
-from .policy import load_discovered_policies
+from .policy import Policy
 from .report import build_coverage
 
 EXIT_OK = 0
@@ -107,7 +107,9 @@ def _format_message(total: int, counts: dict[str, int], incomplete: bool) -> str
     return msg
 
 
-def run_hook(*, min_severity: str = "high", baseline: str | None = None) -> int:
+def run_hook(*, min_severity: str = "high", baseline: str | None = None,
+             policy_preset: str | None = None, config: str | None = None,
+             no_config: bool = False) -> int:
     try:
         severity = Severity.parse(min_severity)
     except ValueError:
@@ -135,12 +137,35 @@ def run_hook(*, min_severity: str = "high", baseline: str | None = None) -> int:
         print(_ERR_TRANSCRIPT, file=sys.stderr)
         return EXIT_ERROR
 
+    # Load policy using the same precedence logic as scan:
+    #   preset < discovered global < discovered project
+    #   explicit config is a single source above the preset
+    #   no_config skips discovery only
     try:
-        policy = load_discovered_policies()
+        preset_name = policy_preset
+        config_path = config
+        if preset_name is None:
+            if config_path is not None:
+                from .policy import load_policy
+
+                policy = load_policy(config_path)
+            elif no_config:
+                policy = Policy()
+            else:
+                from .policy import load_discovered_policies
+
+                policy = load_discovered_policies()
+        else:
+            from .policy import load_policy_with_preset
+
+            policy = load_policy_with_preset(
+                preset_name, config_path=config_path, no_config=no_config
+            )
     except (FileNotFoundError, ValueError, OSError):
-        # Policy discovery errors are config errors; do not leak paths/details.
+        # Policy loading errors are config errors; do not leak paths/details.
         print("agent-soc: hook: policy error", file=sys.stderr)
         return EXIT_ERROR
+
     policy.min_severity = severity
 
     diagnostics = ScanDiagnostics()

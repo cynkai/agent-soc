@@ -543,7 +543,13 @@ def _cmd_completion(args: argparse.Namespace) -> int:
 def _cmd_hook(args: argparse.Namespace) -> int:
     from .hook import run_hook
 
-    return run_hook(min_severity=args.min_severity, baseline=args.baseline)
+    return run_hook(
+        min_severity=args.min_severity,
+        baseline=args.baseline,
+        policy_preset=getattr(args, "policy_preset", None),
+        config=getattr(args, "config", None),
+        no_config=bool(getattr(args, "no_config", False)),
+    )
 
 
 def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
@@ -803,6 +809,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--baseline",
         default=None,
         help="load a JSON baseline file; findings with matching fingerprints are suppressed",
+    )
+    hook.add_argument(
+        "--policy-preset",
+        choices=["default", "relaxed", "strict"],
+        default=None,
+        help="built-in policy preset (default, relaxed, strict). Applies as the lowest-precedence policy layer; config and CLI overrides still win",
+    )
+    hook.add_argument(
+        "--config",
+        default=None,
+        help="policy TOML file (explicit single source; default: discovered global/project policy)",
+    )
+    hook.add_argument(
+        "--no-config", action="store_true",
+        help="skip global/project policy discovery (explicit --config still applies)",
     )
 
     def _hook_error(message: str) -> None:

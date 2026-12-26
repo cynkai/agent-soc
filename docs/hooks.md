@@ -93,6 +93,66 @@ To include medium findings too:
 
 Allowed values: `info`, `low`, `medium`, `high`, `critical`.
 
+## Policy preset, config, and no-config
+
+The hook supports the same policy options as `agent-soc scan`, allowing you to control which policy layer applies:
+
+### `--policy-preset`
+
+Choose a built-in preset as the lowest-precedence policy layer. Recognised values are `default`, `relaxed`, and `strict`. The preset applies before any config file or discovered policies, and CLI options (such as `--min-severity`) still override preset values.
+
+### `--config`
+
+Use a single explicit policy TOML file, without discovering any global or project-level policy files. When used alongside `--policy-preset`, the config overrides the preset.
+
+### `--no-config`
+
+Skip discovery of global (`~/.config/agent-soc/config.toml`) and project (`.agent-soc.toml`) policy files. If `--policy-preset` is also given, the preset still applies. If neither `--policy-preset` nor `--config` is given, and `--no-config` is set, the hook runs with an empty policy (same as no findings being flagged beyond the severity threshold).
+
+Example (use the `strict` preset):
+
+```json
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-soc hook --policy-preset strict --min-severity medium",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+Example (skip all config file discovery):
+
+```json
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-soc hook --no-config --min-severity medium",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+**Important: project policy file**. If the hook reads a policy file from the project directory (`.agent-soc.toml`), it can weaken the audit since project config takes precedence over presets but is overridden by explicit `--config`. To avoid a project policy from applying unintentionally, use `--no-config` or run from a directory without a `.agent-soc.toml`.
+
+Allowed values for `--policy-preset`: `default`, `relaxed`, `strict`.
+
 ## Suppress known findings with a baseline
 
 Create a baseline from a session you have reviewed:
