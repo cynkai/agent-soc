@@ -272,6 +272,141 @@ assert.equal(reset.disabled, true);
 """], check=True)
 
 
+
+@pytest.mark.skipif(not shutil.which("node"), reason="optional JS runtime")
+def test_search_multilingual_normalization_and_filters(tmp_path):
+    out = tmp_path / "demo.html"
+    assert main(["replay", "--demo", "-o", str(out)]) == 0
+    script = out.read_text().split("<script>")[1].split("</script>")[0]
+    # Session-side text uses NFD/decomposed forms; queries use composed/NFC forms.
+    import unicodedata
+    nfd_korean = unicodedata.normalize("NFD", "카페")  # decomposed Hangul jamo
+    nfd_cafe = unicodedata.normalize("NFD", "caf\u00e9")  # e + combining acute
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert');
+let tick;
+const setTimeout = (fn,ms) => { tick=fn; return 1; };
+const clearTimeout = () => { tick = null; };
+const nfdKorean = """ + json.dumps(nfd_korean) + r""";
+const nfdCafe = """ + json.dumps(nfd_cafe) + r""";
+const events = Array.from({length:3}, (_,i) => ({
+    dataset:{status: i===0 ? 'denied' : i===1 ? 'failed' : 'unknown'},
+    querySelectorAll(){return [{style:{},textContent:'RULE',nextElementSibling:{textContent:
+      i===0 ? `advice ${nfdKorean} 東京` :
+      i===1 ? `advice ${nfdCafe} 中文` :
+      'advice 🔥 Straße'
+    }}]},
+    focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){},
+    querySelector(key){return key==='small'?{nextSibling:{textContent: i===2 ? 'Command · git … · Tool: unknown' : 'Read · file 1 · Tool: denied'}}:{style:{},textContent:'RULE',nextElementSibling:{textContent:''}}},
+    getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
+  }));
+const buttons = [0,1,2].map((event,i) => ({focus(){document.activeElement=this},attrs:{}, dataset:{event,level:i===1?'medium':'critical',badge:0},
+  textContent:`S1 L${event+1} · RULE · ${events[i].dataset.status}`,
+  setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}}));
+const els = {};
+const severityOptions = [{value:'',textContent:'All'},{value:'critical',textContent:'Critical'},{value:'medium',textContent:'Medium'},{value:'low',textContent:'Low'}];
+const statusOptions = [{value:'',textContent:'All'},{value:'completed',textContent:'Completed'},{value:'failed',textContent:'Failed'},{value:'denied',textContent:'Denied'},{value:'pending',textContent:'Pending'},{value:'unknown',textContent:'Unknown'}];
+const el = (sel) => {
+  if (els[sel]) return els[sel];
+  const base = {value:'',disabled:false,textContent:'',style:{},dataset:{},options: sel==='#outcome'?statusOptions:severityOptions,
+    after(){}, focus(){document.activeElement=this;}, setAttribute(k,v){this[k]=v;},
+    replaceChildren(...nodes){this.nodes=nodes;}, getBoundingClientRect(){return {top:0}}};
+  return els[sel] = base;
+};
+const document = {
+  createElement: () => ({textContent:''}),
+  querySelector: (sel) => el(sel),
+  querySelectorAll: selector => selector === 'details button' ? [] :
+    [buttons,events].map(children=>({content:{children}}))
+};
+""" + script + r"""
+// NFC query matches NFD Korean in session text
+query.value = '카페'; // composed NFC
+query.oninput();
+assert.deepEqual(visible, [buttons[0]]);
+assert.equal(summary.textContent.includes('Finding 1 of 1'), true);
+assert.equal(filter.options[0].textContent, 'All (1)');
+
+// Japanese
+query.value = '東京';
+query.oninput();
+assert.deepEqual(visible, [buttons[0]]);
+
+// Chinese
+query.value = '中文';
+query.oninput();
+assert.deepEqual(visible, [buttons[1]]);
+
+// accented Latin NFC query matches NFD session text
+query.value = 'caf\u00e9'; // composed
+query.oninput();
+assert.deepEqual(visible, [buttons[1]]);
+
+// emoji
+query.value = '🔥';
+query.oninput();
+assert.deepEqual(visible, [buttons[2]]);
+
+// case folding: ß matches ss
+query.value = 'strasse';
+query.oninput();
+assert.deepEqual(visible, [buttons[2]]);
+
+// case folding: uppercase query
+query.value = 'STRASSE';
+query.oninput();
+assert.deepEqual(visible, [buttons[2]]);
+
+// search combined with severity filter
+query.value = '';
+filter.value = 'critical';
+query.oninput();
+assert.deepEqual(visible, [buttons[0], buttons[2]]);
+assert.equal(filter.options[1].textContent, 'Critical (2)');
+assert.equal(outcome.options[1].textContent, 'Completed (0)');
+
+query.value = '카페';
+query.oninput();
+assert.deepEqual(visible, [buttons[0]]);
+assert.equal(filter.options[1].textContent, 'Critical (1)');
+
+// search combined with type/status filter
+query.value = '🔥';
+outcome.value = 'unknown';
+filter.value = '';
+query.oninput();
+assert.deepEqual(visible, [buttons[2]]);
+assert.equal(outcome.options[5].textContent, 'Unknown (1)');
+
+// empty state
+query.value = 'nope';
+query.oninput();
+assert.deepEqual(visible, []);
+assert.equal(aside.nodes[0].textContent, summary.textContent);
+assert(summary.textContent.includes('Reset filter'));
+
+// keep selected finding when filter changes but selected still matches
+reset.onclick();
+show(1, 1); // select event 1 / finding index 1
+assert.equal(selected, 1);
+assert.equal(buttons[1].attrs['aria-current'], 'true');
+query.value = '中文'; // narrows to only buttons[1] which is selected
+query.oninput();
+assert.deepEqual(visible, [buttons[1]]);
+assert.equal(selected, 0); // same button retained (index in visible)
+assert.equal(buttons[1].attrs['aria-current'], 'true');
+assert(summary.textContent.includes('Finding 1 of 1'));
+
+// keep selected finding (same badge/event) when narrowing keeps it
+reset.onclick();
+show(0, 0);
+query.value = '東京';
+query.oninput();
+assert.deepEqual(visible, [buttons[0]]);
+assert.equal(buttons[0].attrs['aria-current'], 'true');
+"""], check=True)
+
+
 def test_adversarial_replay_has_no_script_injection_or_external_resources(tmp_path):
     from agent_soc.replay import render
     from agent_soc.models import Session, ToolCall
