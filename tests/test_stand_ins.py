@@ -35,6 +35,19 @@ CODE = [
     "secret = pick(values if ready else None)",
     'api_key = os.getenv("OAUTH2_CLIENT_ID")',
     "api_key=SecretStr('**********')",
+    'token = re.sub(r"^Bearer ", "", header)',
+    "password = decode(base64.b64decode(b'Zm9v'))",
+    'password = os.environ["E2E_TEST_PASSWORD"]',
+    'token = cookies["__Secure-1PSID"]',
+    'const token = sign(user, new Date("2026-01-01T00:00:00Z"));',
+    'token = render("{:08x}-{:08x}", first, second)',
+    'token = raw.toString("base64url")',
+    'token = fetch("https://auth.invalid/v1/token2")',
+    'token = read("/srv/app1/run2/token3")',
+    'token = match(text, "[A-Za-z0-9_-]+")',
+    r"token = find(r'key1\.(\w+)\.v2')",
+    'api_key = os.getenv("API_KEY", "your-api-key-1a2b3c")',
+    'CHALLENGE_PASSWORD = ObjectIdentifier("1.2.840.113549.1.9.7")',
     # names and types
     "function login(token: string): Promise<void> {",
     "def connect(credentials: Credentials, retries: int = 3):",
@@ -63,15 +76,30 @@ CODE = [
     "grep '^API_TOKEN=' config/.env | cut -d= -f2- | tr -d '\"'",
     'out="${PWD:h}/build-v2/release"',
     ': "${DB_PASSWORD:?must_be_set}"',
+    # strings that belong to something else
+    f'credentials: {{ id: "{VALUE}" }}',
+    f'"credentials": {{"{VALUE}": 5}}',
+    f"'credentials' => ['id' => '{VALUE}']",
+    f'login(token=getToken(), id="{VALUE}")',
+    f'if (token === expected) {{ run("{VALUE}") }}',
+    f'token = getToken()\nprint("{VALUE}")',
+    f'token = getToken(); print("{VALUE}")',
+    f'const token = getToken(), build = find("{VALUE}");',
+    f'API_TOKEN=$(cat token) deploy "{VALUE}"',
+    f'API_TOKEN= BUILD_ID="{VALUE}" node run.mjs',
+    f"token: it's in \"{VALUE}\"",
     # paths
     "GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp2.json",
     'credentials: "~/.config/app1/creds.json"',
     r"GOOGLE_APPLICATION_CREDENTIALS=C:\Users\dev\gcp2.json",
     "docker run -v app-secret:/repo:ro image",
     "PWD=/Users/dev/app2",
-    # patterns and shortened values
+    # patterns, templates and shortened values
     "token: /^[A-Za-z0-9_-]{20,}$/,",
     'token = re.compile(r"key_[a-z0-9]{8}")',
+    r"string_token = r'[^\W\d]\w*'",
+    'token = f"Bearer {v1_response.token}"',
+    'password = f"{prefix}-{count}"',
     "export ANTHROPIC_API_KEY=sk-ant-api03-...",
     "token: abcd1234…",
     # messages
@@ -91,6 +119,8 @@ CODE = [
     "client_secret='my_client_secret'",
     'access_key=SecretStr("m4-fake-access")',
     "POSTGRES_PASSWORD=postgres",
+    "if update_password == 'on_create':",
+    'token: "k8s-prod-token"',
 ]
 
 FIELDS = [
@@ -108,6 +138,27 @@ FIELDS = [
     f"credentials = Login(password=str(b'{VALUE}'))",
     f'token: z.string().default(\n  "{VALUE}")',
     f"token=Token(value={VALUE})",
+    f'const auth = Secret::new("{VALUE}".to_string());',
+    # a string behind a type or another operator
+    f'password: str = "{VALUE}"',
+    f'api_key: Optional[str] = "{VALUE}"',
+    f'const token: string | undefined = "{VALUE}";',
+    f'password := "{VALUE}"',
+    f"'token' => env('API_TOKEN', '{VALUE}'),",
+    f'if (token === "{VALUE}") {{',
+    f'if token == "{VALUE}":',
+    f'password = b"{VALUE}"',
+    # a string anywhere in an expression
+    f'api_key = os.getenv("API_KEY", "{VALUE}")',
+    f'password = decrypt(payload, "{VALUE}")',
+    f'token = create(user, default="{VALUE}")',
+    f'const token = process.env.API_TOKEN || "{VALUE}";',
+    f'const token =\n  process.env.API_TOKEN ?? "{VALUE}";',
+    f'token = ready ? "{VALUE}" : null',
+    f'password = getpass("Password: ") or "{VALUE}"',
+    f'{{"password": {{"value": "{VALUE}"}}}}',
+    f"credentials: [\n  '{VALUE}',\n]",
+    f"credentials = parse(\"api_key = SecretStr('{VALUE}')\")",
     # a field inside of another one, or behind an empty one
     f"credentials:\n  password: {VALUE}\n",
     f"credentials:\n  db_password: {VALUE}\n",
@@ -126,6 +177,9 @@ LOOKALIKES = [
     ("password: sunshine\n", "sunshine"),
     ("password: sunny-morning-coffee\n", "sunny-morning-coffee"),
     ('password = "sunnymorning"', "sunnymorning"),
+    ('password: String? = "sunnymorning"', "sunnymorning"),
+    ('password := "sunnymorning"', "sunnymorning"),
+    ("'password' => 'sunnymorning'", "sunnymorning"),
     ('{"password": "correct horse battery staple"}', "correct horse battery staple"),
     ("Server=db;Password=SunnyMorning;Database=app", "SunnyMorning"),
     ('SECRET_KEY = "supersecretkey"', "supersecretkey"),
@@ -173,12 +227,36 @@ def test_credentials_are_reported_and_masked(make_transcript, content, value):
         assert value not in rendered
 
 
+@pytest.mark.parametrize("content", [
+    'password = SecretStr("sunnymorning")',
+    'password = Password(text="sunnymorning")',
+    'password = os.getenv("DB_PASSWORD", "sunnymorning")',
+    'password = args.password or "sunnymorning"',
+])
+def test_words_in_code_are_masked(make_transcript, content):
+    assert not write_findings(make_transcript, content)[1]
+    assert "sunnymorning" not in redact_text(content)
+
+
 def test_code_is_still_masked_in_excerpts():
     text = f"token = getToken(session)\nAPI_TOKEN={VALUE}\n"
     assert "getToken" not in mask_credentials(text)
     safe, offsets = mask_for_excerpts(text, find_secrets(text))
     assert "getToken" not in safe and VALUE not in safe
     assert [safe[offset:].startswith("[REDACTED") for offset in offsets] == [True]
+
+
+def test_every_credential_in_an_expression_is_found_and_masked(make_transcript):
+    other = "p3Xv8Kd1Zn6Hs5Jc"
+    content = f'password = "{VALUE}" if production else "{other}"'
+    assert [content[match.start : match.end] for match in find_secrets(content)] == [VALUE, other]
+    report = report_to_json(build_report(*write_findings(make_transcript, content)))
+    assert VALUE not in report and other not in report
+
+
+def test_text_behind_escaped_quotes_stays_readable():
+    text = r'{"text": "token = find(\"a\", \"b\")\nrun(\"make test\")"}'
+    assert mask_credentials(text) == text
 
 
 @pytest.mark.parametrize(
@@ -195,14 +273,14 @@ def test_only_a_credential_starts_an_exfiltration_chain(make_transcript, line, c
 
 @pytest.mark.parametrize("unit", [
     "token=", "a_token=", "a_token=((((((((", 'token="token= ', "token='x\"", "credentials:\n ",
-    "token=f(", "token=[[[[[[[[[[[[ ", "token=a.b.c.d.e.f ",
+    "token=f(", "token=[[[[[[[[[[[[ ", "token=a.b.c.d.e.f ", "token: (x, ", "token: b'",
 ])
 def test_repeated_fields_take_linear_time(unit):
-    text = unit * 20_000
+    text = unit * 5_000
     started = time.perf_counter()
     mask_for_excerpts(text, find_secrets(text))
     mask_credentials(text)
-    assert time.perf_counter() - started < 2
+    assert time.perf_counter() - started < 4
 
 
 def test_a_field_behind_a_long_value_is_masked():

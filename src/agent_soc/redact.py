@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 from .models import Severity
-from .stand_ins import MAX_STAND_IN, is_stand_in
+from .stand_ins import is_stand_in, looks_random
 
 MAX_EXCERPT = 180
 
@@ -78,19 +78,12 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
 )
 
 GENERIC_CREDENTIAL_NAME = "generic_credential_assignment"
-# The value of a credential field: quoted, bare, or the string that a call takes,
-# as in SecretStr("..."). Matching the call instead would leave the string readable.
-_CREDENTIAL_VALUE = (
-    r"""(?:(?:[\w$.:!?<>-]{1,100}\((?:[\w$.:()=]{0,100}[(=])?\s*[a-zA-Z]{0,2})?"""
-    r"""(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)')"""
-    r"""|["']?(?P<bare>[^\s"';,]{8,}))"""
-)
-_GENERIC_CREDENTIAL_RE = re.compile(
+_CREDENTIAL_FIELD_RE = re.compile(
     r"(?i)(?P<key_quote>[\"']?)\b(?:password|passwd|pwd|secret|token|api[_-]?key|api[_-]?secret|"
     r"secret[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|"
     r"id[_-]?token|session[_-]?token|private[_-]?token|client[_-]?secret|"
     r"webhook[_-]?secret|signing[_-]?secret|account[_-]?key|shared[_-]?access[_-]?key|"
-    r"sas[_-]?token|credentials?)\b(?P=key_quote)\s*[:=]\s*" + _CREDENTIAL_VALUE
+    r"sas[_-]?token|credentials?)\b(?P=key_quote)\s*(?P<separator>[:=])\s*"
 )
 
 # Catch compound provider field names where the secret keyword is embedded in a
@@ -102,17 +95,32 @@ _GENERIC_CREDENTIAL_RE = re.compile(
 # Python. A single regex with a nested [a-z0-9]+(?:[_-][a-z0-9]+)* prefix
 # before the keyword alternation backtracks catastrophically on adversarial
 # underscore-heavy tokens (e.g. a_a_a_a_...=value).
-_COMPOUND_CREDENTIAL_KEY_RE = re.compile(
+_COMPOUND_FIELD_RE = re.compile(
     r"(?i)(?P<key_quote>[\"']?)(?<![A-Za-z0-9])"
     r"(?P<key>[a-z0-9][a-z0-9_-]{0,200})"
-    r"(?![A-Za-z0-9])(?P=key_quote)\s*[:=]\s*"
+    r"(?![A-Za-z0-9])(?P=key_quote)\s*(?P<separator>[:=])\s*"
 )
-_COMPOUND_CREDENTIAL_VALUE_RE = re.compile(_CREDENTIAL_VALUE)
 _COMPOUND_SECRET_SUFFIX_RE = re.compile(
     r"(?i)(?:^|[_-])(?:secret[_-]?access[_-]?key|shared[_-]?access[_-]?key|secret[_-]?key|access[_-]?key|account[_-]?key"
     r"|api[_-]?key|api[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token"
     r"|private[_-]?token|session[_-]?token|sas[_-]?token|client[_-]?secret|webhook[_-]?secret|signing[_-]?secret"
     r"|password|passwd|pwd|secret|token|credential|credentials)$"
+)
+
+_STRING = r"""[a-zA-Z@$]{0,2}(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)')"""
+_TYPE = r"[A-Za-z_.&<>\[\]?]{1,60}(?:[ \t]*\|[ \t]*[A-Za-z_]{1,60}){0,3}"
+# A value is a string or a bare word. A string can have a type in front of it, as in
+# `name: str = "..."`, or another operator than ":" and "=".
+_VALUE_RE = re.compile(
+    rf"(?::=|=>?|:(?:[ \t]*{_TYPE}[ \t]*=)?)\s*{_STRING}"
+    r"""|[:=]\s*["']?(?P<bare>[^\s"';,]{8,})"""
+)
+# The strings of an expression, with their name if they are the value of a key or an
+# argument, and the characters that may end the expression.
+_EXPRESSION_RE = re.compile(
+    r"""(?<![\w\\])(?:(?P<quote>["']?)(?P<name>[\w.-]{1,60})(?P=quote)(?::|\s*=>?)\s*)?"""
+    + _STRING
+    + r"""|[ \t]+|["'()\[\]{},;\r\n]"""
 )
 
 _AUTHORIZATION_RE = re.compile(
@@ -121,50 +129,76 @@ _AUTHORIZATION_RE = re.compile(
 )
 
 
-def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, int]]:
-    """Yield the span, name and severity of each value, and where its field begins.
+def _credential_fields(text: str) -> list[tuple[int, int, int]]:
+    """Find the separator, the name and the value of each credential field."""
+    fields = {}
+    for field in _CREDENTIAL_FIELD_RE.finditer(text):
+        fields[field.start("separator")] = field.span()
+    # Compound keys are validated in Python (not a single backtracking regex)
+    # so hostile underscore-heavy tokens cannot cause catastrophic backtracking.
+    for field in _COMPOUND_FIELD_RE.finditer(text):
+        key = field["key"]
+        if ("_" in key or "-" in key) and _COMPOUND_SECRET_SUFFIX_RE.search(key):
+            fields[field.start("separator")] = field.span()
+    return [(separator, *span) for separator, span in sorted(fields.items())]
 
-    Spans may overlap: what follows a field can be another field, as in
-    "credentials: {password: ...}", and only the inner one has the credential.
+
+def _strings_in_code(text: str, start: int, spaced: bool) -> Iterator[tuple[int, int, bool]]:
+    """Yield the strings of an expression, such as arguments and default values.
+
+    Also tell whether a string can be the value of the field in front of the expression.
+    One with a name of its own, as in `id: "..."`, is something else.
+    """
+    depth = 0
+    for token in _EXPRESSION_RE.finditer(text, start):
+        character = token[0]
+        if token.start() > start + 150:
+            return
+        if token.lastindex:
+            is_key = depth and text[token.end() : token.end() + 1] == ":" or re.search(
+                r"[\w)\]]\[$", text[max(0, token.start() - 2) : token.start()]
+            )
+            if not is_key:
+                name = token["name"]
+                yield *token.span(token.lastindex), not name or bool(re.search("(?i)value|default", name))
+        elif character in "([{":
+            depth += 1
+        elif character in ")]}" and depth:
+            depth -= 1
+        elif character in ")]}\"'" or not depth and (character in ",;\r\n" or not spaced):
+            return
+
+
+def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, bool]]:
+    """Yield the span, name and severity of each value, and whether to report it.
+
+    Code or a placeholder in the place of a value is masked, but not reported.
+    The credential can still be a string in this code, as in SecretStr("...").
     """
     for header in _AUTHORIZATION_RE.finditer(text):
         start, end = header.span(1)
-        yield start, end, "authorization", Severity.HIGH, header.start()
-    position = 0
-    while assignment := _GENERIC_CREDENTIAL_RE.search(text, position):
-        start, end = assignment.span(assignment.lastindex)
+        yield start, end, "authorization", Severity.HIGH, not _is_placeholder(header[1])
+    bare_end = 0
+    for separator, field, start in _credential_fields(text):
+        if separator < bare_end - 300:
+            # In the middle of a long value, which is masked as a whole. Reading the
+            # rest of it again for each field would take quadratic time.
+            continue
+        expression = end = start
+        if value := _VALUE_RE.match(text, separator):
+            start, end = value.span(value.lastindex)
+            if value["bare"]:
+                bare_end = end
         if end - start >= 8:
-            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, assignment.start()
-        position = _next_field(start, end)
-    # Compound keys are validated in Python (not a single backtracking regex)
-    # so hostile underscore-heavy tokens cannot cause catastrophic backtracking.
-    position = 0
-    while key_match := _COMPOUND_CREDENTIAL_KEY_RE.search(text, position):
-        position = key_match.end()
-        key = key_match.group("key")
-        if "_" not in key and "-" not in key:
-            continue
-        if not _COMPOUND_SECRET_SUFFIX_RE.search(key):
-            continue
-        value_match = _COMPOUND_CREDENTIAL_VALUE_RE.match(text, key_match.end())
-        if not value_match:
-            continue
-        group = value_match.lastgroup
-        if group is None:
-            continue
-        start, end = value_match.span(group)
-        if end - start >= 8:
-            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, key_match.start()
-        position = _next_field(position, end)
-
-
-def _next_field(start: int, end: int) -> int:
-    """Tell where to go on after a value: inside it, but only near the end of a long one.
-
-    A long value is a credential itself, so a field in it matters only if its
-    own value goes on behind it. Repeated fields would take quadratic time.
-    """
-    return max(start, end - MAX_STAND_IN)
+            code = _is_placeholder(text[start:end]) or is_stand_in(text, field, start, end)
+            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, not code
+        # A space ends the value in `TOKEN=value command`, but not in code.
+        spaced = not re.match(r"=[^\s=>]", text[separator : separator + 2])
+        for start, end, is_value in _strings_in_code(text, expression, spaced):
+            string = text[start:end]
+            if len(string) >= 8:
+                reported = is_value and looks_random(string) and not _is_placeholder(string)
+                yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, reported
 
 
 _PEM_MARKER_RE = re.compile(
@@ -286,12 +320,8 @@ def find_secrets(text: str) -> list[SecretMatch]:
                     masked=_mask_value(value),
                 )
             )
-    for vs, ve, name, severity, field in _credential_spans(text):
-        if _is_placeholder(text[vs:ve]):
-            continue
-        if name == GENERIC_CREDENTIAL_NAME and is_stand_in(text, field, vs, ve):
-            continue
-        if overlaps(vs, ve):
+    for vs, ve, name, severity, reported in _credential_spans(text):
+        if not reported or overlaps(vs, ve):
             continue
         keep(vs, ve)
         matches.append(
