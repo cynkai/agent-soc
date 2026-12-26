@@ -89,6 +89,7 @@ const buckets = new Map();
 let badge = 0;
 let marks;
 let markedEvent;
+const fold = s => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/ß/g, 'ss').normalize('NFC');
 const records = findings.map((button,j) => {
   const {event, level} = button.dataset;
   if (event !== findings[j-1]?.dataset.event) badge = 0;
@@ -99,11 +100,11 @@ const records = findings.map((button,j) => {
   const tool = row.querySelector('small').nextSibling.textContent;
   const mark = marks[button.dataset.badge];
   const text = [button.textContent, tool, mark.textContent, mark.nextElementSibling.textContent];
-  return {button, level, status: row.dataset.status, text: text.join(' ').toLowerCase()};
+  return {button, level, status: row.dataset.status, text: fold(text.join(' '))};
 });
 const matches = (level, status = '') => buckets.get(level+'/'+status) ?? [];
 function rebuild() {
-  const words = query.value.toLowerCase().match(/\S+/g) ?? [];
+  const words = fold(query.value).match(/\S+/g) ?? [];
   buckets.clear();
   for (const {button, level, status, text} of records) {
     if (!words.every(word => text.includes(word))) continue;
