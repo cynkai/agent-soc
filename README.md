@@ -299,7 +299,10 @@ syntax and treat that channel as **not verified** by this release.
 
 `agent-soc mcp` runs a local stdio MCP server (JSON-RPC 2.0, Python stdlib
 only) exposing four read-only tools: `scan_transcript`, `scan_latest`,
-`list_sessions`, and `list_rules`. Example client configuration:
+`list_sessions`, and `list_rules`. `scan_transcript` and `scan_latest` accept
+the same format, workspace, severity and optional `baseline` inputs (a path to
+a baseline JSON file); relative `baseline` paths resolve against the server's
+working directory. Example client configuration:
 
 ```json
 {
@@ -418,6 +421,11 @@ The baseline stores deterministic fingerprints and non-secret scope metadata
 (rule, transcript, line, location, matched label). It never stores excerpts or
 raw secret values. A known finding stays suppressed when its session grows or
 moves to another folder.
+
+The MCP tools `scan_transcript` and `scan_latest` accept an optional `baseline`
+input with the same behavior as `scan --baseline`. Relative paths resolve
+against the server working directory; reports include `baseline_suppressed`
+and the same baseline warnings when a baseline is supplied.
 
 ## How it works
 
@@ -579,7 +587,8 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
   `~/.claude/skills/agent-soc`)에 복사하거나 심볼릭 링크합니다.
 - **MCP**: `agent-soc mcp`를 stdio MCP 서버로 등록하면 `scan_transcript`,
   `scan_latest`, `list_sessions`, `list_rules` 도구를 에이전트가 호출할 수
-  있습니다.
+  있습니다. `scan_transcript`와 `scan_latest`는 선택적 `baseline` 입력(기준선
+  JSON 파일 경로)도 받으며, 상대 경로는 서버 작업 디렉터리를 기준으로 해석합니다.
 - **정책**: `.agent-soc.toml`에서 `workspace`, `allow_write`, `allow_domains`,
   `disable_rules`, `severity_overrides`, `min_severity`를 설정합니다.
 
