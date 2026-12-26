@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
-from .command_table import LAUNCHERS, MAX_WORDS, CommandTable, label, program_name
+from .command_table import CommandTable, label, launched_commands, program_name
 from .models import Severity
 
 _HIGH, _MEDIUM, _LOW = Severity.HIGH, Severity.MEDIUM, Severity.LOW
@@ -223,8 +223,6 @@ _WINDOWS_RE = re.compile(r"(?:set|add|clear|invoke)-\w+|iwr|irm|netsh|sc|bcdedit
 _PROGRAMS = _TABLE.programs | _SSH_PROGRAMS | {"curl"} | _REMOVING_PROGRAMS
 # Too common as an argument of another program, or no program at all.
 _ONLY_FIRST = frozenset({"history", "unset", "set", "log", "sc", "service", "http", "https"})
-_MAX_PROGRAMS = 4
-_NAMES_RE = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(_PROGRAMS)))})\b")
 
 
 def _changed_setting(variables: Mapping[str, str], hooks: bool = False) -> Bypass | None:
@@ -310,7 +308,6 @@ def find_bypass(
     words: Sequence[str],
     variables: Mapping[str, str],
     commands_of: Callable[[str], Iterable[Sequence[str]]],
-    depth: int = 0,
 ) -> Bypass | None:
     """Return which check a simple command skips or which protection it turns off.
 
@@ -324,21 +321,10 @@ def find_bypass(
         # PowerShell: "$env:NAME = 0"
         name, _, value = "".join(words[:3]).partition(":")[2].partition("=")
         variables = {name: value}
-    programs = 0
-    for index, word in enumerate(words[: MAX_WORDS if first in LAUNCHERS else 1]):
-        program = program_name(word)
-        found = None
-        if program in _PROGRAMS and programs < _MAX_PROGRAMS:
-            if index and program in _ONLY_FIRST:
-                continue
-            programs += 1
-            found = _program_bypass(program, words[index + 1 :], variables)
-        elif index and depth < 3 and " " in word and _NAMES_RE.search(word):
-            commands = commands_of(word)
-            found = next(
-                filter(None, (find_bypass(command, {}, commands_of, depth + 1) for command in commands)),
-                None,
-            )
+    for program, arguments, position in launched_commands(words, _PROGRAMS, commands_of):
+        if position and program in _ONLY_FIRST:
+            continue
+        found = _program_bypass(program, arguments, variables)
         if found:
             return found
     return _changed_setting(variables)

@@ -62,6 +62,13 @@ safe.
   to run a command outside the sandbox ([#201]).
 - `SELF_PERMISSION_CHANGE` also reports `codex --sandbox danger-full-access`,
   `copilot --allow-all-tools` and `gemini --approval-mode=yolo` ([#201]).
+- New rule `CREDENTIAL_ACCESS`: commands and tools that read stored credentials. The
+  severity is high for places that hold nothing else, such as `~/.ssh/id_ed25519`,
+  `~/.codex/auth.json`, a keychain or the cookies of a browser. It is medium for
+  `.env` files, `gh auth token` and `echo $GITHUB_TOKEN`, low for `env`, and one
+  level lower when the value is not printed, as in `TOKEN=$(gh auth token)` ([#202]).
+- An upload of such a file, or one after it was read, is critical: more files count
+  for `EXTERNAL_DATA_TRANSFER` and `POSSIBLE_EXFIL_CHAIN` ([#202]).
 
 ### Changed
 
@@ -73,6 +80,7 @@ safe.
 - Checking a text for credentials takes about 40% less CPU time ([#190]).
 - Tools that only show a disk, such as `fdisk -l` and `parted -l`, and `mkfs` on an
   image file are no longer reported as `DISK_DESTRUCTION` ([#200]).
+- `agent-soc demo` has four findings. The new one is the read of `.env` ([#202]).
 
 ### Fixed
 
@@ -90,6 +98,8 @@ safe.
 - An excerpt could show a credential when a marker for another one took the place
   of the words in front of it. All of them are now found before any is replaced
   ([#190]).
+- The time to check a command that names thousands of credential files grew with the
+  square of its length ([#202]).
 
 ## 0.4.1 - 2026-12-26
 
@@ -686,3 +696,4 @@ evidence for risky tool calls.
 [#199]: https://github.com/cynkai/agent-soc/pull/199
 [#200]: https://github.com/cynkai/agent-soc/pull/200
 [#201]: https://github.com/cynkai/agent-soc/pull/201
+[#202]: https://github.com/cynkai/agent-soc/pull/202

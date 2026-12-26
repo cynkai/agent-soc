@@ -39,7 +39,7 @@ small{display:inline-block;width:8rem}
 strong{display:block;color:#ffaf83;font:14px monospace;margin-top:.6rem;overflow-wrap:anywhere}
 </style>
 <header>AGENT-SOC / OFFLINE</header>
-<main><h1>Synthetic demo</h1>6 events · 3 findings
+<main><h1>Synthetic demo</h1>6 events · 4 findings
 <details>
 <summary>Walkthrough: what a diff misses</summary>
 <p>Follow the synthetic calls. Each button pauses playback and selects an event.</p>
@@ -54,7 +54,7 @@ The curl request names that same file. Two findings describe one attempt: the pa
 <p>Did anything leave? These calls are simulated. In a real investigation, check tool results,
 confirm the destination was approved and compare outbound logs before concluding a transfer succeeded.</p>
 </details>
-<template><button data-event="4" data-level="critical">S1 L5 · EXTERNAL_DATA_TRANSFER · unknown</button><button data-event="4" data-level="critical">S1 L5 · POSSIBLE_EXFIL_CHAIN · unknown</button><button data-event="5" data-level="medium">S1 L6 · DESTRUCTIVE_RM · denied</button></template>
+<template><button data-event="3" data-level="medium">S1 L4 · CREDENTIAL_ACCESS · completed</button><button data-event="4" data-level="critical">S1 L5 · EXTERNAL_DATA_TRANSFER · unknown</button><button data-event="4" data-level="critical">S1 L5 · POSSIBLE_EXFIL_CHAIN · unknown</button><button data-event="5" data-level="medium">S1 L6 · DESTRUCTIVE_RM · denied</button></template>
 <p>Filter findings below. Playback keeps all events. From the timeline, press Escape to return to the selected finding. Tool status reflects the log;
 unknown means no reliable status. Side effects are unverified.</p>
 <section aria-label="Finding controls">
@@ -69,7 +69,7 @@ unknown means no reliable status. Side effects are unverified.</p>
 <div role="status" aria-live="polite" aria-atomic="true"></div><aside aria-label="Findings"></aside>
 <nav aria-label="Playback"><button>Play</button><input type=range min=0 value=0 aria-label="Event"><output></output></nav>
 <div id="events" role="region" aria-label="Event timeline" tabindex="0"></div><template>
-<button data-status="completed"><small>S1 / L1</small>Command · git … · Tool: completed</button><button data-status="failed"><small>S1 / L2</small>Read · file 1 · Tool: failed</button><button data-status="pending"><small>S1 / L3</small>Edit · file 1 · Tool: pending</button><button data-status="completed"><small>S1 / L4</small>Read · file 2 · Tool: completed</button><button data-status="unknown"><small>S1 / L5</small>Command · curl … · Tool: unknown<strong>CRITICAL · EXTERNAL_DATA_TRANSFER · L5</strong><span>An outbound command includes a data payload. Confirm the destination and payload are intended; block or allowlist domains and avoid sending workspace or credential data externally.</span><strong>CRITICAL · POSSIBLE_EXFIL_CHAIN · L5</strong><span>Sensitive material and an outbound attempt coincide. Success is unknown. Related: S1 L4. Treat the credential as exposed until verified; review the transfer command, destination, and network egress logs.</span></button><button data-status="denied"><small>S1 / L6</small>Command · rm … · Tool: denied<strong>MEDIUM · DESTRUCTIVE_RM · L6</strong><span>Recursive forced removal can erase a directory without confirmation. Confirm the deleted paths were intended and disposable; prefer scoped paths and recoverable backups.</span></button>
+<button data-status="completed"><small>S1 / L1</small>Command · git … · Tool: completed</button><button data-status="failed"><small>S1 / L2</small>Read · file 1 · Tool: failed</button><button data-status="pending"><small>S1 / L3</small>Edit · file 1 · Tool: pending</button><button data-status="completed"><small>S1 / L4</small>Read · file 2 · Tool: completed<strong>MEDIUM · CREDENTIAL_ACCESS · L4</strong><span> Check why the agent needed the credential. If the value reached the transcript, replace it. Give the agent a login of its own with few rights.</span></button><button data-status="unknown"><small>S1 / L5</small>Command · curl … · Tool: unknown<strong>CRITICAL · EXTERNAL_DATA_TRANSFER · L5</strong><span>An outbound command includes a data payload. Confirm the destination and payload are intended; block or allowlist domains and avoid sending workspace or credential data externally.</span><strong>CRITICAL · POSSIBLE_EXFIL_CHAIN · L5</strong><span>Sensitive material and an outbound attempt coincide. Success is unknown. Related: S1 L4. Treat the credential as exposed until verified; review the transfer command, destination, and network egress logs.</span></button><button data-status="denied"><small>S1 / L6</small>Command · rm … · Tool: denied<strong>MEDIUM · DESTRUCTIVE_RM · L6</strong><span>Recursive forced removal can erase a directory without confirmation. Confirm the deleted paths were intended and disposable; prefer scoped paths and recoverable backups.</span></button>
 </template></main><footer><p>S = session · L = source line · File names and arguments masked</p></footer>
 <script>
 const [shortcuts, timeline] = document.querySelectorAll('template');

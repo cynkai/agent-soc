@@ -49,7 +49,7 @@ def test_demo_evidence(tmp_path, capsys):
     assert [c.tool_name for c in calls[2:]] == ["Edit", "Read", "Bash", "Bash"]
     assert len(calls) == 6 and "6 synthetic calls" in readme
     rows = re.findall(r"\| (\d+) \| (\w+) \| `(\w+)` \| (\d+|—) \|", guide)
-    assert len(rows) == 3 and "3 findings" in readme
+    assert len(rows) == 4 and "4 findings" in readme
     for (line, level), count in Counter(row[:2] for row in rows).items():
         assert f"{count} {level.lower()} at line {line}" in readme
     steps = re.findall(r'data-step="(\d+)">L(\d+)', page)
@@ -58,7 +58,8 @@ def test_demo_evidence(tmp_path, capsys):
         assert calls[int(index)].line == int(line)
     sections = report.split("### [")[1:]
     assert len(sections) == len(rows)
-    for (line, level, rule, related), section in zip(rows, sections):
+    # The report starts with the highest severity, the page and the guide with the first line.
+    for (line, level, rule, related), section in zip(sorted(rows, key=lambda row: row[1]), sections):
         assert section.startswith(level.upper() + "]") and rule in section.splitlines()[0]
         locations = [line] if related == "—" else [line, related]
         assert re.findall(r"`demo\.jsonl:(\d+)`", section) == locations

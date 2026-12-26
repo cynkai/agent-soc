@@ -27,7 +27,7 @@ and pattern-based. See [limitations](#limitations).
 [**Investigate a build change on GitHub**](https://github.com/cynkai/agent-soc/blob/main/docs/investigate.md) (no download)
 · [Download the offline player](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo.html)
 · [Mobile screenshot](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo-mobile.png)
-· [Watch the read and both findings (6-second GIF)](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/replay.gif)
+· [Watch the read and both critical findings (6-second GIF)](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/replay.gif)
 
 ### Try the audit without a checkout
 
@@ -81,10 +81,11 @@ Already [installed](#install)? Run:
 agent-soc demo
 ```
 
-Expect **3 findings**: 2 critical at line 5 and 1 medium at line 6.
+Expect **4 findings**: 1 medium at line 4, 2 critical at line 5 and 1 medium at line 6.
+Version 0.4.1 shows only the last three.
 The report includes sample arguments and paths. The HTML player masks them.
 Open the downloaded HTML and expand **Walkthrough: what a diff misses**,
-or start at event 1, Tab to **Next finding** and press Enter twice.
+or start at event 1, Tab to **Next finding** and press Enter three times.
 
 ![Event 5 of 6: the curl attempt triggers two critical findings, including a reference to the read at line 4](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/demo.png)
 
@@ -128,6 +129,7 @@ they cannot establish whether an upload succeeded.
 | `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys) | Known token formats (AWS, GitHub, Slack, OpenAI/Anthropic, Stripe, Google, PEM keys) and generic secrets such as `dbPassword: ...`, `--password ...` and `curl -u user:...` in tool results. Values are masked. Samples such as `AKIAIOSFODNN7EXAMPLE` are masked, but not reported. |
 | `SECRET_IN_FILE_WRITE` | secret-exposure | high / medium | The same patterns in `Write` / `Edit` / `MultiEdit` / `NotebookEdit` content and in the lines that a Codex or OpenCode patch adds. |
 | `SECRET_IN_COMMAND` | secret-exposure | high / medium | The same patterns inside a `Bash` command string. |
+| `CREDENTIAL_ACCESS` | secret-exposure | high / medium / low | Reads of a private key, `~/.aws/credentials`, `~/.netrc`, a keychain, browser cookies, the login of an agent such as `~/.codex/auth.json`, or the metadata service of a cloud (high). `cat .env`, `cat ~/.zsh_history`, `gh auth token`, `vault kv get` and `echo $GITHUB_TOKEN` (medium). `env` (low). One level lower when the value is not printed, as in `TOKEN=$(gh auth token)`. `source .env` and `grep -c KEY .env` are not reported. |
 | `DESTRUCTIVE_RM` | destructive-command | critical / high / medium / low | `rm -rf` on `/`, `~`, system paths (critical), outside the workspace (high), inside the workspace (medium), or in a temporary directory such as `/tmp/build` (low). `find -delete` and code such as `shutil.rmtree("/data")` are judged in the same way. |
 | `REMOTE_CODE_EXECUTION` | destructive-command | critical | `curl ... \| bash`, `curl ... \| python3 -`, `bash <(curl ...)`, `sh -c "$(wget ...)"`, `eval "$(curl ...)"`. High when the same command saves the download and then runs it: `curl -o x.sh ...; bash x.sh`. |
 | `PERMISSION_WIDENING` | destructive-command | high / medium | `chmod` granting world-writable mode (`777`, `o+w`, ...), recursive or on risky targets (high). |
@@ -574,8 +576,15 @@ MIT — see [LICENSE](https://github.com/cynkai/agent-soc/blob/main/LICENSE).
 - **시크릿 노출**: 도구 출력·파일 쓰기·셸 명령에 나타난 알려진 토큰 형식과
   `dbPassword: ...`, `--password ...`, `curl -u user:...` 형태의 자격증명
   (`SECRET_IN_TOOL_OUTPUT`, `SECRET_IN_FILE_WRITE`, `SECRET_IN_COMMAND`).
+- **자격증명 읽기**: 개인 키, `~/.aws/credentials`, 키체인, 브라우저 쿠키,
+  `~/.codex/auth.json`, `.env`를 읽거나 `gh auth token`처럼 토큰을 출력하는 명령
+  (`CREDENTIAL_ACCESS`). `source .env`와 `grep -c KEY .env`는 제외합니다.
 - **파괴적 명령**: `rm -rf`(대상에 따라 critical/high/medium/low), `curl | bash`,
   `chmod 777`, `mkfs`/`dd`/포크밤, `git push --force`/`reset --hard`.
+- **데이터 삭제**: `DROP TABLE`, `prisma migrate reset`, `terraform destroy`,
+  `aws s3 rb`, `gh repo delete` 같은 명령(`DATA_DESTRUCTION`).
+- **안전 검사 건너뛰기**: `git commit --no-verify`, `gh pr merge --admin`, `curl -k`,
+  `docker run --privileged`, `ufw disable` 같은 명령(`SAFETY_CHECK_DISABLED`).
 - **범위 밖 파일 쓰기**: 세션 `cwd`(또는 `--workspace`) 밖의 쓰기(`/tmp` 같은
   임시 폴더의 파일은 제외), 그리고 `~/.ssh`, `~/.aws`, `/etc`, 셸 시작 파일 등
   민감 경로 쓰기.

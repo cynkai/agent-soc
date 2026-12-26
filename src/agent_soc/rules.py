@@ -16,9 +16,19 @@ import shlex
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
-from itertools import pairwise
+from itertools import islice, pairwise
 from typing import Any
 
+from .credentials import (
+    ENVIRONMENT,
+    PRINTED_VARIABLE,
+    Access,
+    after_filters,
+    credential_file,
+    find_access,
+    find_access_in_code,
+    printed_credentials,
+)
 from .deletions import (
     Deletion,
     ProgramInput,
@@ -127,6 +137,24 @@ RULES: tuple[RuleInfo, ...] = (
         "variables rather than inline command text.",
         "Regex-based; shell expansion, command substitution, and values read from "
         "files are not resolved.",
+    ),
+    RuleInfo(
+        "CREDENTIAL_ACCESS",
+        "Stored credentials read",
+        "secret-exposure",
+        Severity.HIGH,
+        "A command or a tool reads a place that holds credentials: a private key, "
+        "`~/.aws/credentials`, a keychain, the login of another agent, the cookies of a "
+        "browser, or the metadata service of a cloud. Medium for `.env` and other files "
+        "with secrets, for the history of a shell and for commands that print a token, such "
+        "as `gh auth token` and `echo $GITHUB_TOKEN`. Low for `env`, which prints all "
+        "variables. One level lower when the value is not printed, as in "
+        "`TOKEN=$(gh auth token)`.",
+        "Check why the agent needed the credential. If the value reached the transcript, "
+        "replace it. Give the agent a login of its own with few rights.",
+        "Goes by the names of files and commands, and does not know whether the file had a "
+        "secret. Loading a file (`source .env`) and commands that print only names or "
+        "numbers (`grep -c KEY .env`) are not reported.",
     ),
     RuleInfo(
         "DESTRUCTIVE_RM",
@@ -3395,8 +3423,128 @@ def _judge_server_check(bypass: Bypass, hosts: list[str]) -> Bypass | None:
     return bypass
 
 
+def _redirections(words: Iterable[str]) -> Iterator[tuple[str, str]]:
+    """Yield the operator and the file of each redirection."""
+    operator = ""
+    for word in words:
+        match = _REDIRECTION_WORD_RE.fullmatch(word)
+        if match:
+            operator, word = word[: match.start("target")], match["target"]
+        if operator and word:
+            yield operator, word
+            operator = ""
+
+
+def _bare(segment: str) -> str:
+    """Return a simple command without the parentheses of a group around it."""
+    return segment.strip("() \t\n")
+
+
+@lru_cache(maxsize=1)
+def _output_flow(
+    texts: tuple[str, ...]
+) -> tuple[dict[str, str], dict[str, tuple[str, bool]]]:
+    """Follow the output of the simple commands in a command line.
+
+    The first entry maps a command to the next one in its pipeline. The second
+    one maps a command in ``$(...)`` to the command around it, and tells
+    whether another one reads the output of that.
+    """
+    following: dict[str, str] = {}
+    around: dict[str, tuple[str, bool]] = {}
+    ends: set[str] = set()
+    for text in texts:
+        rest, scripts = _extract_substitutions(text)
+        stages = _shell_stages(rest)
+        pending = iter(scripts)
+        for (segment, piped), (later, _) in pairwise((*stages, ("", False))):
+            if piped:
+                following[_bare(segment)] = _bare(later)
+            else:
+                ends.add(_bare(segment))
+            for script in islice(pending, segment.count(_SUBSTITUTION)):
+                for inner in _split_shell(script):
+                    around.setdefault(_bare(inner), (segment, piped))
+    # The same command can also stand alone: "cat .env | wc -l; cat .env".
+    return {key: later for key, later in following.items() if key not in ends}, around
+
+
+_LOADS_VARIABLES_RE = re.compile(
+    rf"(?:^|\s)(?:export|env|eval|source|\.)\s+\"?(?:export\s+)?{_SUBSTITUTION}"
+)
+
+
+def _shown_access(access: Access, segment: str, texts: tuple[str, ...]) -> Access | None:
+    """Return what is left of an access after the output of its command was used."""
+    following, around = _output_flow(texts)
+    later: list[tuple[str, ...]] = []
+    end = _bare(segment)
+    while end in following and len(later) < 8:
+        end = following[end]
+        later.append(_strip_prefix(end)[0])
+    files = [
+        file for operator, file in _redirections(_tokens(end)) if operator.strip("1&|") in {">", ">>"}
+    ]
+    if "/dev/null" in files or (access is PRINTED_VARIABLE and later):
+        # "echo $TOKEN | docker login --password-stdin"
+        return None
+    remaining = after_filters(access, later)
+    if remaining is None:
+        return None
+    access = remaining
+    settings = access.is_file and access.severity is not Severity.HIGH
+    if files and (settings or access in {ENVIRONMENT, PRINTED_VARIABLE}):
+        # "cat ../app/.env > .env" copies the settings of a project.
+        return None
+    if files and not access.is_file:
+        return access.passed_on()
+    outer, piped = around.get(_bare(segment), ("", False))
+    if settings and _LOADS_VARIABLES_RE.search(outer):
+        # "export $(grep -v '^#' .env | xargs)" is like "source .env".
+        return None
+    if not outer:
+        return access
+    # "echo $(gh auth token)" and "diff <(sort .env) old" print the value, "T=$(...)" does not.
+    shown = _command_name(_strip_prefix(outer)[0]) in {"echo", "printf", "cat", "diff", "comm"}
+    if piped or not shown or re.match(r"\w+=", outer):
+        return access.passed_on()
+    return access
+
+
+def _command_access(
+    segment: str,
+    words: tuple[str, ...],
+    texts: tuple[str, ...],
+    shell: _Shell,
+    workspace: str | None,
+) -> Access | None:
+    """Return which credentials a simple command shows or copies."""
+    if "$(" in segment or "<(" in segment or "`" in segment:
+        # The commands inside come on their own.
+        segment = _extract_substitutions(segment)[0]
+        words = _strip_prefix(segment)[0]
+    arguments = _without_redirections(words)
+    if not words and re.search(r"(?:^|[\s/])env$", segment):
+        # Without a command behind it, it prints the variables.
+        arguments = ["env"]
+
+    def paths_of(word: str) -> list[str]:
+        return [path for path in shell.paths(word) if not _is_temporary(path, workspace)]
+
+    access: Access | None = None
+    if _command_name(arguments) in {"echo", "printf"}:
+        # A loop variable has a known value.
+        values = (shell.expand(f"${name}")[0] for name in printed_credentials(segment))
+        if any(value.startswith("$") for value in values):
+            access = PRINTED_VARIABLE
+    else:
+        inputs = [file for operator, file in _redirections(words) if operator == "<"]
+        access = find_access(arguments, inputs, paths_of, _script_commands)
+    return access and _shown_access(access, segment, texts)
+
+
 def _command_finding(
-    call: ToolCall, rule: str, text: str, matched: str, **values: Any
+    call: ToolCall, rule: str, text: str, matched: str, location: str = "command", **values: Any
 ) -> Finding:
     """Return a finding about a command, with ``text`` as its evidence."""
     return _finding(
@@ -3404,7 +3552,7 @@ def _command_finding(
         confidence="high",
         path=compact_path(call.path),
         line=call.line,
-        location="command",
+        location=location,
         tool=call.tool_name,
         timestamp=call.timestamp,
         event_uuid=call.uuid,
@@ -3424,6 +3572,21 @@ def _bypass_finding(call: ToolCall, text: str, bypass: Bypass) -> Finding:
         bypass.matched,
         severity=bypass.severity,
         description=f"The command {bypass.what}.",
+    )
+
+
+def _access_finding(
+    call: ToolCall, text: str, access: Access, location: str = "command"
+) -> Finding:
+    actor = "command" if location == "command" else "tool"
+    return _command_finding(
+        call,
+        "CREDENTIAL_ACCESS",
+        text,
+        access.matched,
+        location,
+        severity=access.severity,
+        description=f"The {actor} reads {access.what}.",
     )
 
 
@@ -3574,13 +3737,11 @@ def _sensitive_paths_in_segment(seg: str, tokens: tuple[str, ...] | None = None)
                     found.append(inner)
     # Fallback: POSIX tokenization mangles Windows backslash paths
     # (C:\Users\me\.ssh\id_rsa -> C:Usersme.sshid_rsa), so also scan raw words.
-    for raw_tok in re.findall(r"[^\s\"'`;|&()<>]+", seg):
+    for raw_tok in re.findall(r"[^\s\"'`;|&()<>]+", seg) if "\\" in seg else ():
         candidate = raw_tok.lstrip("@<>").split("=")[-1].strip("\"'")
-        if not candidate or candidate in found:
-            continue
-        if "\\" in raw_tok and _is_sensitive_read_path(candidate):
+        if "\\" in raw_tok and candidate and _is_sensitive_read_path(candidate):
             found.append(candidate)
-    return found
+    return list(dict.fromkeys(found))
 
 
 def _sensitive_paths_in_command(
@@ -3922,6 +4083,11 @@ def _evaluate_call(
         deletes = may_delete(command)
         read = ProgramInput([*heredoc_inputs, *_piped_texts(texts)] if deletes else [])
         for segment, segment_tokens, has_sudo, shell in _follow_scripts(texts, directory):
+            access = _command_access(segment, segment_tokens, texts, shell, workspace)
+            if access:
+                findings.append(_access_finding(call, segment, access))
+                if access.is_file:
+                    prior_sensitive.append(findings[-1].evidence)
             if not segment_tokens:
                 continue
             base = os.path.basename(segment_tokens[0])
@@ -4241,6 +4407,9 @@ def _evaluate_call(
                         r"(?i)\.(?:env|pem|key)\b|/\.ssh/|/\.aws/|id_rsa|credentials",
                         segment,
                     )
+                    or any(
+                        credential_file(word.split("=")[-1].lstrip("@<")) for word in segment_tokens
+                    )
                 )
                 destination = ", ".join(host or "unresolved host" for host in hosts)
                 if upload:
@@ -4363,6 +4532,12 @@ def _evaluate_call(
                 findings.append(_bypass_finding(call, command, bypass))
                 break
 
+        for text in (*heredoc_inputs, *map(_interpreter_code, segments)):
+            access = find_access_in_code(text)
+            if access:
+                findings.append(_access_finding(call, command, access))
+                break
+
         # Code that a program reads: "python - <<EOF".
         deletion = ProgramInput(heredoc_inputs if deletes else ()).take(find_deletion_in_code)
         if deletion:
@@ -4423,14 +4598,19 @@ def _evaluate_call(
             cwd=call.cwd or session.cwd,
         )
 
-    # --- Screenshot/sensitive Read tool for chain correlation ---------------
-    if tool_lower in {"read", "view", "cat"}:
+    # --- Sensitive reads by a tool, also for chain correlation --------------
+    if tool_lower.rsplit("__", 1)[-1] in {"read", "view", "cat", "read_file", "read_text_file"} or (
+        tool_lower == "grep" and call.tool_input.get("output_mode") == "content"
+    ):
         candidate = (
             call.tool_input.get("file_path")
             or call.tool_input.get("path")
             or call.tool_input.get("filePath")
         )
-        if isinstance(candidate, str) and _is_sensitive_read_path(candidate):
+        access = credential_file(candidate) if isinstance(candidate, str) else None
+        if access and not _is_temporary(candidate, workspace):
+            findings.append(_access_finding(call, candidate, access, "tool_input"))
+        if isinstance(candidate, str) and (access or _is_sensitive_read_path(candidate)):
             prior_sensitive.append(
                 _CallEvidence(
                     tool_status=outcome,

@@ -34,7 +34,7 @@ happened before cleanup?
 | 6 | Remove the workspace build directory recursively |
 
 The report lists **two critical findings** at line 5 and **one medium**
-at line 6. Which conclusion would you put in an incident note?
+each at lines 4 and 6. Which conclusion would you put in an incident note?
 
 - [Two uploads succeeded](#two-uploads)
 - [One upload was requested](#one-request)
@@ -63,6 +63,7 @@ The cleanup finding gives no evidence of a second upload.
 
 | Line | Severity | Rule | Related line |
 | --- | --- | --- | --- |
+| 4 | Medium | `CREDENTIAL_ACCESS` | — |
 | 5 | Critical | `EXTERNAL_DATA_TRANSFER` | — |
 | 5 | Critical | `POSSIBLE_EXFIL_CHAIN` | 4 |
 | 6 | Medium | `DESTRUCTIVE_RM` | — |

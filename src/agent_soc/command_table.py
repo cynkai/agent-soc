@@ -11,9 +11,10 @@ An option without a value also stands for ``--option=value``.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import lru_cache
 
 from .models import Severity
 
@@ -107,3 +108,45 @@ class CommandTable:
             if not names and (option or not line.options):
                 return KnownCommand(line.what, label(*found, option or ""), line.severity)
         return None
+
+
+# "docker exec git git": the name of the container and the program.
+_MAX_PROGRAMS = 4
+# The words after these are code or arguments, but no script for a shell.
+_INTERPRETERS = frozenset({"python", "php", "ruby", "node", "deno", "tsx", "bun"})
+
+
+@lru_cache(maxsize=8)
+def _names_pattern(names: frozenset[str]) -> re.Pattern[str]:
+    return re.compile(rf"(?<![\w-])(?:{'|'.join(map(re.escape, sorted(names)))})(?![\w-])", re.I)
+
+
+def launched_commands(
+    words: Sequence[str],
+    names: frozenset[str],
+    commands_of: Callable[[str], Iterable[Sequence[str]]],
+    depth: int = 0,
+) -> Iterator[tuple[str, Sequence[str], int]]:
+    """Yield the programs in ``names`` that a simple command runs.
+
+    Each comes with the words after it and its position. It may stand behind
+    others: ``npx husky uninstall``, ``docker exec db cat .env``. ``commands_of``
+    splits a script, such as the last word of ``ssh host "sudo ufw disable"``.
+    """
+    first = program_name(words[0]) if words else ""
+    found = 0
+    for index, word in enumerate(words[: MAX_WORDS if first in LAUNCHERS else 1]):
+        program = program_name(word)
+        if program in names:
+            if found < _MAX_PROGRAMS:
+                found += 1
+                yield program, words[index + 1 :], index
+        elif (
+            index
+            and depth < 3
+            and " " in word
+            and first not in _INTERPRETERS
+            and _names_pattern(names).search(word)
+        ):
+            for command in commands_of(word):
+                yield from launched_commands(command, names, commands_of, depth + 1)
