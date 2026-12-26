@@ -257,6 +257,43 @@ def _md_block(text: object) -> list[str]:
     return [f"{fence}text", value, fence]
 
 
+_KNOWN_TOOL_OUTCOMES = ("completed", "failed", "denied", "pending", "unknown")
+
+
+def _strip_tool_status_suffix(title: str) -> str:
+    for outcome in _KNOWN_TOOL_OUTCOMES:
+        suffix = f" [tool: {outcome}]"
+        if title.endswith(suffix):
+            return title[: -len(suffix)]
+    return title
+
+
+def _findings_by_rule_rows(findings: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for finding in findings:
+        severity = str(finding.get("severity", ""))
+        rule = str(finding.get("rule", ""))
+        key = (severity, rule)
+        if key not in groups:
+            evidence = finding.get("evidence") or {}
+            transcript = evidence.get("transcript") or ""
+            line = evidence.get("line", "")
+            groups[key] = {
+                "severity": severity,
+                "rule": rule,
+                "title": _strip_tool_status_suffix(str(finding.get("title", ""))),
+                "count": 0,
+                "first_evidence": f"{transcript}:{line}",
+                "_rank": -Severity.parse(severity).rank,
+            }
+        groups[key]["count"] += 1
+    rows = list(groups.values())
+    rows.sort(key=lambda row: (row["_rank"], -int(row["count"]), str(row["rule"])))
+    for row in rows:
+        row.pop("_rank", None)
+    return rows
+
+
 def report_to_markdown(report: dict[str, Any]) -> str:
     lines: list[str] = []
     tool = report["tool"]
@@ -292,6 +329,29 @@ def report_to_markdown(report: dict[str, Any]) -> str:
     for sev in ("critical", "high", "medium", "low", "info"):
         lines.append(f"| {sev} | {summary['by_severity'].get(sev, 0)} |")
     lines.append("")
+
+    findings = report.get("findings") or []
+    if findings:
+        lines.append("### Findings by rule")
+        lines.append("")
+        lines.append("| Severity | Rule | Title | Count | First evidence |")
+        lines.append("| --- | --- | --- | --- | --- |")
+        for row in _findings_by_rule_rows(findings):
+            severity = mask_credentials(str(row["severity"]))
+            rule = mask_credentials(str(row["rule"]))
+            title = mask_credentials(str(row["title"]))
+            count = mask_credentials(str(row["count"]))
+            first_evidence = mask_credentials(str(row["first_evidence"]))
+            lines.append(
+                "| {} | {} | {} | {} | {} |".format(
+                    _md_escape(severity),
+                    _md_table_code(rule),
+                    _md_escape(title),
+                    _md_escape(count),
+                    _md_table_code(first_evidence),
+                )
+            )
+        lines.append("")
 
     lines.append("## Sessions")
     lines.append("")
