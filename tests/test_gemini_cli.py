@@ -8,7 +8,7 @@ import pytest
 from agent_soc.catalog import discover_latest, list_sessions
 from agent_soc.cli import main
 from agent_soc.completion import SHELLS, completion_for
-from agent_soc.engine import ScanDiagnostics, analyze
+from agent_soc.engine import ScanDiagnostics, analyze, expand_inputs
 from agent_soc.mcp_server import call_tool
 from agent_soc.parsers import bounded
 
@@ -143,3 +143,44 @@ def test_bad_record_between_calls(tmp_path):
     diag = ScanDiagnostics()
     _, findings, warnings = analyze([path], diagnostics=diag)
     assert warnings and diag.partial_records and "DESTRUCTIVE_RM" in {f.rule for f in findings}
+
+
+def test_folder_scan_ignores_unrelated_json(tmp_path, capsys):
+    path = write(tmp_path / "session-a.jsonl", message(tool("1", "run_shell_command", command="pwd")))
+    unrelated = tmp_path / "session-web.json"
+    for content in (b'{"user":"x"}', b'[]', b'{"sessionId":"x","user":"y"}', b'{"user":', b'not json'):
+        unrelated.write_bytes(content)
+        assert expand_inputs([str(tmp_path)]) == [path]
+        assert main(["scan", str(tmp_path), "--quiet", "--no-config"]) == 0
+        assert "Incomplete audit" not in capsys.readouterr().err
+        assert expand_inputs([str(unrelated)]) == [unrelated]
+        assert main(["scan", str(unrelated), "--quiet", "--no-config"]) == 1
+        capsys.readouterr()
+    path.unlink()
+    with pytest.raises(FileNotFoundError, match="no supported transcripts"):
+        expand_inputs([str(tmp_path)])
+
+
+@pytest.mark.parametrize("size", [0, 1, 8, 40, 150, -1])
+def test_folder_scan_reports_damaged_recording(tmp_path, capsys, size):
+    document = json.dumps(dict(META, messages=[message()]), indent=2).encode()
+    path = tmp_path / "session-a.json"
+    path.write_bytes(document[:size])
+    assert expand_inputs([str(tmp_path)]) == [path]
+    assert main(["scan", str(tmp_path), "--quiet", "--no-config"]) == 1
+
+
+def test_folder_scan_reports_oversized_recording(tmp_path, monkeypatch):
+    path = tmp_path / "session-a.json"
+    path.write_text(json.dumps(dict(META, messages=[message()], padding="x" * 500)))
+    monkeypatch.setattr(bounded, "MAX_LINE_BYTES", 240)
+    diag = ScanDiagnostics()
+    analyze(expand_inputs([str(tmp_path)]), diagnostics=diag)
+    assert diag.read_limit and diag.skipped_files == 1
+
+
+def test_formats_message(tmp_path, capsys):
+    path = tmp_path / "session-a.json"
+    path.write_text("{}")
+    assert main(["scan", str(path), "--no-config"]) == 1
+    assert "Gemini CLI" in capsys.readouterr().err

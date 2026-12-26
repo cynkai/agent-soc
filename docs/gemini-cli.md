@@ -17,6 +17,10 @@ under `~/.gemini/tmp/<project>/chats/` for `session-*.json` and
 `session-*.jsonl`, including nested subagent JSONL recordings under a
 parent session ID. Pass renamed recordings directly to scan.
 
+A folder scan ignores a `session-*.json` file that is clearly not a Gemini
+recording. It still reports a damaged or oversized recording, and any file
+that you name directly.
+
 ## Recording formats and limits
 
 The parser follows the [v0.25.0 writer and types](https://github.com/google-gemini/gemini-cli/blob/v0.25.0/packages/core/src/services/chatRecordingService.ts)

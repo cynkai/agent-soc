@@ -431,7 +431,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             print(LIMIT_WARNING + " exceeded.", file=sys.stderr)
         print("agent-soc: no supported transcripts could be parsed", file=sys.stderr)
         print("Check for empty or malformed input. Use readable Claude Code or Codex "
-              "JSONL (.jsonl or .jsonl.zst) or an OpenCode SQLite database "
+              "JSONL (.jsonl or .jsonl.zst), Gemini CLI JSON or JSONL, or an OpenCode SQLite database "
               "with session and part tables.", file=sys.stderr)
         return EXIT_ERROR
 
