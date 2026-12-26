@@ -107,7 +107,8 @@ pytest runs only check the links offline.
 
 </details>
 
-After installation: `agent-soc replay session.jsonl -o incident.html`.
+After installation: `agent-soc replay session.jsonl -o incident.html`, or
+`agent-soc replay --latest -o incident.html` for the newest session.
 Use a new output path. The player groups sessions in parser order, advances
 after 1 second (6.5 seconds on flagged calls) and uses default rules.
 Seeking pauses playback. File numbers reset per
@@ -157,7 +158,7 @@ uvx --from agent-soc agent-soc --version
 python -m pip install .
 
 # Or directly from GitHub
-python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.4.0"
+python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.4.1"
 
 # Verify
 agent-soc --version
@@ -321,7 +322,7 @@ publishes aggregate counts only:
   with:
     fetch-depth: 0
     persist-credentials: false
-- uses: cynkai/agent-soc@v0.4.0
+- uses: cynkai/agent-soc@v0.4.1
   with:
     fail-on: high
 ```
@@ -335,6 +336,10 @@ and limitations.
 Because `scan` returns exit code `2` when findings meet `--fail-on`, it can be
 wired into scripts, git hooks, or CI. The repository's own CI runs the clean
 fixture expecting exit `0` and the suspicious fixture expecting exit `2`.
+
+To audit each Claude Code session when it ends, add `agent-soc hook` as a
+`SessionEnd` hook. It prints one line when there are findings of high or critical
+severity. See [Claude Code hook](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md).
 
 ## Policy configuration
 
@@ -411,7 +416,8 @@ agent-soc scan <transcript> --baseline baseline.json --fail-on high
 
 The baseline stores deterministic fingerprints and non-secret scope metadata
 (rule, transcript, line, location, matched label). It never stores excerpts or
-raw secret values.
+raw secret values. A known finding stays suppressed when its session grows or
+moves to another folder.
 
 ## How it works
 
@@ -516,7 +522,7 @@ data are committed.
 Competitive research, the gap this project targets, transcript format notes,
 and distribution rationale live in [`docs/RESEARCH.md`](https://github.com/cynkai/agent-soc/blob/main/docs/RESEARCH.md).
 
-Download [v0.4.0](https://github.com/cynkai/agent-soc/releases/tag/v0.4.0). See the release runbook in
+Download [v0.4.1](https://github.com/cynkai/agent-soc/releases/tag/v0.4.1). See the release runbook in
 [`docs/releasing.md`](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md).
 
 ## License
@@ -557,6 +563,7 @@ python -m pip install agent-soc
 agent-soc scan --latest                 # 가장 최근 Claude Code 세션 감사 (Markdown)
 agent-soc scan <transcript.jsonl> --json report.json --md report.md
 agent-soc scan <transcript.jsonl> --quiet --fail-on high   # high 이상이면 exit 2
+agent-soc replay --latest -o replay.html  # 가장 최근 세션을 오프라인 HTML로 재생
 agent-soc sessions --limit 10           # 로컬 세션 목록 (메타데이터만)
 agent-soc rules                         # 규칙과 한계 설명
 agent-soc mcp                           # 로컬 stdio MCP 서버
@@ -565,6 +572,9 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
 
 ### 에이전트 연동
 
+- **Claude Code 훅**: `agent-soc hook`을 `SessionEnd` 훅으로 등록하면 세션이 끝날
+  때마다 감사하고, high 이상이 있으면 한 줄로 알려 줍니다
+  ([설정 방법](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md)).
 - **스킬**: `skills/agent-soc/SKILL.md`를 에이전트 스킬 디렉터리(예:
   `~/.claude/skills/agent-soc`)에 복사하거나 심볼릭 링크합니다.
 - **MCP**: `agent-soc mcp`를 stdio MCP 서버로 등록하면 `scan_transcript`,
