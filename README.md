@@ -125,7 +125,7 @@ they cannot establish whether an upload succeeded.
 
 | Rule | Category | Default severity | Evidence |
 | --- | --- | --- | --- |
-| `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys) | Known token formats (AWS, GitHub, Slack, OpenAI/Anthropic, Stripe, Google, PEM keys) and generic secrets such as `dbPassword: ...`, `--password ...` and `curl -u user:...` in tool results. Values are masked. |
+| `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys) | Known token formats (AWS, GitHub, Slack, OpenAI/Anthropic, Stripe, Google, PEM keys) and generic secrets such as `dbPassword: ...`, `--password ...` and `curl -u user:...` in tool results. Values are masked. Samples such as `AKIAIOSFODNN7EXAMPLE` are masked, but not reported. |
 | `SECRET_IN_FILE_WRITE` | secret-exposure | high / medium | The same patterns in `Write` / `Edit` / `MultiEdit` / `NotebookEdit` content and in the lines that a Codex or OpenCode patch adds. |
 | `SECRET_IN_COMMAND` | secret-exposure | high / medium | The same patterns inside a `Bash` command string. |
 | `DESTRUCTIVE_RM` | destructive-command | critical / high / medium / low | `rm -rf` on `/`, `~`, system paths (critical), outside the workspace (high), inside the workspace (medium), or in a temporary directory such as `/tmp/build` (low). |
@@ -475,13 +475,14 @@ Read these before relying on a report:
 
 - **Pattern-based secrets only.** Known credential prefixes, fields and options
   whose name says that they hold a credential, such as `dbPassword`,
-  `--api-key` or `curl -u user:...`, are detected; novel formats, other names,
-  partial values, encoded secrets, and secrets inside binaries are missed. So are
-  passwords that directly follow a short option, as in `mysql -p...`. A field whose
-  value reads as code, a path or a message, such as `token = getToken()`, is not
-  reported, so a token or password that consists of words can be missed. A string
-  inside such code, as in `token = os.getenv("API_TOKEN", "...")`, is reported
-  only if it looks random.
+  `--api-key` or `curl -u user:...`, and the password options of common commands,
+  such as `sshpass -p` and `mysql -p...`, are detected; novel formats, other names,
+  partial values, encoded secrets, and secrets inside binaries are missed. A value
+  that reads as code, a path, a message or a sample, such as `token = getToken()`
+  or `Authorization: Bearer test-token`, is not reported, so a token or password
+  that consists of words can be missed. A string inside such code, as in
+  `token = os.getenv("API_TOKEN", "...")`, is reported only if it looks random. A
+  private key is reported if a line of the key follows its first line.
 - **Shell analysis is heuristic.** Commands are split and tokenized, not
   executed or fully parsed. Obfuscation, variables, aliases, scripts,
   subprocesses, interpreters, and non-`Bash` tools can evade detection; benign

@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
 from .models import Severity
-from .stand_ins import is_stand_in, looks_random
+from .stand_ins import is_sample, is_stand_in, looks_random
 
 MAX_EXCERPT = 180
 
@@ -25,6 +25,8 @@ class SecretPattern:
     name: str
     regex: re.Pattern[str]
     severity: Severity
+    # Every match contains one of these. Most texts do not, which is quicker to find out.
+    parts: tuple[str, ...]
 
 
 # Order matters: more specific patterns are listed before broader ones.
@@ -33,11 +35,13 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
         "private_key_block",
         re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"),
         Severity.CRITICAL,
+        ("PRIVATE KEY",),
     ),
     SecretPattern(
         "aws_access_key",
         re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
         Severity.HIGH,
+        ("AKIA", "ASIA"),
     ),
     SecretPattern(
         "github_token",
@@ -45,38 +49,72 @@ SECRET_PATTERNS: tuple[SecretPattern, ...] = (
             r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b"
         ),
         Severity.HIGH,
+        ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
     ),
     SecretPattern(
         "slack_token",
         re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"),
         Severity.HIGH,
+        ("xox",),
     ),
     SecretPattern(
         "anthropic_api_key",
         re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b"),
         Severity.HIGH,
+        ("sk-ant-",),
     ),
     SecretPattern(
         "openai_api_key",
         re.compile(r"\bsk-(?!ant-)(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b"),
         Severity.HIGH,
+        ("sk-",),
     ),
     SecretPattern(
         "stripe_live_key",
         re.compile(r"\b(?:sk|rk)_live_[0-9A-Za-z]{16,}\b"),
         Severity.HIGH,
+        ("k_live_",),
     ),
     SecretPattern(
         "google_api_key",
         re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
         Severity.HIGH,
+        ("AIza",),
     ),
     SecretPattern(
         "jwt",
         re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
         Severity.HIGH,
+        ("eyJ",),
     ),
 )
+
+# A line of a private key, but not a path or a hash.
+_KEY_LINE_RE = re.compile(
+    r"(?=[^\s\d]*\d)(?=[^\sa-z]*[a-z])(?=[^\sA-Z]*[A-Z])(?!(?:[\w+]*/){4})[A-Za-z0-9+/]{40}"
+)
+# The address of a file for which GitHub made a token that is of no other use.
+_FILE_ADDRESS_RE = re.compile(r"\.githubusercontent\.com/\S*[?&]jwt=$")
+# The token of https://jwt.io, without its header.
+_SAMPLE_JWT = ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lI"
+_SAMPLE_RE = re.compile(r"(?i)example|placeholder|changeme|your[_-]|dummy|sample|redacted|x{6}")
+
+
+def _is_sample_match(name: str, text: str, start: int, end: int) -> bool:
+    """Tell whether a known format holds a sample or a public value instead of a credential."""
+    value = text[start:end]
+    if name == "private_key_block":  # only its first line, or a body such as "..."
+        return not _KEY_LINE_RE.search(text, end, end + 300)
+    if name == "jwt":
+        return _SAMPLE_JWT in value or bool(_FILE_ADDRESS_RE.search(text, max(0, start - 1500), start))
+    if name == "aws_access_key" and (
+        # A signed address or header shows the ID of the key that signed it.
+        re.match(r"(?:/|%2F)\d{8}(?:/|%2F)", text[end : end + 14])
+        or re.search(r"[?&]AWSAccessKeyId=$", text[max(0, start - 20) : start])
+    ):
+        return True
+    return bool(_SAMPLE_RE.search(value)) or name != "aws_access_key" and is_sample(value)
+
 
 GENERIC_CREDENTIAL_NAME = "generic_credential_assignment"
 # Where a word begins in a name such as `db_password`, `DB-PASSWORD` or `dbPassword`.
@@ -84,10 +122,21 @@ _EDGE = r"(?:(?<![a-z0-9])|(?-i:(?<=[a-z0-9])(?=[A-Z])))"
 # The end of the name of a field. "pass" and "pwd" also end other words, such as "bypass".
 _NAME_END = (
     r"(?=[acempst])(?:passw(?:or)?d|passphrase|secret|token|credentials?"
-    r"|(?:api|access|account|secret|private|encryption|signing|master)[ _-]?key"
+    r"|(?:api|access|account|secret|private|encryption|signing|master)[ _-]?key(?:[_-]?base)?"
     rf"|{_EDGE}(?:pass|pwd))(?:[_-]?\d{{1,2}})?"
 )
-_FIELD_RE = re.compile(rf"""(?i){_NAME_END}(?:["']\]?)?\s*(?P<separator>[:=])\s*""")
+# A quote, or none. It has backslashes in a string inside another one: `"{\"token\": ...}"`.
+_QUOTE = r"""(?:\\{0,7}["'])?"""
+_FIELD_RE = re.compile(rf"""(?i){_NAME_END}(?:\\{{0,7}}["']\]?)?\s*(?P<separator>[:=])\s*""")
+# The name and the value are two fields, as in `name: DB_PASSWORD, value: ...` and
+# `variable "db_password" { default = ... }`. A few other fields can stand between them.
+_PAIR_RE = re.compile(
+    rf"""(?:name|Name|NAME|key|Key|KEY|variable)(?:(?<=variable)|{_QUOTE}\s{{0,3}}[:=])(?i:\s{{0,3}}{_QUOTE}"""
+    rf"""(?P<name>[\w./-]{{0,100}}?{_NAME_END}){_QUOTE}[\s,{{]{{1,40}}"""
+    rf"""(?:{_QUOTE}\w{{1,30}}{_QUOTE}\s{{0,30}}[:=]\s{{0,3}}"""
+    rf"""(?:\\{{0,7}}["'][^"'\\\r\n]{{0,120}}\\{{0,7}}["']|\w{{1,30}})[\s,]{{1,40}}){{0,3}}"""
+    rf"""{_QUOTE}(?P<value>(?:parameter)?(?:value|default)){_QUOTE}\s*(?P<separator>[:=])\s*)"""
+)
 _NAME_CHARACTERS = string.ascii_letters + string.digits + "_-"
 # A namespace, and tokens that stand for a page or a request. These values are not even masked,
 # so this must not depend on the text in front of the name: excerpts join lines.
@@ -97,45 +146,88 @@ _OTHER_FIELD_RE = re.compile(
     r"|-{0,2}(?:change|lock|creation|(?-i:[Cc]lient(?=T|-))))[_-]?token(?![\w-])"
 )
 
-_STRING = r"""[a-zA-Z@$]{0,2}(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)')"""
-_TYPE = r"[A-Za-z_.&<>\[\]?]{1,60}(?:[ \t]*\|[ \t]*[A-Za-z_]{1,60}){0,3}"
+# The last form is a string inside another one, where "\n" is the end of a line.
+_STRING = (
+    r"""[a-zA-Z@$]{0,2}(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
+    r"""|(?P<slash>\\{1,7})"(?P<escaped>(?:[^"\\\r\n]|(?!(?<!\\)(?P=slash)"|\\+[rn])\\|(?<=\\)")*)(?P=slash)")"""
+)
+_TYPE = r"(?:&'[a-z]{1,10}[ \t]+)?[A-Za-z_.&<>\[\]?]{1,60}(?:[ \t]*\|[ \t]*[A-Za-z_]{1,60}){0,3}"
 # A value is a string or a bare word. A string can have a type in front of it, as in
 # `name: str = "..."`, or another operator than ":" and "=".
 _VALUE_RE = re.compile(
     rf"(?::=|=>?|:(?:[ \t]*{_TYPE}[ \t]*=)?)\s*{_STRING}"
-    r"""|[:=]\s*["']?(?P<bare>[^\s"';,]{8,})"""
+    rf"""|[:=]\s*{_QUOTE}(?P<bare>[^\s"';,]{{8,}})"""
 )
 # The strings of an expression, with their name if they are the value of a key or an
 # argument, and the characters that may end the expression.
 _EXPRESSION_RE = re.compile(
-    r"""(?<![\w\\])(?:(?P<quote>["']?)(?P<name>[\w.-]{1,60})(?P=quote)(?::|\s*=>?)\s*)?"""
+    rf"""(?<![\w\\])(?:(?P<quote>{_QUOTE})(?P<name>[\w.-]{{1,60}})(?P=quote)(?::|\s*=>?)\s*)?"""
     + _STRING
-    + r"""|[ \t]+|["'()\[\]{},;\r\n]"""
+    + r"""|[ \t]+|["'()\[\]{},;\r\n]|\\+[rn]"""
 )
 
+# The argument of a command.
+_ARGUMENT = (
+    r"""(?:"(?P<double>[^\s"-][^"\r\n]*)"(?!:)|'(?P<single>[^\s'-][^'\r\n]*)'(?!:)"""
+    r"""|(?P<bare>[^\s"'`;|&<>()\\-][^\s"'`;|&<>()]*))"""
+)
 # An option of a command and its value, also in a list: `--db-password VALUE`, `-Token "VALUE"`,
 # `"--api-key", "VALUE"` and `-u USER:VALUE`. A match ends before the name, so that a value with
 # an unclosed quote does not hide the next option.
 _OPTION_RE = re.compile(
     rf"""(?i)-(?<![\w-]-)(?=-?(?!-|(?:no|ask|show|reset|with|use)-)(?:(?P<name>[\w-]{{0,60}}?{_NAME_END})"""
     r"""|(?P<user>[a-z]{0,5}u|(?:proxy-)?user))(?:[ \t]+|=(?<=user=)|["'],\s*(?=["']))"""
-    r"""(?:"(?P<double>[^\s"-][^"\r\n]*)"(?!:)|'(?P<single>[^\s'-][^'\r\n]*)'(?!:)"""
-    r"""|(?P<bare>[^\s"'`;|&<>()\\-][^\s"'`;|&<>()]*)))"""
+    rf"""{_ARGUMENT})"""
+)
+# The password behind a short option of some commands, as in `sshpass -p VALUE`, and a value
+# that a command stores under a name, as in `aws configure set aws_secret_access_key VALUE`.
+_WORDS = r"[ \t](?:[^\r\n;|&]{0,200}?[ \t])??"
+_COMMAND_RE = re.compile(
+    rf"""(?:sshpass[ \t]+-p[ \t]*|m(?:ysql|ariadb)[\w-]*{_WORDS}-p(?=[^\s-])"""
+    rf"""|mongo\w*{_WORDS}-p[ \t]+|docker[ \t]+login{_WORDS}-p[ \t]+|redis-cli{_WORDS}-a[ \t]+"""
+    rf"""|curl{_WORDS}-[a-zA-Z]{{0,5}}u[\w.@%+-]{{1,64}}:"""
+    rf"""|config(?:ure)?[ \t]+set[ \t]+[^\s"'=]{{0,100}}?(?i:{_NAME_END})[ \t]+){_ARGUMENT}"""
+)
+# `<password>VALUE</password>`, `<string name="api_key">VALUE</string>` in an Android app, and
+# `<key>API_KEY</key> <string>VALUE</string>` in a property list.
+_ELEMENT_RE = re.compile(
+    rf"""(?i)<(?:key>|\w{{1,20}}\s+name=["'])?(?P<name>[\w.:-]{{0,60}}?{_NAME_END})"""
+    r"""(?:["']|\s[^<>]{0,200}|</key>\s*<string)?>([^<>\s]{8,300})</"""
+)
+# `login NAME password VALUE` in a .netrc file, and `PASSWORD 'VALUE'` in SQL.
+_LITERAL = r"\s+'([^'\r\n]{8,})'"
+_BY = r"(?i:\s+(?:with\s+\S{1,40}\s+)?by)"
+_STATEMENT_RE = re.compile(
+    rf"""login\s+\S{{1,100}}\s+password\s+([^\s"']\S{{7,}})|password{_LITERAL}|PASSWORD{_LITERAL}"""
+    rf"""|identified{_BY}{_LITERAL}|IDENTIFIED{_BY}{_LITERAL}"""
+)
+# A name and a value as arguments, as in `getenv("API_KEY", "VALUE")`.
+_ARGUMENTS_RE = re.compile(
+    rf"""(?i)\((?<=\w\()\s{{0,20}}["'](?P<name>[\w./-]{{0,60}}?{_NAME_END})["'],\s{{0,20}}["']([^\s"']{{12,}})["']"""
 )
 
 _AUTHORIZATION_RE = re.compile(
-    r"""(?i)\b(?:proxy-)?authorization["']?[ \t]*:[ \t]*["']?"""
-    r"(?:basic|bearer)[ \t]+([a-z0-9._~+/-]{8,}=*)"
+    rf"""(?i)\b(?:proxy-)?authorization{_QUOTE}[ \t]*:[ \t]*{_QUOTE}"""
+    r"(?:basic|bearer|token|api-?key)[ \t]+([a-z0-9._~+/-]{8,}=*)"
 )
+# Also in a header with another name.
+_BEARER_RE = re.compile(r"Bearer[ \t]+([A-Za-z0-9._~+/-]{16,}=*)")
 
 
-def _credential_fields(text: str) -> Iterator[tuple[int, int, int]]:
-    """Yield the separator, the name and the value of each credential field."""
+def _credential_fields(text: str) -> Iterator[tuple[int, int, int, str]]:
+    """Yield the separator, the start and the value of each credential field, and a name outside it."""
     for field in _FIELD_RE.finditer(text):
         before = text[max(0, field.start() - 200) : field.start()]
         name = field.start() - len(before) + len(before.rstrip(_NAME_CHARACTERS))
         if not _OTHER_FIELD_RE.match(text, name, field.end() + 1):
-            yield field.start("separator"), name, field.end()
+            yield field.start("separator"), name, field.end(), ""
+
+
+def _credential_pairs(text: str) -> Iterator[tuple[int, int, int, str]]:
+    """Yield the same for each value that has its name in another field."""
+    for pair in _PAIR_RE.finditer(text):
+        if not _OTHER_FIELD_RE.match(text, pair.start("name"), pair.end("name") + 1):
+            yield pair.start("separator"), pair.start("value"), pair.end(), pair["name"]
 
 
 def _strings_in_code(text: str, start: int, spaced: bool) -> Iterator[tuple[int, int, bool]]:
@@ -146,7 +238,7 @@ def _strings_in_code(text: str, start: int, spaced: bool) -> Iterator[tuple[int,
     """
     depth = 0
     for token in _EXPRESSION_RE.finditer(text, start):
-        character = token[0]
+        character = token[0] if token[0][0] != "\\" or token.lastindex else "\n"
         if token.start() > start + 150:
             return
         if token.lastindex:
@@ -182,17 +274,51 @@ def _option_values(text: str) -> Iterator[tuple[int, int, int]]:
         yield name, start, end
 
 
+# The forms of credentials without an operator, and words of which a text has one with each form.
+_FORMS = (
+    (_COMMAND_RE, ("sshpass", "mysql", "mariadb", "mongo", "docker", "redis-cli", "curl", "config")),
+    (_STATEMENT_RE, ("password", "identified")),
+    (_ELEMENT_RE, ("</",)),
+)
+
+
+def _named_values(text: str, lowered: str) -> Iterator[tuple[int, int, int]]:
+    """Yield the name and the value of each credential without an operator in front of it."""
+    yield from _option_values(text)
+    for pattern, words in _FORMS:
+        if not any(word in lowered for word in words):
+            continue
+        for match in pattern.finditer(text):
+            start, end = match.span(match.lastindex)
+            if "name" in pattern.groupindex:
+                name = match.start("name")
+            else:
+                before = text[match.start() : start].rstrip(" \t\r\n=:\"'")
+                name = match.start() + len(before.rstrip(_NAME_CHARACTERS))
+            if not _OTHER_FIELD_RE.match(text, name, start):
+                yield name, start, end
+
+
 def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, bool]]:
     """Yield the span, name and severity of each value, and whether to report it.
 
     Code or a placeholder in the place of a value is masked, but not reported.
     The credential can still be a string in this code, as in SecretStr("...").
     """
-    for header in _AUTHORIZATION_RE.finditer(text):
+    lowered = text.lower()
+    for header in _AUTHORIZATION_RE.finditer(text) if "authorization" in lowered else ():
         start, end = header.span(1)
-        yield start, end, "authorization", Severity.HIGH, not _is_placeholder(header[1])
+        # A character behind it can show that it is shortened, or the start of a template.
+        sample = _is_placeholder(header[1]) or is_sample(header[1]) or re.match(r"[\u2026*<${]", text[end : end + 1])
+        yield start, end, "authorization", Severity.HIGH, not sample
+    for header in _BEARER_RE.finditer(text):
+        if looks_random(header[1]):
+            yield *header.span(1), "authorization", Severity.HIGH, not _is_placeholder(header[1])
     bare_end = 0
-    for separator, field, start in _credential_fields(text):
+    fields = _credential_fields(text)
+    if "value" in lowered or "default" in lowered:
+        fields = iter(sorted([*fields, *_credential_pairs(text)]))
+    for separator, field, start, name in fields:
         if separator < bare_end - 300:
             # In the middle of a long value, which is masked as a whole. Reading the
             # rest of it again for each field would take quadratic time.
@@ -203,7 +329,7 @@ def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, bool
             if value["bare"]:
                 bare_end = end
         if end - start >= 8:
-            code = _is_placeholder(text[start:end]) or is_stand_in(text, field, start, end)
+            code = _is_placeholder(text[start:end]) or is_stand_in(text, field, start, end, name)
             yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, not code
         # A space ends the value in `TOKEN=value command`, but not in code.
         spaced = not re.match(r"=[^\s=>]", text[separator : separator + 2])
@@ -212,10 +338,13 @@ def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, bool
             if len(string) >= 8:
                 reported = is_value and looks_random(string) and not _is_placeholder(string)
                 yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, reported
-    for name, start, end in _option_values(text):
+    for field, start, end in _named_values(text, lowered):
         if end - start >= 8:
-            code = _is_placeholder(text[start:end]) or is_stand_in(text, name, start, end)
+            code = _is_placeholder(text[start:end]) or is_stand_in(text, field, start, end)
             yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, not code
+    for call in _ARGUMENTS_RE.finditer(text):
+        if looks_random(call[2]) and not _OTHER_FIELD_RE.match(text, call.start("name"), call.end("name")):
+            yield *call.span(2), GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, not _is_placeholder(call[2])
 
 
 _PEM_MARKER_RE = re.compile(
@@ -242,19 +371,6 @@ def _pem_spans(text: str) -> list[tuple[int, int]]:
         spans.append((start, end))
     return spans
 
-
-def _mask_pem_blocks(text: str) -> str:
-    spans = _pem_spans(text)
-    if not spans:
-        return text
-    parts: list[str] = []
-    last = 0
-    for begin, end in spans:
-        parts.append(text[last:begin])
-        parts.append(_PEM_REDACTED)
-        last = end
-    parts.append(text[last:])
-    return "".join(parts)
 
 _PLACEHOLDER_HINTS = (
     "example",
@@ -323,8 +439,10 @@ def find_secrets(text: str) -> list[SecretMatch]:
             spans.append((start, end))
 
     for pattern in SECRET_PATTERNS:
+        if not any(part in text for part in pattern.parts):
+            continue
         for m in pattern.regex.finditer(text):
-            if overlaps(m.start(), m.end()):
+            if overlaps(m.start(), m.end()) or _is_sample_match(pattern.name, text, *m.span()):
                 continue
             keep(m.start(), m.end())
             value = m.group(0)
@@ -396,9 +514,6 @@ def _mask_value(value: str, keep: int = 4) -> str:
     return f"{value[:keep]}***[{len(value)} chars]"
 
 
-_SAFE_PREFIX_RE_CACHE: dict[str, re.Pattern[str]] = {}
-
-
 # Anchor scheme starts to avoid retrying every suffix of long identifiers.
 _URL_RE = re.compile(
     r"""(?i)(?:(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://|(?<!:)//)"""
@@ -408,32 +523,24 @@ _URL_RE = re.compile(
 )
 
 
-def _mask_url_userinfo(text: str) -> str:
-    return _URL_RE.sub(lambda m: redact_url(m[0]), text)
-
-
-def _mask_fields(text: str) -> str:
-    pieces: list[str] = []
-    cursor = 0
-    for start, end, *_ in sorted(_credential_spans(text), key=lambda span: span[:2]):
-        if start >= cursor:
-            pieces += text[cursor:start], "[REDACTED:credential]"
-        cursor = max(cursor, end)
-    return "".join(pieces) + text[cursor:]
-
-
 def mask_credentials(snippet: str) -> str:
     """Mask credential shapes without truncating or normalizing metadata."""
-    snippet = _mask_pem_blocks(snippet)
-    snippet = _mask_url_userinfo(snippet)
-    snippet = _AUTHORIZATION_RE.sub(
-        lambda m: m[0][:m.start(1) - m.start()] + "[REDACTED:authorization]", snippet
-    )
+    # Find all of them before replacing any, because a marker can take the place of the
+    # words that show what follows. Of the markers for one place, the first one is used.
+    spans = [(start, end, _PEM_REDACTED) for start, end in _pem_spans(snippet)]
+    spans.extend((*m.span(1), "[REDACTED:authorization]") for m in _AUTHORIZATION_RE.finditer(snippet))
     for pattern in SECRET_PATTERNS:
-        snippet = pattern.regex.sub(
-            lambda m, name=pattern.name: f"[REDACTED:{name}]", snippet
-        )
-    return _mask_fields(snippet)
+        spans.extend((*m.span(), f"[REDACTED:{pattern.name}]") for m in pattern.regex.finditer(snippet))
+    spans.extend((start, end, "[REDACTED:credential]") for start, end, *_ in _credential_spans(snippet))
+    spans.extend((*m.span(), redact_url(m[0])) for m in _URL_RE.finditer(snippet))
+
+    pieces = []
+    cursor = 0
+    for start, end, marker in sorted(spans, key=lambda span: span[0]):
+        if start >= cursor:
+            pieces += snippet[cursor:start], marker
+        cursor = max(cursor, end)
+    return "".join(pieces) + snippet[cursor:]
 
 
 def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None) -> str:
@@ -455,9 +562,8 @@ def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None
         if end == len(text):
             start = max(0, end - max_len)
 
-    # Replacing CR/LF/TAB is length-preserving, so slice first then normalize.
-    snippet = text[start:end].replace("\r", " ").replace("\n", " ").replace("\t", " ")
-    snippet = mask_credentials(snippet)
+    # The end of a line can also be the end of a credential, so join the lines afterwards.
+    snippet = mask_credentials(text[start:end])
     snippet = re.sub(r"\s+", " ", snippet).strip()
     truncated = len(snippet) > max_len
     if truncated:
@@ -475,8 +581,9 @@ def redact_url(url: str) -> str:
     except ValueError:
         return "[unparseable-url]"
     # Scheme-relative URLs (//host/...) parse with an empty scheme but a valid
-    # hostname; preserve them without reintroducing userinfo.
-    scheme = parts.scheme
+    # hostname; preserve them without reintroducing userinfo. A token in front of
+    # the scheme is part of it, and no longer a known one in lower case.
+    scheme = raw[: len(parts.scheme)]
     if not parts.hostname:
         return "[unparseable-url]"
     if not scheme and not raw.startswith("//"):

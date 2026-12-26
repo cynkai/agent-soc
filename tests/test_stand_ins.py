@@ -3,6 +3,7 @@
 Every value is synthetic.
 """
 
+import json
 import time
 
 import pytest
@@ -89,6 +90,7 @@ CODE = [
     ': "${DB_PASSWORD:?must_be_set}"',
     # strings that belong to something else
     f'credentials: {{ id: "{VALUE}" }}',
+    json.dumps({"text": f'{{"credentials": {{"id": "{VALUE}"}}}}'}),
     f'"credentials": {{"{VALUE}": 5}}',
     f"'credentials' => ['id' => '{VALUE}']",
     f'login(token=getToken(), id="{VALUE}")',
@@ -99,6 +101,8 @@ CODE = [
     f'API_TOKEN=$(cat token) deploy "{VALUE}"',
     f'API_TOKEN= BUILD_ID="{VALUE}" node run.mjs',
     f"token: it's in \"{VALUE}\"",
+    'url = base + "?token=" + user2.id + "&next=1"',
+    'print("token=", user2.id, "next=")',
     # another kind of "pass"
     "--- PASS: TestParseConfig2 (0.00s)",
     "PASS: test-utf8-2.sh",
@@ -125,6 +129,7 @@ CODE = [
     "token: abcd1234…",
     '"2.0_password": "{url_path}/v2.0/tokens"',
     'password: "SET_IN_ENV"',
+    'csrf_token: "VUe6...m5Nl7y"',
     "pip install tiktoken==0.12.10",
     "all_pass=True\\nETA 5s",
     # messages
@@ -175,6 +180,36 @@ CODE = [
     "aws sign --private-key file://signer2.pem",
     "use --password together with --user",
     "for --user and --password respectively.",
+    "mysql -u root -p app_2f4b8c",
+    "mysql -u root -p -h db2.invalid",
+    "redis-cli -h cache-1.invalid ping",
+    "docker login -u robot1 registry1.invalid",
+    "git config set credential.helper osxkeychain2",
+    # names without a value of their own
+    '["MLKEM768X25519PrivateKey", "MLKEM768X25519PublicKey"]',
+    f'("password", "{VALUE}")',
+    f"try:\n    run()\nexcept Error:\n    pass\nvalue = '{VALUE}'",
+    f'{{"name": "region", "value": "{VALUE}"}}',
+    f'{{"name": "page_token", "value": "{VALUE}"}}',
+    f'request("next_token", "{VALUE}")',
+    f"- name: DB_PASSWORD\n  valueFrom:\n    secretKeyRef: {{name: '{VALUE}'}}",
+    f'{{"name": "token", "note": "a", "kind": "b", "unit": "c", "size": "d", "value": "{VALUE}"}}',
+    '{"name": "DB_PASSWORD", "value": "{{ db_password_1 }}"}',
+    '{"name": "API_TOKEN", "value": "fixture-token-2"}',
+    'variable "db_password" {\n  type = string\n}\nlocals {\n  value = "k7Qz2Lm9"\n}',
+    "<password>changeme123</password>",
+    "<token>string</token>",
+    "raise ValueError(\"invalid password 'please try again'\")",
+    "Delete the surface identified by 'surfaceId'.",
+    # the text of a file inside a string
+    r'{"text": "key = input(\"Secret Key: \")\nprint(\"a1b2c3d4e5f6\")"}',
+    r'{"text": "def login(user, token: str):\n68:    return"}',
+    r'{"text": "key = input(\"Secret Key: \")\n' + r"run()\n" * 60 + r'print(\"done\")"}',
+    r'{"text": "API_TOKEN=\nBUILD_ID=a81bc81b"}',
+    json.dumps({"text": "11: ('a.py', 'SECRET_KEY = \"x'),\n12: check_2(run_3(\"b.py\"))"}),
+    json.dumps({"text": '{"password": sha256(row2)}'}),
+    # a signature
+    f"https://bucket.invalid/a?X-Amz-Security-Token={VALUE * 20}&X-Amz-Expires=900",
 ]
 
 FIELDS = [
@@ -239,6 +274,101 @@ FIELDS = [
     f"OPENAI_API_KEY=\nGEMINI_API_KEY={VALUE}\n",
     f"grep '^API_TOKEN=' .env; export DB_SECRET={VALUE}; echo 'done'",
     f"https://api.invalid/?token=...&api_key={VALUE}",
+    # inside of a string
+    f'curl -d "{{\\"password\\": \\"{VALUE}\\"}}" https://api.invalid/',
+    json.dumps({"body": json.dumps({"data": json.dumps({"token": VALUE})})}),
+    json.dumps({"text": f'API_TOKEN = "{VALUE}"\nrun()'}),
+    f'{{\\"token\\": \\"{VALUE}',
+    # a name and a value in two fields
+    f'{{"name": "DB_PASSWORD", "value": "{VALUE}"}}',
+    f"env:\n  - name: DB_PASSWORD\n    value: {VALUE}\n",
+    f'{{"Name": "/app/db_password", "Type": "SecureString", "Value": "{VALUE}"}}',
+    f'{{"ParameterKey": "DbPassword", "ParameterValue": "{VALUE}"}}',
+    json.dumps({"text": json.dumps({"key": "api_key", "value": VALUE})}),
+    f'<add key="DbPassword" value="{VALUE}"/>',
+    f'<property name="connection.password" value="{VALUE}"/>',
+    f'variable "db_password" {{\n  type        = string\n  sensitive   = true\n  default     = "{VALUE}"\n}}',
+    f'environment = [{{ name = "API_TOKEN", value = "{VALUE}" }}]',
+    # an element
+    f"<password>{VALUE}</password>",
+    f'<db:password encrypted="false">{VALUE}</db:password>',
+    f'<string name="api_key">{VALUE}</string>',
+    f"<key>API_KEY</key>\n\t<string>{VALUE}</string>",
+    # a word in front of the value
+    f"sshpass -p '{VALUE}' ssh root@host.invalid",
+    f"sshpass -p{VALUE} ssh root@host.invalid",
+    f"mysqldump -u root -p{VALUE} app",
+    f"mariadb -u root -p'{VALUE}' app",
+    f"mongosh -u root -p {VALUE}",
+    f"docker login -u robot -p {VALUE} registry.invalid",
+    f"redis-cli -h cache.invalid -a {VALUE} ping",
+    f"curl -sSuadmin:{VALUE} https://api.invalid/",
+    f"aws configure set aws_secret_access_key {VALUE}",
+    f"npm config set //registry.invalid/:_authToken {VALUE}",
+    f"machine api.invalid login robot password {VALUE}",
+    f"CREATE ROLE app WITH LOGIN PASSWORD '{VALUE}';",
+    f"alter user app with encrypted password '{VALUE}';",
+    f"CREATE USER 'app'@'%' IDENTIFIED BY '{VALUE}';",
+    f"alter user app identified with caching_sha2_password by '{VALUE}';",
+    # arguments
+    f'os.getenv("API_KEY", "{VALUE}")',
+    f"localStorage.setItem('token', '{VALUE}')",
+    # other names and types
+    f"SECRET_KEY_BASE={VALUE}",
+    f"const API_TOKEN: &'static str = \"{VALUE}\";",
+]
+
+KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us8cKj"
+AWS_KEY = "AKIA" + "Z7Q2W4E6R8T0Y2U4"
+JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIx{}.k7Qz2Lm9Xw4Rt8VbSflKxwRJSMeKKF2QT4"
+
+KNOWN_FORMATS = [
+    ("aws_access_key", f"aws_access_key_id = {AWS_KEY}", AWS_KEY),
+    ("aws_access_key", f"AWSAccessKeyId={AWS_KEY}\nAWSSecretKey=", AWS_KEY),
+    ("aws_access_key", f"https://api.invalid/{AWS_KEY}/2025", AWS_KEY),
+    ("aws_access_key", "aws_access_key_id = AKIA" + "QWERTYUIOPASDFGH", "QWERTYUIOP"),
+    ("github_token", f"ghp_{VALUE * 3}", VALUE),
+    ("openai_api_key", f"sk-proj-{VALUE * 3}", VALUE),
+    ("anthropic_api_key", f"sk-ant-api03-{VALUE * 3}", VALUE),
+    ("jwt", JWT.format("MjM0NTY3ODkwIn0"), "MjM0NTY3ODkwIn0"),
+    ("jwt", "https://api.invalid/a?jwt=" + JWT.format("MjM0NTY3ODkwIn0"), "MjM0NTY3ODkwIn0"),
+    ("private_key_block", f"-----BEGIN PRIVATE KEY-----\n{KEY_BODY}\n{KEY_BODY}\n-----END PRIVATE KEY-----", KEY_BODY),
+    ("private_key_block", json.dumps({"key": f"-----BEGIN EC PRIVATE KEY-----\n{KEY_BODY}"}), KEY_BODY),
+    ("private_key_block", f"     1\t-----BEGIN RSA PRIVATE KEY-----\n     2\t{KEY_BODY}\n", KEY_BODY),
+    ("authorization", f"Authorization: token {VALUE}", VALUE),
+    ("authorization", f"Authorization: ApiKey {VALUE}", VALUE),
+    ("authorization", f'{{\\"Authorization\\": \\"Basic {VALUE}\\"}}', VALUE),
+    ("authorization", f"X-Upstream-Auth: Bearer {VALUE}", VALUE),
+]
+
+SAMPLES = [
+    # shortened, or made of words
+    "aws_access_key_id = AKIAIOSFODNN7EXAMPLE",
+    "aws_access_key_id = AKIA" + "X" * 16,
+    "ghp_" + "x" * 36,
+    "sk-your-openai-api-key-here",
+    "sk-not-a-real-key-for-tests",
+    "sk-ant-api03-" + "x" * 30,
+    'headers: { Authorization: "Bearer test-token" }',
+    "Authorization: Bearer secret_token",
+    "curl -H 'Authorization: Bearer eyJhbGciOi...' https://api.invalid/",
+    "Authorization: Bearer k7Qz2Lm9…",
+    "Authorization: Bearer sk_k7Qz2Lm9${SUFFIX}",
+    "X-Upstream-Auth: Bearer your_token_1a2b3c4d5e",
+    # no key behind the first line
+    'if "-----BEGIN PRIVATE KEY-----" in text:',
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0...\n-----END RSA PRIVATE KEY-----",
+    f"-----BEGIN PRIVATE KEY-----' in text\n{'LongNameOfAClassThatReadsKeys' * 2}",
+    f"-----BEGIN PRIVATE KEY-----' in text\n{'3F9A' * 16}",
+    'HEADER = "-----BEGIN PRIVATE KEY-----"  # see /Users/dev/Documents/work2/app/src/keys/reader.py',
+    f'HEADER = "-----BEGIN PRIVATE KEY-----"\n# commit {"3f9a" * 10}',
+    # public parts of a signed address or header
+    f"https://bucket.invalid/a?X-Amz-Credential={AWS_KEY}%2F20250101%2Fus-east-1%2Fs3&X-Amz-Expires=900",
+    f"Authorization: AWS4-HMAC-SHA256 Credential={AWS_KEY}/20250101/us-east-1/s3/aws4_request",
+    f"https://bucket.invalid/a?AWSAccessKeyId={AWS_KEY}&Expires=1735689600",
+    "https://release-assets.githubusercontent.com/a/1?sp=r&jwt=" + JWT.format("MjM0NTY3ODkwIn0"),
+    # the token of jwt.io
+    "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6y",
 ]
 
 LOOKALIKES = [
@@ -278,6 +408,14 @@ LOOKALIKES = [
     ("DB_PASSWORD=mint(#R4x)[k%w]", "mint(#R4x)"),
     ('password: "=k7Q,z2L;m9X"', "z2L;m9X"),
     (f"aws_secret_access_key = /{VALUE}/{VALUE}", VALUE),
+    # the same in other forms
+    ('{"name": "DB_PASSWORD", "value": "sunnymorning"}', "sunnymorning"),
+    ("sshpass -p 'sunnymorning' ssh root@host.invalid", "sunnymorning"),
+    ("redis-cli -a 'sunnymorning' ping", "sunnymorning"),
+    ("CREATE USER 'app'@'%' IDENTIFIED BY 'sunnymorning';", "sunnymorning"),
+    ("<adminPassword>sunnymorning</adminPassword>", "sunnymorning"),
+    (json.dumps(json.dumps({"password": 'k7Q"z2L m9X4'})), "z2L m9X4"),
+    (json.dumps({"a": json.dumps({"b": json.dumps({"password": "=k7Q,z2L;m9X"})})}), "z2L;m9X"),
 ]
 
 
@@ -304,7 +442,7 @@ def test_names_of_credentials(name):
     " ClientToken client-token change-token LockToken"
 ).split())
 def test_other_names(name):
-    for text in (f"{name}={VALUE}", f'"{name}": "{VALUE}"', f"--{name} {VALUE}"):
+    for text in (f"{name}={VALUE}", f'"{name}": "{VALUE}"', f"--{name} {VALUE}", f"<{name}>{VALUE}</{name}>"):
         assert not find_secrets(text)
         assert mask_credentials(text) == text
 
@@ -363,10 +501,40 @@ def test_a_credential_in_a_command_is_reported_and_masked(make_transcript):
     assert VALUE not in report_to_json(build_report(sessions, findings))
 
 
+@pytest.mark.parametrize(("name", "content", "value"), KNOWN_FORMATS)
+def test_known_formats_are_reported_and_masked(name, content, value):
+    assert [match.name for match in find_secrets(content)] == [name]
+    assert value not in redact_text(content)
+
+
+@pytest.mark.parametrize("content", SAMPLES)
+def test_samples_are_masked_but_not_reported(content):
+    assert not find_secrets(content)
+    assert "[REDACTED" in redact_text(content)
+
+
 def test_a_credential_below_another_line_is_masked_in_one_line():
     for name in ("pass", "PASS", "Pass"):
         text = f"user: admin\n{name}: {VALUE}\n"
         assert VALUE not in redact_text(text) and VALUE not in mask_credentials(text)
+
+
+@pytest.mark.parametrize("text", [
+    # the marker for the token takes the place of "docker"
+    f"https://api.invalid/?token=p3Xv8Kd1Zn6Hs5Jc&docker login -p {VALUE}",
+    rf"docker login -p {VALUE} one.invalid\ndocker login -p p3Xv8Kd1Zn6Hs5Jc two.invalid",
+    f"docker login -p\nmysql -p{VALUE}",
+    f"key-{JWT.format('MjM0NTY3ODkwIn0')}{VALUE}https://user:pass@api.invalid/",
+])
+def test_credentials_do_not_hide_each_other(text):
+    for masked in (mask_credentials(text), redact_text(text), mask_for_excerpts(text, find_secrets(text))[0]):
+        assert VALUE.lower() not in masked.lower()
+
+
+def test_an_address_stays_readable_next_to_other_credentials():
+    text = f"API_KEY={VALUE} git clone https://user:pass@api.invalid/a && API_TOKEN={VALUE} make"
+    masked = "API_KEY=[REDACTED:credential] git clone https://api.invalid/a && API_TOKEN=[REDACTED:credential] make"
+    assert mask_credentials(text) == masked
 
 
 def test_an_unclosed_quote_does_not_hide_the_next_option():
@@ -374,9 +542,17 @@ def test_an_unclosed_quote_does_not_hide_the_next_option():
     assert VALUE not in redact_text(text) and VALUE not in mask_credentials(text)
 
 
-def test_text_behind_escaped_quotes_stays_readable():
-    text = r'{"text": "token = find(\"a\", \"b\")\nrun(\"make test\")"}'
+@pytest.mark.parametrize("text", [
+    r'{"text": "token = find(\"a\", \"b\")\nrun(\"make test\")"}',
+    "This uses Bearer token-based-authentication for each request.",
+])
+def test_other_text_stays_readable(text):
     assert mask_credentials(text) == text
+
+
+def test_a_field_in_front_of_a_name_and_a_value_is_masked():
+    text = f"a_token={VALUE} {'x ' * 200} name: token, value: {'k7-' * 10}"
+    assert VALUE not in mask_credentials(text)
 
 
 @pytest.mark.parametrize(
@@ -395,6 +571,10 @@ def test_only_a_credential_starts_an_exfiltration_chain(make_transcript, line, c
     "token=", "a_token=", "a_token=((((((((", 'token="token= ', "token='x\"", "credentials:\n ",
     "token=f(", "token=[[[[[[[[[[[[ ", "token=a.b.c.d.e.f ", "token: (x, ", "token: b'",
     "token ", "a-", "a_b_token  ", "--token ", '--token "x ', '"--token", ', "-u a:", " -", " -a-b-c-d-e-f-g-h",
+    'token = \\"', '\\"token\\": \\\\\\"a', "token: " + "\\" * 9, "token: &'a ", 'name: token, a="b", ', "name: token, value: a, ",
+    'variable "', "key\\\\\\\\", "<token>", "<a.token>x", "<key>token</key>", "mysql -p ", "docker login -p ", "curl -ua:",
+    "config set token", "login a password ", "identified with a by ", "f('token', 'a1b2c3d4e5f6", "Bearer a1",
+    f"Credential={AWS_KEY}", "?jwt=" + JWT, "-----BEGIN PRIVATE KEY-----" + "a/" * 20,
 ])
 def test_repeated_fields_take_linear_time(unit):
     text = unit * 5_000

@@ -110,7 +110,7 @@ def test_url_userinfo_leak_does_not_appear_in_mcp_or_baseline(make_transcript):
 def test_pgp_private_key_block_is_detected_and_masked(make_transcript):
     pem = (
         "-----BEGIN PGP PRIVATE KEY BLOCK-----\n"
-        "lQPGBGZ0exampleEXAMPLEEXAMPLEEXAMPLE\n"
+        "lQPGBGZ0exampleEXAMPLEEXAMPLEEXAMPLE4x7Qz2Lm9Xw4Rt8Vb\n"
         "-----END PGP PRIVATE KEY BLOCK-----"
     )
     matches = find_secrets(pem)
