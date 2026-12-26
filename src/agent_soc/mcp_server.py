@@ -125,8 +125,11 @@ def _text_result(text: str, is_error: bool = False) -> dict[str, Any]:
 
 def _policy_from_args(args: dict[str, Any]) -> Policy:
     policy = Policy()
-    if isinstance(args.get("workspace"), str) and args["workspace"]:
-        policy.workspace = args["workspace"]
+    workspace = args.get("workspace", "")
+    if not isinstance(workspace, str):
+        raise ValueError("workspace must be a string")
+    if workspace:
+        policy.workspace = workspace
     if isinstance(args.get("min_severity"), str) and args["min_severity"]:
         try:
             policy.min_severity = Severity.parse(args["min_severity"])

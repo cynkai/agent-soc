@@ -680,3 +680,17 @@ def test_invalid_min_severity_keeps_input_private(tmp_path, tool, request_id):
     message = response["result"]["content"][0]["text"]
     assert "min_severity" in message
     assert all(level in message for level in ("critical", "high", "medium", "low", "info"))
+
+
+@pytest.mark.parametrize("tool", ["scan_transcript", "scan_latest"])
+@pytest.mark.parametrize("workspace", [False, 1, ["private-marker"], {"root": "private-marker"}, None])
+def test_scan_rejects_non_string_workspace(tmp_path, tool, workspace):
+    transcript = tmp_path / "projects" / "demo" / "session.jsonl"
+    transcript.parent.mkdir(parents=True)
+    transcript.write_bytes((FIXTURES / "claude_code_clean.jsonl").read_bytes())
+    args = {"path": str(transcript)} if tool == "scan_transcript" else {"claude_dir": str(tmp_path)}
+    args["workspace"] = workspace
+    response = handle_message(_call(7, "tools/call", {"name": tool, "arguments": args}))
+    assert response["result"]["isError"] is True
+    assert response["result"]["content"][0]["text"] == "agent-soc error: workspace must be a string"
+    assert "private-marker" not in json.dumps(response)
