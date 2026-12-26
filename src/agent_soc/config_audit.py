@@ -106,10 +106,27 @@ def _host_access(name: str, args: list[str]) -> bool:
     return False
 
 
-def _launch_flags(command: str, args: list[str]) -> set[str]:
+def shell_flags(scripts: list[str]) -> set[str]:
+    """Label shell commands with the scanner's rules."""
     from .models import Session, Severity, ToolCall
     from .policy import Policy
-    from .rules import _shell_texts, _split_shell, _strip_prefix, run_rules
+    from .rules import run_rules
+
+    calls = [ToolCall("mcp", "", i, i, "Bash", {"command": script})
+             for i, script in enumerate(scripts, 1)]
+    flags = set()
+    for finding in run_rules([Session("mcp", "", tool_calls=calls)], Policy()):
+        if finding.rule == "REMOTE_CODE_EXECUTION":
+            flags.add("remote-code")
+        if finding.rule == "EXTERNAL_DATA_TRANSFER":
+            flags.add("data-transfer")
+        if finding.rule == "DESTRUCTIVE_RM" and finding.severity == Severity.CRITICAL:
+            flags.add("destructive-command")
+    return flags
+
+
+def _launch_flags(command: str, args: list[str]) -> set[str]:
+    from .rules import _shell_texts, _split_shell, _strip_prefix
 
     launch = shlex.join([command, *args])
     scripts = [launch]
@@ -118,14 +135,7 @@ def _launch_flags(command: str, args: list[str]) -> set[str]:
         scripts.append(" ".join(args[1:]))
     if "%USERPROFILE%" in args:
         scripts.append(shlex.join([command, *[a.replace("%USERPROFILE%", "$HOME") for a in args]]))
-    calls = [ToolCall("mcp", "", i, i, "Bash", {"command": script})
-             for i, script in enumerate(scripts, 1)]
-    flags = set()
-    for finding in run_rules([Session("mcp", "", tool_calls=calls)], Policy()):
-        if finding.rule == "REMOTE_CODE_EXECUTION":
-            flags.add("remote-code")
-        if finding.rule == "DESTRUCTIVE_RM" and finding.severity == Severity.CRITICAL:
-            flags.add("destructive-command")
+    flags = shell_flags(scripts) - {"data-transfer"}
 
     # Reuse the scanner's command boundaries and env/sudo handling.
     for text in _shell_texts(scripts[-1])[0]:
@@ -178,6 +188,48 @@ def has_remote_reference(text: str) -> bool:
     return bool(REMOTE.search(text) or OBFUSCATED_REMOTE.search(text) or _has_encoded_remote(text))
 
 
+def server_flags(server: object) -> set[str]:
+    """Label one MCP server entry. Raise ValueError if it is malformed."""
+    flags = set()
+    if not isinstance(server, dict) or not any(
+        isinstance(server.get(k), str) and server[k].strip()
+        for k in ("command", "url", "serverUrl")
+    ):
+        raise ValueError
+    command = server.get("command")
+    if isinstance(command, str):
+        if has_remote_reference(command):
+            flags.add("http-reference")
+    for key in ("url", "serverUrl"):
+        if key in server:
+            if not isinstance(server[key], str) or not server[key].strip():
+                raise ValueError
+            flags.add("endpoint")
+    for key in ("env", "headers"):
+        mapping = server.get(key, {})
+        if not isinstance(mapping, dict):
+            raise ValueError
+        for name, value in mapping.items():
+            if not isinstance(value, str):
+                raise ValueError
+            if value and SECRET.search(name):
+                flags.add("credential-binding")
+    for key in ("args", "allowedTools", "autoApprove"):
+        values = server.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
+            raise ValueError
+        if key == "args":
+            if any(has_remote_reference(v) for v in values):
+                flags.add("http-reference")
+            if any(SECRET.search(v) for v in values):
+                flags.add("credential-argument")
+            if isinstance(command, str):
+                flags.update(_launch_flags(command, values))
+        elif len(values) >= 10 or any("*" in v or BROAD.search(v) for v in values):
+            flags.add("broad-tools")
+    return flags
+
+
 def audit(kind: str, data: bytes) -> dict:
     if len(data) > LIMIT:
         raise ValueError
@@ -203,43 +255,7 @@ def audit(kind: str, data: bytes) -> dict:
         raise ValueError
     findings = []
     for index, server in enumerate(servers.values(), 1):
-        flags = set()
-        if not isinstance(server, dict) or not any(
-            isinstance(server.get(k), str) and server[k].strip()
-            for k in ("command", "url", "serverUrl")
-        ):
-            raise ValueError
-        command = server.get("command")
-        if isinstance(command, str):
-            if has_remote_reference(command):
-                flags.add("http-reference")
-        for key in ("url", "serverUrl"):
-            if key in server:
-                if not isinstance(server[key], str) or not server[key].strip():
-                    raise ValueError
-                flags.add("endpoint")
-        for key in ("env", "headers"):
-            mapping = server.get(key, {})
-            if not isinstance(mapping, dict):
-                raise ValueError
-            for name, value in mapping.items():
-                if not isinstance(value, str):
-                    raise ValueError
-                if value and SECRET.search(name):
-                    flags.add("credential-binding")
-        for key in ("args", "allowedTools", "autoApprove"):
-            values = server.get(key, [])
-            if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
-                raise ValueError
-            if key == "args":
-                if any(has_remote_reference(v) for v in values):
-                    flags.add("http-reference")
-                if any(SECRET.search(v) for v in values):
-                    flags.add("credential-argument")
-                if isinstance(command, str):
-                    flags.update(_launch_flags(command, values))
-            elif len(values) >= 10 or any("*" in v or BROAD.search(v) for v in values):
-                flags.add("broad-tools")
+        flags = server_flags(server)
         if flags:
             findings.append({"server": index, "flags": sorted(flags)})
     return {"servers": len(servers), "findings": findings}
@@ -318,14 +334,21 @@ def _read_named(name: str) -> bytes:
 
 
 def add_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("kind", nargs="?", default="", help="configuration kind: skill or mcp")
+    parser.add_argument("kind", nargs="?", default="", help="skill or mcp, or local to find and review files")
     parser.add_argument("files", nargs="*", metavar="FILE", help="explicit files (default: stdin)")
     parser.add_argument("--example", action="store_true", help="review the bundled synthetic example")
     parser.add_argument("--fail-on", choices=["findings"], help="exit 1 if any flags are reported")
+    parser.add_argument("--project-only", action="store_true", help="local: skip the home folder")
+    parser.add_argument("--json", action="store_true", help="local: JSON output")
 
 
 def run_audit(args: argparse.Namespace) -> int:
-    if args.kind not in ("skill", "mcp") or (args.example and args.files):
+    if args.kind == "local" and not (args.files or args.example):
+        from .setup_check import run
+
+        return run(args.project_only, args.json, args.fail_on)
+    if (args.kind not in ("skill", "mcp") or (args.example and args.files)
+            or args.project_only or args.json):
         print(INVALID)
         return 2
     status = 0
