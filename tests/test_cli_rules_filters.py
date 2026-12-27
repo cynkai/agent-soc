@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from agent_soc.cli import EXIT_ERROR, main
+from agent_soc.cli import main
 
 
 def test_rules_default_unchanged(capsys) -> None:
