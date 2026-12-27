@@ -94,7 +94,7 @@ These are real `agent-soc` rules/findings (the demo above reproduces the first t
 
 - **Developers auditing local agent sessions.** Scan what an AI coding agent actually did (commands, file writes, network calls) in Claude Code, Codex, OpenCode, Gemini CLI, or Copilot CLI transcripts — locally, with no network calls.
 - **Teams gating agent-generated PRs or logs in CI.** Scan the transcript an agent produced during a run and fail the job on risky behavior with `--fail-on`, using JSON/SARIF/JUnit output or the GitHub Action.
-- **Security reviewers checking MCP or skill config.** Run a static risk check on MCP server configs (`.mcp.json` / `mcp.json`) or Agent Skill files (`SKILL.md`) before enabling them (`agent-soc audit-config`).
+- **Security reviewers checking MCP or skill config.** Run a static risk check on MCP server configs (`.mcp.json` / `mcp.json`) or Agent Skill files (`SKILL.md`) before enabling them (`agent-soc config-audit`).
 - **Teams enforcing custom policies.** Tune built-in detection with policy presets/files (severity overrides, allowlists, disabled rules), add custom TOML rules, or suppress known findings with a baseline.
 
 ## Why this instead of plain logs or `grep`
@@ -397,43 +397,31 @@ agent-soc completion fish > ~/.config/fish/completions/agent-soc.fish
 
 Restart the shell or reload the completion file after writing it.
 
-## Review one skill or MCP configuration
+## Config audit quickstart (`agent-soc config-audit`)
 
-This is a separate explicit-input review, not transcript scanning. It reads one
-`SKILL.md` or MCP JSON configuration from stdin, or a bundled synthetic example
-with `--example`. It discovers no local configuration files or transcripts,
-starts no servers, contacts no endpoints and writes no files. Review flags are
-heuristic leads, not proof of risk or safety.
+Static, offline review of agent config files (not transcript scanning). It reads only the files you name (or the bundled example), starts no servers, contacts no endpoints, and reports fixed heuristic flags.
 
-Try the bundled synthetic MCP example from a checkout (no install, network,
-personal configuration or transcript needed; POSIX shell):
+Supported config types (grounded in this repo):
+- **MCP server config JSON** (`mcpServers`), e.g. `.mcp.json` / `mcp.json`.
+- **Agent Skill files** (`SKILL.md`, YAML front matter + body).
+- **Local config discovery** (`local`) for known Claude Code, Codex, Gemini CLI, OpenCode, and Cursor config locations (read-only).
 
 ```sh
-PYTHONPATH=src python -m agent_soc.config_audit mcp --example
+# Try bundled synthetic examples (no local config needed)
+agent-soc config-audit mcp --example
+agent-soc config-audit skill --example
+# From a checkout (no install): PYTHONPATH=src python -m agent_soc.config_audit mcp --example
+
+# Review your own files (explicit paths; stdin also supported)
+agent-soc config-audit mcp .mcp.json
+agent-soc config-audit skill path/to/SKILL.md
+agent-soc config-audit --fail-on findings mcp < .mcp.json   # exit 1 if flags found
+
+# Find/review known local agent configs (project + home; read-only)
+agent-soc config-audit local --project-only
 ```
 
-Expected output:
-
-```json
-{"servers": 3, "findings": [{"server": 2, "flags": ["broad-tools", "credential-binding", "endpoint"]}, {"server": 3, "flags": ["credential-argument", "http-reference"]}]}
-```
-
-Use `skill` instead of `mcp` for the bundled skill example. Both inputs live
-under [`examples/config-audit/`](https://github.com/cynkai/agent-soc/blob/main/examples/config-audit/README.md). After
-installation, `agent-soc config-audit mcp --example` uses the bundled copy, or
-pass your own file on stdin with `agent-soc config-audit mcp < .mcp.json` or
-`agent-soc config-audit skill < SKILL.md`; `python -m agent_soc.config_audit`
-remains equivalent. Output includes only server counts, flagged indices and
-fixed flag labels—never names, commands, arguments, URLs, headers or skill
-text. Exit 0 prints JSON flags (an empty list when nothing matched); exit 2
-prints `{"error":"invalid input"}`.
-
-To review known local agent config files (Claude Code, Codex, Gemini CLI,
-OpenCode, Cursor) read-only, use `agent-soc config-audit local` (add
-`--project-only`, `--json`, or `--fail-on findings` as needed).
-
-See [configuration audit](https://github.com/cynkai/agent-soc/blob/main/docs/config-audit.md) for triggers, privacy, exit
-codes and limitations.
+Output is JSON with fixed flag labels only (no server names/commands/URLs/secrets echoed). Exit `0` = valid input (flags are informational unless `--fail-on findings`), exit `2` = invalid input/usage. See [docs/config-audit.md](https://github.com/cynkai/agent-soc/blob/main/docs/config-audit.md) for flags, privacy, pre-commit hooks, and limitations.
 
 ## Real-time protection during agent sessions
 
