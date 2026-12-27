@@ -48,13 +48,19 @@ These are real `agent-soc` rules/findings (the demo above reproduces the first t
 - **Destructive deletion** (`DESTRUCTIVE_RM`): `rm -rf /project/build` is flagged with severity based on target (critical for `/`/home/system, high outside workspace, medium inside workspace, low in temp dirs). Related rules also cover disk wipes, DB destruction, and cloud resource deletion.
 - **Secrets exposed in agent activity** (`SECRET_IN_COMMAND` / `SECRET_IN_TOOL_OUTPUT` / `SECRET_IN_FILE_WRITE`): known token formats and secret-like assignments in commands, tool results, or file writes are detected and masked in evidence.
 
+## When to use it for agent-generated PRs
+
+- **Gate agent runs before merge.** Scan the transcript an agent produced during a coding/review task and fail CI when risky behavior appears.
+- **Catch PR-relevant risks, not just bad diffs.** agent-soc sees what the agent actually did: credential reads, outbound upload attempts, destructive commands, secret leakage in tool output/commands/writes, safety bypasses, and instruction/trusted-automation edits.
+- **Triage with evidence.** Each finding has a rule ID, severity, evidence location, and masked context; use JSON/SARIF/JUnit in CI and the offline HTML replay for incident review.
+
 ## Why this instead of plain logs or `grep`
 
-- **Session-aware, not just text matching.** `grep` can find a string; agent-soc understands tool calls and correlates events (e.g. sensitive read followed by outbound transfer) within the same session.
-- **Security signal, not raw noise.** Findings include rule ID, severity, confidence, evidence location, and masked excerpts/remediation — not just matching lines.
-- **Built for agent transcripts.** Parses Claude Code/Codex/OpenCode/Gemini CLI/Copilot CLI session formats, including tool status and workspace context used by scope-aware rules.
-- **Actionable outputs.** Human-readable Markdown, JSON, SARIF, and JUnit; CI gating with `--fail-on`; policy config and baselines for tuning.
-- **Private by default.** Reads local files only and makes no network calls. Findings are evidence indicators, not proof of compromise.
+- **Local-first, no telemetry.** Reads local transcript files only and makes no network calls; reports mask sensitive values.
+- **Rule-based security findings, not raw matches.** Findings include rule ID, severity, confidence, evidence location, masked excerpts, and remediation guidance.
+- **Session/replay audit.** Understands tool calls in session order, correlates events (for example sensitive read then outbound transfer), and can render an offline HTML replay.
+- **Policy/custom rules you can tune.** Use config presets/files, severity overrides, allowlists, baselines, and custom rules to fit your workflow without changing code.
+- **Machine-readable outputs for automation.** Markdown, JSON, SARIF, and JUnit outputs; CI gating with `--fail-on` (exit `2` when findings meet the threshold).
 
 ## Replay an incident offline
 
@@ -324,36 +330,83 @@ Example client configuration:
 }
 ```
 
-### GitHub Action
-
-The composite action audits changed session files or an explicit path and
-publishes aggregate counts only:
-
-```yaml
-- uses: actions/checkout@v4
-  with:
-    fetch-depth: 0
-    persist-credentials: false
-- uses: cynkai/agent-soc@v0.4.1
-  with:
-    fail-on: high
-```
-
-Copy the [pull request workflow](https://github.com/cynkai/agent-soc/blob/main/examples/session-audit.yml) into `.github/workflows/`.
-See [GitHub Action usage](https://github.com/cynkai/agent-soc/blob/main/docs/action.md) for inputs, outputs, privacy notes
-and limitations.
-
-### CLI in hooks / pre-commit / CI
-
-Because `scan` returns exit code `2` when findings meet `--fail-on`, it can be
-wired into scripts, git hooks, or CI. The repository's own CI runs the clean
-fixture expecting exit `0` and the suspicious fixture expecting exit `2`.
+### Claude Code hook
 
 To audit each Claude Code session when it ends, add `agent-soc hook` as a
 `SessionEnd` hook. It prints one line when there are findings of high or critical
 severity. Pass `--baseline FILE` with a baseline written by
 `agent-soc scan --write-baseline` to suppress reviewed findings.
 See [Claude Code hook](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md).
+
+## Use as a CI/PR gate
+
+Use this when agent-generated code is proposed in a PR and you also have the
+agent session transcript (JSONL/JSONL.zst/SQLite) captured by your workflow.
+`agent-soc` audits the recorded session after the fact; it does not block tool
+calls at runtime.
+
+**Exit codes (CI gate):** `0` = no findings at/above threshold (and no scan
+error), `2` = findings met `--fail-on` threshold, `1` = error (invalid input,
+config/baseline error, unreadable/skipped input, or strict-coverage failure).
+
+### GitHub Actions (copy-paste)
+
+Copy this workflow into `.github/workflows/agent-soc.yml` (also available as
+[`examples/session-audit.yml`](https://github.com/cynkai/agent-soc/blob/main/examples/session-audit.yml)).
+It uses the composite action in [`action.yml`](https://github.com/cynkai/agent-soc/blob/main/action.yml), which installs
+`agent-soc` from the action checkout and publishes aggregate counts only.
+
+```yaml
+name: Agent session audit
+on: pull_request
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Changed-session discovery diffs against the event base.
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cynkai/agent-soc@v0.4.1
+        id: audit
+        with:
+          fail-on: high
+      - name: Show aggregate counts
+        if: always()
+        env:
+          COUNTS: ${{ steps.audit.outputs.by-severity }}
+        run: echo "$COUNTS"
+```
+
+Action inputs/outputs (grounded in `action.yml`): `path` (explicit file/dir/db,
+one per line; empty = changed session files), `changed`, `base`, `fail-on`
+(`none|info|low|medium|high|critical`, default `high`), `min-severity`,
+`workspace`, `config`, `policy-preset` (`default|relaxed|strict`), `baseline`,
+`strict-coverage`, `python-version`. Outputs: `findings`, `by-severity`,
+`sessions`, `tool-calls`, `coverage`, `exit-code`. See
+[GitHub Action usage](https://github.com/cynkai/agent-soc/blob/main/docs/action.md) for privacy notes and limitations.
+
+### CLI gate (any CI)
+
+```bash
+# Install (pinned example)
+python -m pip install "agent-soc==0.4.1"
+
+# Fail the job on high/critical findings (exit 2). Exit 1 means scan/config error.
+agent-soc scan path/to/session.jsonl --fail-on high --format json --json report.json --md report.md
+```
+
+Useful CI options (supported by `scan`): `--fail-on <severity>`, `--quiet`,
+`--summary`, `--strict-coverage`, `--baseline FILE`, `--config FILE`,
+`--no-config`, `--policy-preset default|relaxed|strict`, `--min-severity`,
+`--format json|md|sarif|junit`, and `--json/--md/--sarif/--junit FILE` report
+outputs. The repository's own CI runs clean/suspicious fixtures expecting exit
+`0` and `2`.
 
 ## Policy configuration
 
