@@ -254,7 +254,7 @@ unknown means no reliable status. Side effects are unverified.</p>
 <label>Tool status <select id="outcome"><option value="">All</option>""" + "".join(
     f'<option value="{s}">{s.title()}</option>' for s in STATUSES
 ) + """</select></label>
-<button id="prev">Previous finding</button><button id="next">Next finding</button>
+<button id="prev" aria-label="Previous finding">Previous finding</button><button id="next" aria-label="Next finding">Next finding</button>
 <button id="reset">Reset filter</button>
 </section>
 <div role="status" aria-live="polite" aria-atomic="true"></div><aside aria-label="Findings"></aside>
@@ -352,6 +352,17 @@ function update(i, target) {
     empty.textContent = summary.textContent;
     aside.replaceChildren(empty);
   }
+  // Accessible labels for navigation buttons.
+  prev.setAttribute('aria-label', visible.length
+    ? current >= 0 && current < visible.length
+      ? `Previous finding of ${current + 1} of ${visible.length}`
+      : 'Previous finding'
+    : 'No findings');
+  next.setAttribute('aria-label', visible.length
+    ? current + 1 < visible.length
+      ? `Next finding of ${current + 2} of ${visible.length}`
+      : 'Next finding'
+    : 'No findings');
   if (focus === next && next.disabled && !prev.disabled) prev.focus();
   if (focus === prev && prev.disabled && !next.disabled) next.focus();
 }

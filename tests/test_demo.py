@@ -98,6 +98,11 @@ def test_demo_accessibility():
         assert button["text"].strip() or button["attrs"].get("aria-label")
     assert len(set(elements.ids)) == len(elements.ids)
     assert all(int(value) <= 0 for value in elements.tabindex)
+    assert 'id="prev" aria-label="Previous finding">Previous finding</button>' in page
+    assert 'id="next" aria-label="Next finding">Next finding</button>' in page
+    assert "Previous finding of ${current + 1} of ${visible.length}" in page
+    assert "Next finding of ${current + 2} of ${visible.length}" in page
+    assert ": 'No findings');" in page
 
 
 def test_walkthrough_links():
