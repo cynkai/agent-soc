@@ -45,6 +45,41 @@ agent-soc scan --latest         # audit the most recent session (Markdown report
 
 Want the same demo without installing? `uvx --from agent-soc agent-soc demo`
 
+## Scan your local agent sessions
+
+Scanning is local (no network calls, reads local files only). Findings mask/redact secret values in reports.
+
+Supported sources and default locations (real formats):
+
+| Agent | Default location | Format |
+| --- | --- | --- |
+| Claude Code | `~/.claude/projects/` | `*.jsonl` transcripts |
+| Codex | `~/.codex/sessions/` | rollout `*.jsonl` / `*.jsonl.zst` |
+| Gemini CLI | `~/.gemini/tmp/` | `session-*.json` / `session-*.jsonl` (chats) |
+| Copilot CLI | `~/.copilot/session-state/` | `events.jsonl` |
+| OpenCode | `~/.local/share/opencode/opencode.db` (or `$XDG_DATA_HOME/opencode/opencode.db`) | SQLite DB (`.db`/`.sqlite`/`.sqlite3`) |
+
+```sh
+# 1) List recent local sessions (metadata only)
+agent-soc sessions --source all --limit 10
+
+# 2) Scan the most recent session for an agent
+agent-soc scan --latest --source claude-code
+agent-soc scan --latest --source codex
+agent-soc scan --latest --source gemini
+agent-soc scan --latest --source copilot
+agent-soc scan --latest --source opencode
+
+# 3) Or scan a specific transcript file, directory, or OpenCode DB
+agent-soc scan ~/.claude/projects/<project>/<session>.jsonl
+agent-soc scan ~/.codex/sessions/
+agent-soc scan ~/.gemini/tmp/
+agent-soc scan ~/.copilot/session-state/
+agent-soc scan ~/.local/share/opencode/opencode.db
+```
+
+Use `--json report.json` / `--md report.md` to save a report, or `--fail-on high` for CI gating.
+
 ## What it catches (concrete examples)
 
 These are real `agent-soc` rules/findings (the demo above reproduces the first three). **See it catch real threats:** [reproducible showcase](https://github.com/cynkai/agent-soc/blob/main/docs/showcase.md).
