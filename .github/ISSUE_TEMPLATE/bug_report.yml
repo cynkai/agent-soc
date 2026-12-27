@@ -26,8 +26,9 @@ body:
     id: reproduce
     attributes:
       label: Steps to reproduce
+      description: Include the exact command, input/log format, and the smallest sample that shows the problem.
       placeholder: |
-        1. Run `agent-soc scan ...`
+        1. Run `agent-soc scan session.jsonl --format json`
         2. See ...
     validations:
       required: true

@@ -16,11 +16,12 @@
 
 ```sh
 python -m pytest
+ruff check .
 ```
 
 ## Checklist
 
-- [ ] Tests pass locally (`python -m pytest`).
+- [ ] Tests and lint pass locally (`python -m pytest`, `ruff check .`).
 - [ ] New behavior has a regression test, and fixtures are synthetic.
 - [ ] No real transcripts, secrets or personal data are included.
 - [ ] Documentation is updated when usage or behavior changed.
