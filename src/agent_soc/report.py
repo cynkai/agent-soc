@@ -803,8 +803,8 @@ def _xml_text(value: object, *, attribute: bool = False) -> str:
     return escaped
 
 
-def rules_as_dicts() -> list[dict[str, Any]]:
-    return [
+def rules_as_dicts(custom_rules: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    items = [
         {
             "id": r.id,
             "title": r.title,
@@ -816,3 +816,20 @@ def rules_as_dicts() -> list[dict[str, Any]]:
         }
         for r in RULES
     ]
+    for rule in custom_rules:
+        target = rule.target
+        items.append(
+            {
+                "id": rule.id,
+                "title": rule.title,
+                "category": "custom",
+                "default_severity": rule.severity.value,
+                "description": f"A custom policy rule matches a {target} value.",
+                "remediation": rule.remediation,
+                "limitations": (
+                    f"Checks only the configured {target} target. "
+                    "The rule pattern is configured locally and is not shown."
+                ),
+            }
+        )
+    return items

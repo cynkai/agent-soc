@@ -133,12 +133,14 @@ def _session_row(rec: dict, columns: int | None) -> str:
     return row
 
 
-def _print_rules(as_json: bool) -> None:
-    rules = rules_as_dicts()
+def _print_rules(as_json: bool, policy: Policy | None = None) -> None:
+    custom = () if policy is None else policy.custom_rules
+    rules = rules_as_dicts(custom)
     if as_json:
         print(json.dumps(rules, indent=2, ensure_ascii=False))
         return
-    print(_display(f"{TOOL_NAME} {__version__} — built-in rules\n"))
+    label = "rules" if custom else "built-in rules"
+    print(_display(f"{TOOL_NAME} {__version__} — {label}\n"))
     for r in rules:
         print(_display(f"{r['id']}  [{r['default_severity']}]  ({r['category']})"))
         print(_display(f"  {r['description']}"))
@@ -147,7 +149,8 @@ def _print_rules(as_json: bool) -> None:
 
 
 def _cmd_rules(args: argparse.Namespace) -> int:
-    _print_rules(args.json)
+    policy = _load_policy(args)
+    _print_rules(args.json, policy)
     return EXIT_OK
 
 
@@ -803,6 +806,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     rules = sub.add_parser("rules", help="list detection rules and their limitations")
     rules.add_argument("--json", action="store_true", help="JSON output")
+    rules.add_argument(
+        "--config",
+        default=None,
+        help="policy TOML file (explicit single source; default: discovered global/project policy)",
+    )
+    rules.add_argument(
+        "--no-config", action="store_true",
+        help="skip global/project policy discovery (explicit --config still applies)"
+    )
+    rules.add_argument(
+        "--policy-preset",
+        choices=["default", "relaxed", "strict"],
+        default=None,
+        help="built-in policy preset (default, relaxed, strict)",
+    )
     rules.set_defaults(func=_cmd_rules)
 
     mcp = sub.add_parser(

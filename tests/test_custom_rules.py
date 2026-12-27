@@ -267,3 +267,73 @@ def test_custom_output_and_exit_threshold(scan, style):
             descriptor = run["tool"]["driver"]["rules"][result["ruleIndex"]]
             assert descriptor["id"] == result["ruleId"]
             assert descriptor["properties"]["category"] == "custom"
+
+
+def test_rules_json_includes_custom_rules(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "policy.toml"
+    config.write_text(rule(), encoding="utf-8")
+    assert main(["rules", "--json", "--config", str(config)]) == 0
+    rules = json.loads(capsys.readouterr().out)
+    builtin = [r for r in rules if r["id"] == "DESTRUCTIVE_RM"]
+    custom_entries = [r for r in rules if r["id"] == "ACME_PUBLISH"]
+    assert len(builtin) == 1
+    assert len(custom_entries) == 1
+    entry = custom_entries[0]
+    assert list(entry.keys()) == list(builtin[0].keys())
+    assert entry == {
+        "id": "ACME_PUBLISH",
+        "title": "Package published",
+        "category": "custom",
+        "default_severity": "high",
+        "description": "A custom policy rule matches a command value.",
+        "remediation": "",
+        "limitations": (
+            "Checks only the configured command target. "
+            "The rule pattern is configured locally and is not shown."
+        ),
+    }
+    assert r"\bnpm\s+publish\b" not in json.dumps(entry)
+    assert "npm" not in json.dumps(entry)
+
+
+@pytest.mark.parametrize(("target", "label"), [("command", "command"), ("path", "path"), ("url", "url")])
+def test_rules_json_custom_rule_is_target_based(target, label, tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "policy.toml"
+    config.write_text(rule(target=target, remediation="Check it."), encoding="utf-8")
+    assert main(["rules", "--json", "--config", str(config)]) == 0
+    entry = next(r for r in json.loads(capsys.readouterr().out) if r["id"] == "ACME_PUBLISH")
+    assert entry["category"] == "custom"
+    assert entry["default_severity"] == "high"
+    assert f"matches a {label} value" in entry["description"]
+    assert f"configured {label} target" in entry["limitations"]
+    assert entry["remediation"] == "Check it."
+    assert r"\bnpm\s+publish\b" not in json.dumps(entry)
+
+
+def test_rules_json_preserves_defaults_without_config(tmp_path, monkeypatch, capsys):
+    from agent_soc.report import rules_as_dicts
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.chdir(tmp_path)
+    assert main(["rules", "--json"]) == 0
+    rules = json.loads(capsys.readouterr().out)
+    assert rules == rules_as_dicts()
+    assert not any(r["category"] == "custom" for r in rules)
+
+
+def test_rules_no_config_ignores_discovered_custom_rules(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    (tmp_path / "xdg" / "agent-soc").mkdir(parents=True)
+    (tmp_path / "xdg" / "agent-soc" / "config.toml").write_text(rule(), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    assert main(["rules", "--json", "--no-config"]) == 0
+    rules = json.loads(capsys.readouterr().out)
+    assert not any(r["id"] == "ACME_PUBLISH" for r in rules)

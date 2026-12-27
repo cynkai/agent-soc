@@ -86,6 +86,14 @@ would flag every call.
 Policy files themselves must be regular files of at most 1 MiB (1,048,576 bytes).
 Symlinks and other non-regular files are refused with a config error.
 
+## Listing custom rules
+
+`agent-soc rules --json` includes custom rules from the loaded policy (use
+`--config`, `--no-config`, or `--policy-preset` the same way as `scan`). Each
+entry uses the same keys as built-in rules, with category `custom`, a
+target-based description, and limitations. The configured pattern is never
+shown.
+
 ## Several policy files
 
 Custom rules of the global and the project file are added together. The same ID in
