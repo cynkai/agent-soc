@@ -106,6 +106,16 @@ entry uses the same keys as built-in rules, with category `custom`, a
 target-based description, and limitations. The configured pattern is never
 shown.
 
+Use `--category` and/or `--severity` to filter the list (text or JSON). The
+filters apply to built-in and custom rules the same way, and default output is
+unchanged when no filter is given.
+
+```bash
+agent-soc rules --category secret-exposure
+agent-soc rules --severity high --json
+agent-soc rules --category custom --config .agent-soc.toml --json
+```
+
 ## Several policy files
 
 Custom rules of the global and the project file are added together. The same ID in

@@ -11,7 +11,7 @@ import sys
 import unicodedata
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Sequence
 
 from . import TOOL_NAME, __version__
 from .baseline import apply_baseline, load_baseline, render_baseline
@@ -134,9 +134,31 @@ def _session_row(rec: dict, columns: int | None) -> str:
     return row
 
 
-def _print_rules(as_json: bool, policy: Policy | None = None) -> None:
+def _filter_rule_dicts(
+    rules: list[dict[str, Any]],
+    *,
+    category: str | None = None,
+    severity: str | None = None,
+) -> list[dict[str, Any]]:
+    out = rules
+    if category is not None:
+        out = [r for r in out if r["category"] == category]
+    if severity is not None:
+        out = [r for r in out if r["default_severity"] == severity]
+    return out
+
+
+def _print_rules(
+    as_json: bool,
+    policy: Policy | None = None,
+    *,
+    category: str | None = None,
+    severity: str | None = None,
+) -> None:
     custom = () if policy is None else policy.custom_rules
-    rules = rules_as_dicts(custom)
+    rules = _filter_rule_dicts(
+        rules_as_dicts(custom), category=category, severity=severity
+    )
     if as_json:
         print(json.dumps(rules, indent=2, ensure_ascii=False))
         return
@@ -151,7 +173,12 @@ def _print_rules(as_json: bool, policy: Policy | None = None) -> None:
 
 def _cmd_rules(args: argparse.Namespace) -> int:
     policy = _load_policy(args)
-    _print_rules(args.json, policy)
+    _print_rules(
+        args.json,
+        policy,
+        category=getattr(args, "category", None),
+        severity=getattr(args, "severity", None),
+    )
     return EXIT_OK
 
 
@@ -885,6 +912,20 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["default", "relaxed", "strict"],
         default=None,
         help="built-in policy preset (default, relaxed, strict)",
+    )
+    from .rules import RULES as _BUILTIN_RULES
+    category_choices = sorted({r.category for r in _BUILTIN_RULES} | {"custom"})
+    rules.add_argument(
+        "--category",
+        choices=category_choices,
+        default=None,
+        help="only show rules in this category",
+    )
+    rules.add_argument(
+        "--severity",
+        choices=[s.value for s in Severity],
+        default=None,
+        help="only show rules with this default severity",
     )
     rules.set_defaults(func=_cmd_rules)
 
