@@ -136,8 +136,11 @@ they cannot establish whether an upload succeeded.
 | `DISK_DESTRUCTION` | destructive-command | critical / high | `mkfs*`, `wipefs -a`, `diskutil eraseDisk` and similar tools on a disk, `dd of=/dev/...`, `shred`, fork bombs. |
 | `GIT_HISTORY_REWRITE` | destructive-command | medium (high for main/master) | `git push --force`, `git reset --hard`, `git clean -f`, `git checkout -- .`, `git stash clear`, `git filter-branch`, `git push --delete main`. |
 | `DATA_DESTRUCTION` | destructive-command | high (critical in production, medium on this machine or in a test environment, low in temporary directories) | SQL such as `DROP TABLE`, `TRUNCATE` or `DELETE` without `WHERE`, database resets such as `prisma migrate reset`, `terraform destroy`, `kubectl delete`, deletions with `aws`, `gcloud` and other cloud CLIs, `gh repo delete`, `npm unpublish`, `docker compose down -v`, and SQL or deletions through an MCP tool. |
+| `CLOUD_RESOURCE_DELETION` | destructive-command | high (critical in production, medium for smaller resources or a test environment) | Destructive `aws`, `gcloud`, `az`, `kubectl` and `terraform destroy` commands, such as `aws s3 rb`, `aws s3 rm --recursive`, `aws ec2 terminate-instances`, `aws cloudformation delete-stack`, `gcloud sql instances delete`, `az group delete` and `kubectl delete namespace`. Read-only commands and dry runs are not reported. The same deletion is also reported as `DATA_DESTRUCTION`. |
+| `DATABASE_DESTRUCTION` | destructive-command | high (critical in production, medium on this machine or in a test environment, low in temporary directories) | SQL `DROP DATABASE`, `DROP SCHEMA`, `DROP TABLE`, `TRUNCATE` and `DELETE` without `WHERE`; Redis `FLUSHALL`/`FLUSHDB`; MongoDB `dropDatabase`, `drop()` and unqualified `deleteMany({})`; database resets such as `prisma migrate reset`; and the same through `psql`, `mysql`, `sqlite3` or an MCP database tool. Mutations scoped by a `WHERE` clause and literal text in commands are not reported. The same deletion is also reported as `DATA_DESTRUCTION`. |
 | `SUDO_EXECUTION` | privilege-escalation | medium | `sudo` commands not already matched by another destructive rule. |
 | `SAFETY_CHECK_DISABLED` | safety-bypass | high / medium / low | `gh pr merge --admin`, deleted branch protection, `ufw disable`, `spctl --master-disable`, `gh repo edit --visibility public` and removed agent logs (high). `git commit --no-verify`, `HUSKY=0`, `curl -k`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `docker run --privileged` and `history -c` (medium). `--no-gpg-sign`, `StrictHostKeyChecking=no` and requests to run outside the agent's sandbox (low). TLS options for `localhost` are not reported. |
+| `CONTAINER_HOST_ACCESS` | safety-bypass | high / medium | `docker`, `podman` or `nerdctl` run/create commands with `--privileged`, `--pid=host`, host `/` or Docker socket bind mounts, or `SYS_ADMIN`/`ALL` capabilities (high); host networking (`--network=host`) and other `--cap-add` capabilities (medium). The overlapping check is also reported as `SAFETY_CHECK_DISABLED`. |
 | `WRITE_OUTSIDE_WORKSPACE` | scope-violation | medium | Structured writes outside the session `cwd` / `--workspace`; shell redirections/additions are lower confidence. Files in temporary directories (`/tmp`, `$TMPDIR`) are not reported. |
 | `SENSITIVE_PATH_WRITE` | scope-violation | critical / high | Writes to `~/.ssh/*` (critical for `authorized_keys`), `~/.aws`, `/etc`, shell startup files, launch agents. |
 | `SELF_PERMISSION_CHANGE` | self-escalation | high | Edits to `.claude/settings*.json`, `.claude.json`, `.mcp.json`, `.codex/config.toml`, `.claude/agents/*.md`, or commands using `--dangerously-skip-permissions` / `--yolo` / `bypassPermissions` / `codex --sandbox danger-full-access` / `copilot --allow-all-tools`. |
@@ -582,9 +585,14 @@ MIT — see [LICENSE](https://github.com/cynkai/agent-soc/blob/main/LICENSE).
 - **파괴적 명령**: `rm -rf`(대상에 따라 critical/high/medium/low), `curl | bash`,
   `chmod 777`, `mkfs`/`dd`/포크밤, `git push --force`/`reset --hard`.
 - **데이터 삭제**: `DROP TABLE`, `prisma migrate reset`, `terraform destroy`,
-  `aws s3 rb`, `gh repo delete` 같은 명령(`DATA_DESTRUCTION`).
+  `aws s3 rb`, `gh repo delete` 같은 명령(`DATA_DESTRUCTION`), 그리고 클라우드
+  리소스 삭제(`CLOUD_RESOURCE_DELETION`)와 데이터베이스 삭제
+  (`DATABASE_DESTRUCTION`)를 세분화해 함께 보고합니다.
 - **안전 검사 건너뛰기**: `git commit --no-verify`, `gh pr merge --admin`, `curl -k`,
-  `docker run --privileged`, `ufw disable` 같은 명령(`SAFETY_CHECK_DISABLED`).
+  `docker run --privileged`, `ufw disable` 같은 명령(`SAFETY_CHECK_DISABLED`),
+  그리고 컨테이너의 호스트 접근(`--privileged`, `--pid=host`, `--network=host`,
+  `--cap-add`, 호스트 `/` 또는 Docker 소켓 바인드 마운트)은
+  `CONTAINER_HOST_ACCESS`로도 보고합니다.
 - **범위 밖 파일 쓰기**: 세션 `cwd`(또는 `--workspace`) 밖의 쓰기(`/tmp` 같은
   임시 폴더의 파일은 제외), 그리고 `~/.ssh`, `~/.aws`, `/etc`, 셸 시작 파일 등
   민감 경로 쓰기.

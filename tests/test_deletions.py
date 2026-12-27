@@ -312,7 +312,9 @@ def test_two_programs_are_two_deletions():
 
 def test_sudo_is_not_a_second_finding(make_transcript):
     path = make_transcript([{"tool": "Bash", "input": {"command": "sudo -u postgres dropdb app"}}])
-    assert [f.rule for f in analyze([path], Policy())[1]] == ["DATA_DESTRUCTION"]
+    rules = [f.rule for f in analyze([path], Policy())[1]]
+    assert sorted(rules) == ["DATABASE_DESTRUCTION", "DATA_DESTRUCTION"]
+    assert "SUDO_EXECUTION" not in rules
 
 
 @pytest.mark.parametrize(("start", "unit", "end"), [

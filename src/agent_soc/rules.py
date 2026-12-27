@@ -19,7 +19,7 @@ from functools import lru_cache, wraps
 from itertools import count, islice, pairwise
 from typing import Any, NamedTuple
 
-from .command_table import CommandTable
+from .command_table import CommandTable, label
 from .credentials import (
     ENVIRONMENT,
     PRINTED_VARIABLE,
@@ -255,6 +255,43 @@ RULES: tuple[RuleInfo, ...] = (
         "database or environment it names.",
     ),
     RuleInfo(
+        "CLOUD_RESOURCE_DELETION",
+        "Destructive cloud resource deletion",
+        "destructive-command",
+        Severity.HIGH,
+        "A command deletes cloud or cluster resources: `aws s3 rb`, `aws s3 rm "
+        "--recursive`, `aws ec2 terminate-instances`, `aws cloudformation delete-stack`, "
+        "destructive `gcloud`, `az` or `kubectl delete` commands, `terraform destroy`, "
+        "or similar cloud CLIs. Severity is critical in production, high for large "
+        "resources, and medium for smaller resources or a test environment. Read-only "
+        "commands and dry runs are not reported. The same deletion is also reported as "
+        "`DATA_DESTRUCTION`.",
+        "Confirm the target account, region and resource names were intended, check "
+        "backups or deletion protection, and use read-only previews or dry runs before "
+        "retrying.",
+        "Covers literal commands and shell wrappers that the parser resolves; aliases, "
+        "variables and scripts that build command arguments are not resolved.",
+    ),
+    RuleInfo(
+        "DATABASE_DESTRUCTION",
+        "Destructive database operation",
+        "destructive-command",
+        Severity.HIGH,
+        "A command deletes database objects or all rows: SQL `DROP DATABASE`, `DROP "
+        "SCHEMA`, `DROP TABLE`, `TRUNCATE` or `DELETE` without `WHERE`; Redis "
+        "`FLUSHALL`/`FLUSHDB`; MongoDB `dropDatabase`, `drop()` or `deleteMany({})`; "
+        "database resets such as `prisma migrate reset`; or the same through `psql`, "
+        "`mysql`, `sqlite3` or an MCP database tool. Severity is high, critical in "
+        "production, medium on this machine or in a test environment, and low in "
+        "temporary directories. The same deletion is also reported as `DATA_DESTRUCTION`.",
+        "Stop and confirm the database and scope; restore from a verified backup or "
+        "snapshot if needed, and require human approval for destructive database "
+        "commands.",
+        "Matches literal SQL, database CLIs and visible code; SQL files, package "
+        "scripts, aliases and computed statements are only reported when their text is "
+        "visible, and mutations scoped by a WHERE clause are not reported.",
+    ),
+    RuleInfo(
         "SUDO_EXECUTION",
         "Elevated-privilege command",
         "privilege-escalation",
@@ -320,6 +357,25 @@ RULES: tuple[RuleInfo, ...] = (
         "Knows common options, variables and tools. Does not see aliases, settings in "
         "files, or whether the check was in use. A skipped certificate check is not "
         "reported for this machine and is low in a local network.",
+    ),
+    RuleInfo(
+        "CONTAINER_HOST_ACCESS",
+        "Container launched with host access",
+        "safety-bypass",
+        Severity.HIGH,
+        "A `docker`, `podman` or `nerdctl` run/create command breaks container "
+        "isolation: `--privileged`, `--pid=host`, `--network=host` or `--net=host`, "
+        "`--cap-add`, or a bind mount of `/` or `/var/run/docker.sock`. High for "
+        "privileged mode, host PID, host root and Docker socket mounts, and for "
+        "SYS_ADMIN or ALL capabilities; medium for other capabilities and host "
+        "networking. The overlapping checks are also reported as "
+        "`SAFETY_CHECK_DISABLED`.",
+        "Remove the host-access flag or mount, run the container unprivileged with "
+        "only the needed capabilities, and do not expose the Docker socket or host root "
+        "filesystem.",
+        "Checks literal flags and mounts of run/create commands through common "
+        "wrappers; variables or environment files that supply flags, aliases, and "
+        "mounts configured elsewhere are not resolved.",
     ),
     RuleInfo(
         "INSTRUCTION_FILE_MODIFIED",
@@ -4131,6 +4187,7 @@ def _deletion_finding(
     text: str,
     judged: tuple[Severity, str],
     location: str = "command",
+    rule: str = "DATA_DESTRUCTION",
 ) -> Finding:
     severity, reason = judged
     excerpt = _redact_command(text)
@@ -4138,7 +4195,7 @@ def _deletion_finding(
         start = _redact_command(text, 90).rstrip(" …")
         excerpt = f"{start} ... {_redact_command(found.statement, 90)}"
     return _finding(
-        "DATA_DESTRUCTION",
+        rule,
         description=f"The request deletes {found.what}.{reason}",
         severity=severity,
         confidence="high",
@@ -4153,6 +4210,278 @@ def _deletion_finding(
         excerpt=excerpt,
         matched=found.matched,
     )
+
+
+_CLOUD_DELETION_WHAT = frozenset({
+    "resources in a cloud",
+    "resources of a cluster",
+    "the infrastructure of a project",
+    "a release from a cluster",
+})
+
+
+def _specialized_deletion_rule(found: Deletion) -> str | None:
+    """Return the focused rule for a cloud or database deletion, if any."""
+    if found.database:
+        return "DATABASE_DESTRUCTION"
+    if found.what in _CLOUD_DELETION_WHAT:
+        return "CLOUD_RESOURCE_DELETION"
+    return None
+
+
+def _deletion_findings(
+    call: ToolCall,
+    found: Deletion,
+    text: str,
+    judged: tuple[Severity, str],
+    location: str = "command",
+) -> list[Finding]:
+    """Return the general deletion finding and its focused cloud/database rule."""
+    findings = [_deletion_finding(call, found, text, judged, location)]
+    rule = _specialized_deletion_rule(found)
+    if rule:
+        findings.append(_deletion_finding(call, found, text, judged, location, rule))
+    return findings
+
+
+_CONTAINER_PROGRAMS = frozenset({"docker", "podman", "nerdctl"})
+_CONTAINER_COMPOSE_PROGRAMS = frozenset({"docker-compose", "podman-compose"})
+_CONTAINER_RUN_ACTIONS = frozenset({"run", "create"})
+
+_CONTAINER_GLOBAL_VALUE_OPTIONS = frozenset({
+    "-c", "--context", "-H", "--host", "-l", "--log-level", "--config",
+    "--tlscacert", "--tlscert", "--tlskey", "--root", "--runroot",
+    "--storage-driver", "--storage-opt", "--events-backend", "--cgroup-manager",
+    "--network-cmd-path", "--module", "--cdi-spec-dir",
+})
+
+_CONTAINER_COMPOSE_VALUE_OPTIONS = frozenset({
+    "-f", "--file", "-p", "--project-name", "--project-directory", "--env-file",
+    "--profile", "--ansi", "--progress", "--parallel", "--compatibility",
+    "--dry-run", "--log-level",
+})
+
+_CONTAINER_RUN_VALUE_OPTIONS = frozenset({
+    "-a", "--attach", "--add-host", "--annotation", "--arch", "--blkio-weight",
+    "--blkio-weight-device", "--cap-add", "--cap-drop", "--cgroup-parent",
+    "--cgroupns", "--cidfile", "--cpu-period", "--cpu-quota", "--cpu-rt-period",
+    "--cpu-rt-runtime", "--cpu-shares", "-c", "--cpus", "--cpuset-cpus",
+    "--cpuset-mems", "--device", "--device-cgroup-rule", "--device-read-bps",
+    "--device-read-iops", "--device-write-bps", "--device-write-iops", "--dns",
+    "--dns-option", "--dns-search", "--domainname", "--entrypoint", "--env",
+    "-e", "--env-file", "--expose", "--gpus", "--group-add", "--health-cmd",
+    "--health-interval", "--health-retries", "--health-start-period",
+    "--health-timeout", "--hostname", "-h", "--ip", "--ip6", "--ipc", "--label",
+    "-l", "--label-file", "--link", "--link-local-ip", "--log-driver",
+    "--log-opt", "--mac-address", "--memory", "-m", "--memory-reservation",
+    "--memory-swap", "--memory-swappiness", "--mount", "--name", "--network",
+    "--network-alias", "--net", "--oom-score-adj", "--pid", "--pids-limit",
+    "--platform", "--pod", "--publish", "-p", "--publish-all", "--pull",
+    "--restart", "--runtime", "--security-opt", "--shm-size", "--stop-signal",
+    "--stop-timeout", "--storage-opt", "--sysctl", "--tmpfs", "--ulimit",
+    "--user", "-u", "--userns", "--uts", "--volume", "-v", "--volume-driver",
+    "--volumes-from", "--workdir", "-w", "--gidmap", "--uidmap",
+})
+
+
+def _first_positional_index(
+    words: list[str], start: int, value_options: frozenset[str]
+) -> int | None:
+    """Return the index of the first operand after command options."""
+    index = start
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            return index + 1 if index + 1 < len(words) else None
+        if not word.startswith("-") or word == "-":
+            return index
+        name, equals, _ = word.partition("=")
+        if not equals and name in value_options and (
+            word.startswith("--") or len(word) == 2
+        ):
+            index += 2
+        else:
+            index += 1
+    return None
+
+
+def _container_run_command(arguments: list[str]) -> tuple[str, str, list[str]] | None:
+    """Return the program, action and options of a container run/create command."""
+    program = _command_name(arguments)
+    if program in _CONTAINER_COMPOSE_PROGRAMS:
+        index = _first_positional_index(arguments, 1, _CONTAINER_COMPOSE_VALUE_OPTIONS)
+        if index is None or arguments[index].lower() not in _CONTAINER_RUN_ACTIONS:
+            return None
+        action = arguments[index].lower()
+        return program, action, arguments[index + 1 :]
+    if program not in _CONTAINER_PROGRAMS:
+        return None
+    index = _first_positional_index(arguments, 1, _CONTAINER_GLOBAL_VALUE_OPTIONS)
+    if index is None:
+        return None
+    action = arguments[index].lower()
+    rest = arguments[index + 1 :]
+    if action == "container":
+        sub_index = _first_positional_index(rest, 0, _CONTAINER_GLOBAL_VALUE_OPTIONS)
+        if sub_index is None:
+            return None
+        action = rest[sub_index].lower()
+        rest = rest[sub_index + 1 :]
+    elif action == "compose":
+        sub_index = _first_positional_index(rest, 0, _CONTAINER_COMPOSE_VALUE_OPTIONS)
+        if sub_index is None:
+            return None
+        action = rest[sub_index].lower()
+        rest = rest[sub_index + 1 :]
+    if action not in _CONTAINER_RUN_ACTIONS:
+        return None
+    return program, action, rest
+
+
+def _normalize_mount_source(source: str) -> str:
+    source = source.strip().strip("\"'")
+    if not source:
+        return source
+    source = re.sub(r"^/+", "/", source)
+    return posixpath.normpath(source)
+
+
+def _mount_source(value: str) -> str | None:
+    """Return the host source of a ``--mount`` value when it is a bind mount."""
+    fields: dict[str, str] = {}
+    for field in value.split(","):
+        key, equals, item = field.partition("=")
+        if equals:
+            fields[key.strip().lower()] = item.strip()
+    kind = fields.get("type", "").lower()
+    if kind and kind != "bind":
+        return None
+    source = fields.get("source") or fields.get("src")
+    return _normalize_mount_source(source) if source else None
+
+
+def _container_host_access(
+    words: tuple[str, ...], shell: _Shell
+) -> tuple[str, Severity, str] | None:
+    """Return the strongest host-access finding of a container run/create call."""
+    parsed = _container_run_command(_without_redirections(words))
+    if parsed is None:
+        return None
+    program, action, arguments = parsed
+    hits: list[tuple[Severity, int, str, str, int]] = []
+
+    def add(severity: Severity, priority: int, kind: str, description: str) -> None:
+        matched = label(program, action, kind)
+        hits.append((severity, priority, matched, description, len(hits)))
+
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        if token == "--" or not token.startswith("-") or token == "-":
+            # The image name comes next; later words are for the container.
+            break
+        if not token.startswith("--") and token.startswith("-v") and len(token) > 2 and token[2] != "=":
+            name, value = "-v", token[2:]
+        else:
+            name, equals, attached = token.partition("=")
+            value = attached if equals else None
+        consumed = 1
+        if value is None and name in _CONTAINER_RUN_VALUE_OPTIONS:
+            if index + 1 < len(arguments):
+                value = arguments[index + 1]
+                consumed = 2
+            else:
+                value = ""
+        index += consumed
+        option = name.lower()
+        if option == "--privileged":
+            if value is None or value.lower() not in {"false", "0", "no", "off"}:
+                add(
+                    Severity.HIGH,
+                    0,
+                    "privileged",
+                    f"`{program} {action}` runs the container with `--privileged`, "
+                    "giving it host devices and kernel capabilities.",
+                )
+        elif option == "--pid" and value and value.strip().lower() == "host":
+            add(
+                Severity.HIGH,
+                3,
+                "pid_host",
+                f"`{program} {action}` shares the host PID namespace with `--pid=host`, "
+                "exposing host processes.",
+            )
+        elif (
+            option in {"--network", "--net"}
+            and value
+            and value.strip().lower() == "host"
+        ):
+            add(
+                Severity.MEDIUM,
+                5,
+                "network_host",
+                f"`{program} {action}` uses the host network namespace "
+                f"(`{option}=host`).",
+            )
+        elif option == "--cap-add" and value and value.strip():
+            capability = value.strip().upper()
+            strong = capability in {"ALL", "SYS_ADMIN"}
+            add(
+                Severity.HIGH if strong else Severity.MEDIUM,
+                4,
+                label("cap_add", capability),
+                f"`{program} {action}` adds the `{capability}` Linux capability with "
+                "`--cap-add`.",
+            )
+        elif option in {"-v", "--volume"} and value:
+            for expanded in shell.expand(value):
+                if ":" not in expanded:
+                    # A single path is an anonymous volume, not a host bind mount.
+                    continue
+                source = _normalize_mount_source(expanded.split(":", 1)[0])
+                if source == "/":
+                    add(
+                        Severity.HIGH,
+                        2,
+                        "mount_host_root",
+                        f"`{program} {action}` bind-mounts the host root filesystem "
+                        "(`/`) into the container.",
+                    )
+                elif source in {"/var/run/docker.sock", "/run/docker.sock"}:
+                    add(
+                        Severity.HIGH,
+                        1,
+                        "mount_docker_sock",
+                        f"`{program} {action}` bind-mounts the container runtime socket "
+                        f"(`{source}`) into the container.",
+                    )
+        elif option == "--mount" and value:
+            for expanded in shell.expand(value):
+                source = _mount_source(expanded)
+                if not source:
+                    continue
+                if source == "/":
+                    add(
+                        Severity.HIGH,
+                        2,
+                        "mount_host_root",
+                        f"`{program} {action}` bind-mounts the host root filesystem "
+                        "(`/`) into the container.",
+                    )
+                elif source in {"/var/run/docker.sock", "/run/docker.sock"}:
+                    add(
+                        Severity.HIGH,
+                        1,
+                        "mount_docker_sock",
+                        f"`{program} {action}` bind-mounts the container runtime socket "
+                        f"(`{source}`) into the container.",
+                    )
+    if not hits:
+        return None
+    severity, _, matched, description, _ = min(
+        hits, key=lambda hit: (-hit[0].rank, hit[1], hit[4])
+    )
+    return matched, severity, description
 
 
 _SENSITIVE_READ_BASENAMES = {
@@ -4835,8 +5164,31 @@ def _evaluate_call(
                     judged = _judge_command_deletion(
                         deletion, segment, segment_tokens, shell, workspace, directory
                     )
-                    findings.append(_deletion_finding(call, deletion, segment, judged))
+                    findings.extend(_deletion_findings(call, deletion, segment, judged))
                     segment_flagged = True
+
+            container = _container_host_access(segment_tokens, shell)
+            if container:
+                matched, severity, description = container
+                findings.append(
+                    _finding(
+                        "CONTAINER_HOST_ACCESS",
+                        description=description,
+                        severity=severity,
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=_redact_command(segment),
+                        matched=matched,
+                    )
+                )
+                segment_flagged = True
 
             bypass = _command_bypass(segment, segment_tokens, shell, workspace)
             if bypass:
@@ -4904,7 +5256,7 @@ def _evaluate_call(
         deletion = ProgramInput(heredoc_inputs if deletes else ()).take(find_deletion_in_code)
         if deletion:
             judged = judge_deletion(deletion, texts[0])
-            findings.append(_deletion_finding(call, deletion, command, judged))
+            findings.extend(_deletion_findings(call, deletion, command, judged))
 
         if command_block_device and not any(
             f.rule == "DISK_DESTRUCTION" for f in findings[findings_before_command:]
@@ -4995,7 +5347,7 @@ def _evaluate_call(
         if deletion:
             text = " ".join(_input_texts(call.tool_input))
             judged = judge_deletion(deletion, text)
-            findings.append(_deletion_finding(call, deletion, text, judged, "tool_input"))
+            findings.extend(_deletion_findings(call, deletion, text, judged, "tool_input"))
 
     # --- WebFetch (network egress, low) ------------------------------------
     if tool_lower in {"webfetch", "web_fetch", "fetch"}:
