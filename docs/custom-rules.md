@@ -124,6 +124,32 @@ agent-soc rules --search Credential
 agent-soc rules --search rm --category destructive-command
 ```
 
+## Exact ID lookup
+
+`--id` matches a rule by its full ID (case-insensitive). This differs from
+`--search`, which is a case-insensitive literal substring match across id,
+title, and description.
+
+```bash
+# Exact ID lookup (case-insensitive)
+agent-soc rules --id SECRET_IN_TOOL_OUTPUT --json
+```
+
+Unknown ID behavior differs:
+
+- `--search` with no match: exits `0` and prints an empty JSON list (`[]`).
+- `--id` with no match: exits `1` and prints an error to stderr (no JSON list).
+
+```bash
+# --search: no match -> exit 0, empty list
+agent-soc rules --search NONEXISTENT_RULE_XYZ --json
+# []
+
+# --id: no match -> exit 1, stderr message
+agent-soc rules --id NONEXISTENT_RULE_XYZ --json
+# agent-soc: rule 'NONEXISTENT_RULE_XYZ' not found
+```
+
 ## Several policy files
 
 Custom rules of the global and the project file are added together. The same ID in
