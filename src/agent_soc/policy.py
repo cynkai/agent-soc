@@ -16,6 +16,7 @@ DESTRUCTIVE_RM = "medium"
 
 from __future__ import annotations
 
+import errno
 import os
 import stat
 from dataclasses import dataclass, field
@@ -26,6 +27,9 @@ from .models import Severity
 
 if TYPE_CHECKING:
     from .custom_rules import CustomRule
+
+
+MAX_POLICY_BYTES = 1024 * 1024
 
 
 @dataclass
@@ -85,24 +89,44 @@ def get_builtin_preset(name: str) -> Policy:
     return _parse_policy_data(data)
 
 
+def _read_policy_bytes(path: Path, limit: int) -> bytes:
+    before = os.lstat(path)
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError("expected regular policy file")
+    flags = os.O_RDONLY
+    if os.name == "nt":
+        if before.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            raise ValueError("expected regular policy file")
+        flags |= os.O_BINARY
+    else:
+        flags |= os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError("expected regular policy file") from None
+        raise
+    with os.fdopen(fd, "rb") as fh:
+        after = os.fstat(fh.fileno())
+        if not stat.S_ISREG(after.st_mode) or not os.path.samestat(before, after):
+            raise ValueError("expected regular policy file")
+        raw = fh.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("policy file too large")
+    return raw
+
+
 def _load_toml(path: Path, *, max_bytes: int | None = None) -> dict[str, Any]:
     try:
         import tomllib  # Python 3.11+
     except ModuleNotFoundError:  # pragma: no cover - Python 3.10 fallback
         import tomli as tomllib  # type: ignore[no-redef]
-    if max_bytes is not None and not stat.S_ISREG(path.stat().st_mode):
-        raise ValueError("expected regular policy file")
-    with path.open("rb") as fh:
-        try:
-            if max_bytes is None:
-                data = tomllib.load(fh)
-            else:
-                raw = fh.read(max_bytes + 1)
-                if len(raw) > max_bytes:
-                    raise ValueError("policy file too large")
-                data = tomllib.loads(raw.decode("utf-8"))
-        except RecursionError as exc:
-            raise ValueError("TOML nesting is too deep") from exc
+    limit = MAX_POLICY_BYTES if max_bytes is None else max_bytes
+    raw = _read_policy_bytes(path, limit)
+    try:
+        data = tomllib.loads(raw.decode("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("TOML nesting is too deep") from exc
     if not isinstance(data, dict):
         raise ValueError("config root must be a table")
     return data
@@ -212,6 +236,16 @@ def _parse_policy_data(data: dict[str, Any], *, source: str | None = None) -> Po
     return policy
 
 
+def _policy_path_exists(path: Path) -> bool:
+    # lstat so a symlink (including a broken one) is reported to the loader's
+    # regular-file check instead of being followed or treated as missing.
+    try:
+        os.lstat(path)
+    except OSError:
+        return False
+    return True
+
+
 def load_policy(path: str | Path | None, *, max_bytes: int | None = None) -> Policy:
     if path is None:
         return Policy()
@@ -219,7 +253,7 @@ def load_policy(path: str | Path | None, *, max_bytes: int | None = None) -> Pol
         p = Path(path).expanduser()
     except RuntimeError as exc:
         raise ValueError(f"cannot expand config path: {path}") from exc
-    if not p.exists():
+    if not _policy_path_exists(p):
         raise FileNotFoundError(f"config file not found: {p}")
     data = _load_toml(p, max_bytes=max_bytes)
     return _parse_policy_data(data, source=str(p))
@@ -238,11 +272,11 @@ def discover_policy_paths(*, project_dir: str | Path | None = None) -> list[Path
         global_path = global_config_path()
     except RuntimeError:
         global_path = None
-    if global_path is not None and global_path.is_file():
+    if global_path is not None and _policy_path_exists(global_path):
         paths.append(global_path)
     root = Path(project_dir) if project_dir is not None else Path(".")
     project_path = root / ".agent-soc.toml"
-    if project_path.is_file():
+    if _policy_path_exists(project_path):
         paths.append(project_path)
     return paths
 
@@ -289,7 +323,8 @@ def load_discovered_policies(*, project_dir: str | Path | None = None) -> Policy
     """Load and merge discovered global/project policies.
 
     Precedence: global config < project .agent-soc.toml. Missing files are
-    ignored. Malformed files raise ValueError/FileNotFoundError as config errors.
+    ignored. Malformed, non-regular, or oversized files raise
+    ValueError/FileNotFoundError as config errors.
     """
     merged_data: dict[str, Any] = {}
     sources: list[str] = []
@@ -334,7 +369,7 @@ def load_policy_with_preset(
             p = Path(config_path).expanduser()
         except RuntimeError as exc:
             raise ValueError(f"cannot expand config path: {config_path}") from exc
-        if not p.exists():
+        if not _policy_path_exists(p):
             raise FileNotFoundError(f"config file not found: {p}")
         data = _load_toml(p, max_bytes=max_bytes)
         _parse_policy_data(data, source=str(p))

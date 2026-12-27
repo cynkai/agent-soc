@@ -83,6 +83,9 @@ repeats are refused. The other limits are 50 rules, 500 states for one pattern a
 `x{50}` counts 50 times. A pattern that matches empty text is refused, because it
 would flag every call.
 
+Policy files themselves must be regular files of at most 1 MiB (1,048,576 bytes).
+Symlinks and other non-regular files are refused with a config error.
+
 ## Several policy files
 
 Custom rules of the global and the project file are added together. The same ID in

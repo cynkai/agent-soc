@@ -372,6 +372,11 @@ Optional policy files are discovered automatically:
 - Global: `$XDG_CONFIG_HOME/agent-soc/config.toml` (or `~/.config/agent-soc/config.toml`)
 - Project: `.agent-soc.toml` in the current directory
 
+Policy files must be regular files of at most **1 MiB** (1,048,576 bytes).
+Symlinks and other non-regular files (such as FIFOs or directories) are refused
+with a config error, and oversized files are rejected before parsing. Limit and
+file-type diagnostics never include file contents.
+
 When both exist, project values override global values by key (`severity_overrides`
 are also replaced by key, so a project can clear or replace a global override).
 Conflicting cross-source settings (for example a rule disabled globally but

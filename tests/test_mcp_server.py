@@ -979,14 +979,14 @@ def test_policy_errors_are_private_and_recover(tool, case, tmp_path, make_transc
         config.mkdir()
     elif case == "unreadable":
         config.touch()
-        original = Path.open
+        original = os.open
 
-        def deny_policy(self, *args, **kwargs):
-            if self == config:
+        def deny_policy(path, *args, **kwargs):
+            if Path(path) == config:
                 raise PermissionError("private-marker")
-            return original(self, *args, **kwargs)
+            return original(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "open", deny_policy)
+        monkeypatch.setattr("agent_soc.policy.os.open", deny_policy)
     elif case == "oversized":
         config.write_bytes(b"#" + b"x" * MAX_POLICY_BYTES)
     elif case == "malformed":

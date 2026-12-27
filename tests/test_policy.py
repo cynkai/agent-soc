@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -67,7 +68,155 @@ def test_explicit_policy_precedence(options, tmp_path, monkeypatch):
     assert policy.allow_write == ["logs"]
     assert not policy.disable_rules
 
+
 from agent_soc.policy import discover_policy_paths, load_discovered_policies
+
+
+def _policy_bytes_of_size(size: int, body: str = 'min_severity = "low"\n') -> bytes:
+    pad = size - len(body)
+    assert pad >= 2
+    return (body + "#" + "x" * (pad - 2) + "\n").encode("utf-8")
+
+
+def test_policy_exact_size_limit_loads(tmp_path):
+    from agent_soc.policy import MAX_POLICY_BYTES, load_policy_with_preset
+
+    config = tmp_path / "boundary.toml"
+    config.write_bytes(_policy_bytes_of_size(MAX_POLICY_BYTES))
+    assert config.stat().st_size == MAX_POLICY_BYTES
+    assert load_policy(config).min_severity == Severity.LOW
+    assert load_policy_with_preset("strict", config_path=config).min_severity == Severity.LOW
+
+
+def test_oversized_explicit_policy_rejected(tmp_path, clean_fixture, capsys):
+    from agent_soc.policy import MAX_POLICY_BYTES, load_policy_with_preset
+
+    marker = "private-policy-marker"
+    config = tmp_path / "oversized.toml"
+    config.write_bytes(b"#" + marker.encode() + b"x" * MAX_POLICY_BYTES)
+    with pytest.raises(ValueError, match="policy file too large") as exc:
+        load_policy(config)
+    assert marker not in str(exc.value)
+    with pytest.raises(ValueError, match="policy file too large"):
+        load_policy_with_preset("strict", config_path=config)
+    assert main(["scan", str(clean_fixture), "--config", str(config), "--no-config"]) == EXIT_ERROR
+    err = capsys.readouterr().err
+    assert "config error" in err and "policy file too large" in err
+    assert marker not in err
+
+
+@pytest.mark.parametrize("kind", ["global", "project"])
+def test_oversized_discovered_policy_rejected(kind, tmp_path, monkeypatch):
+    from agent_soc.policy import MAX_POLICY_BYTES, load_policy_with_preset
+
+    xdg = tmp_path / "xdg"
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    if kind == "global":
+        target = xdg / "agent-soc" / "config.toml"
+        target.parent.mkdir(parents=True)
+    else:
+        target = project / ".agent-soc.toml"
+    target.write_bytes(b"#" + b"x" * MAX_POLICY_BYTES)
+    with pytest.raises(ValueError, match="policy file too large"):
+        load_discovered_policies(project_dir=project)
+    with pytest.raises(ValueError, match="policy file too large"):
+        load_policy_with_preset("strict", project_dir=project)
+
+
+def test_policy_symlinks_rejected(tmp_path, monkeypatch):
+    from agent_soc.policy import load_policy_with_preset
+
+    target = tmp_path / "real.toml"
+    target.write_text('min_severity = "low"\n', encoding="utf-8")
+    link = tmp_path / "link.toml"
+    link.symlink_to(target)
+    with pytest.raises(ValueError, match="expected regular policy file"):
+        load_policy(link)
+    with pytest.raises(ValueError, match="expected regular policy file"):
+        load_policy_with_preset("strict", config_path=link)
+    broken = tmp_path / "broken.toml"
+    broken.symlink_to(tmp_path / "missing.toml")
+    with pytest.raises(ValueError, match="expected regular policy file"):
+        load_policy(broken)
+
+    xdg = tmp_path / "xdg"
+    global_config = xdg / "agent-soc" / "config.toml"
+    global_config.parent.mkdir(parents=True)
+    global_config.symlink_to(target)
+    project = tmp_path / "project"
+    project.mkdir()
+    project_config = project / ".agent-soc.toml"
+    project_config.symlink_to(target)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    with pytest.raises(ValueError, match="expected regular policy file"):
+        load_discovered_policies(project_dir=project)
+    project_config.unlink()
+    with pytest.raises(ValueError, match="expected regular policy file"):
+        load_discovered_policies(project_dir=project)
+    with pytest.raises(ValueError, match="expected regular policy file"):
+        load_policy_with_preset("strict", project_dir=project)
+
+
+def test_policy_non_regular_input_rejected(tmp_path, monkeypatch):
+    from agent_soc.policy import load_policy_with_preset
+
+    directory = tmp_path / "config-dir"
+    directory.mkdir()
+    with pytest.raises(ValueError, match="expected regular policy file"):
+        load_policy(directory)
+    with pytest.raises(ValueError, match="expected regular policy file"):
+        load_policy_with_preset("strict", config_path=directory)
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "config.fifo"
+        os.mkfifo(fifo)
+        with pytest.raises(ValueError, match="expected regular policy file"):
+            load_policy(fifo)
+        project = tmp_path / "project"
+        project.mkdir()
+        discovered_fifo = project / ".agent-soc.toml"
+        os.mkfifo(discovered_fifo)
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        with pytest.raises(ValueError, match="expected regular policy file"):
+            load_discovered_policies(project_dir=project)
+        with pytest.raises(ValueError, match="expected regular policy file"):
+            load_policy_with_preset("strict", project_dir=project)
+
+
+def test_explicit_max_bytes_override(tmp_path):
+    from agent_soc.policy import load_policy_with_preset
+
+    config = tmp_path / "policy.toml"
+    config.write_text('min_severity = "low"\n', encoding="utf-8")
+    size = config.stat().st_size
+    assert load_policy(config, max_bytes=size).min_severity == Severity.LOW
+    with pytest.raises(ValueError, match="policy file too large"):
+        load_policy(config, max_bytes=size - 1)
+    with pytest.raises(ValueError, match="policy file too large"):
+        load_policy_with_preset("strict", config_path=config, max_bytes=size - 1)
+
+
+def test_valid_policy_loads_via_all_entries(tmp_path, monkeypatch):
+    from agent_soc.policy import load_policy_with_preset
+
+    xdg = tmp_path / "xdg"
+    global_dir = xdg / "agent-soc"
+    global_dir.mkdir(parents=True)
+    (global_dir / "config.toml").write_text('min_severity = "medium"\n', encoding="utf-8")
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / ".agent-soc.toml").write_text('allow_domains = ["example.org"]\n', encoding="utf-8")
+    explicit = tmp_path / "explicit.toml"
+    explicit.write_text('min_severity = "high"\n', encoding="utf-8")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+
+    assert load_policy(explicit).min_severity == Severity.HIGH
+    discovered = load_discovered_policies(project_dir=project)
+    assert discovered.min_severity == Severity.MEDIUM
+    assert discovered.allow_domains == ["example.org"]
+    preset = load_policy_with_preset("relaxed", config_path=explicit)
+    assert preset.min_severity == Severity.HIGH
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "policy"

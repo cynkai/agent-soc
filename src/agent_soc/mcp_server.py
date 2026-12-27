@@ -38,7 +38,13 @@ from .engine import (
 )
 from .models import Severity
 from .parsers.bounded import LIMIT_WARNING
-from .policy import PRESET_NAMES, Policy, load_policy, load_policy_with_preset
+from .policy import (
+    MAX_POLICY_BYTES,
+    PRESET_NAMES,
+    Policy,
+    load_policy,
+    load_policy_with_preset,
+)
 from .redact import mask_credentials
 from .report import (
     build_coverage,
@@ -55,7 +61,6 @@ MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 MAX_BATCH_ITEMS = 100
 MAX_ERROR_CHARS = 8 * 1024
 MAX_EXPANDED_PATHS = 256
-MAX_POLICY_BYTES = 1024 * 1024
 
 _POLICY_PROPERTIES = {
     "policy_preset": {
