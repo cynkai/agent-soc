@@ -318,43 +318,21 @@ OpenCode, Cursor) read-only, use `agent-soc config-audit local` (add
 See [configuration audit](https://github.com/cynkai/agent-soc/blob/main/docs/config-audit.md) for triggers, privacy, exit
 codes and limitations.
 
-## Agent integration
+## Real-time protection during agent sessions
 
-### Skill
+`agent-soc` is local-first and read-only. It **does not block tool calls at runtime**; it risk-checks agent activity from recorded transcripts. Use it after the fact, or wire it into agent sessions for on-demand checks and automatic session-end guardrails.
 
-`skills/agent-soc/SKILL.md` is a ready-to-use skill for coding agents
-(Claude Code and other clients that read `SKILL.md` folders). It instructs the
-agent to run `agent-soc scan`, interpret evidence, and avoid quoting secrets.
+| Mode | What it does | Blocks actions? |
+| --- | --- | --- |
+| **Scan past logs** (`scan` / `replay` / CI) | Audits recorded transcripts after a run; produces Markdown/JSON/SARIF/JUnit reports and offline replay. | No (after-the-fact audit) |
+| **Risk-check during a session** (MCP server) | Exposes read-only tools (`scan_transcript`, `scan_latest`, `list_sessions`, `list_rules`) so an agent/client can inspect recent or selected transcripts on demand. Local stdio, no network calls. | No (read-only risk check) |
+| **Local guardrail at session end** (Claude Code hook) | Runs `agent-soc hook` on `SessionEnd`, audits that session's transcript, and prints a short stderr message when findings meet the selected severity (default: high). SessionEnd cannot be blocked. | No (automatic end-of-session audit) |
 
-```bash
-mkdir -p ~/.claude/skills
-ln -s "$(pwd)/skills/agent-soc" ~/.claude/skills/agent-soc
-```
+For details, see [MCP server](https://github.com/cynkai/agent-soc/blob/main/docs/mcp.md), [Claude Code hook](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md), and [Claude Code plugin](https://github.com/cynkai/agent-soc/blob/main/docs/plugin.md).
 
-The layout follows the common `skills/<name>/SKILL.md` convention used by
-skill-distribution CLIs such as `npx skills add`; check your CLI's current
-syntax and treat that channel as **not verified** by this release.
+### MCP server (risk-check during agent sessions)
 
-### MCP server
-
-`agent-soc mcp` runs a local stdio MCP server (JSON-RPC 2.0, Python stdlib
-only) exposing four read-only tools: `scan_transcript`, `scan_latest`,
-`list_sessions`, and `list_rules`. `scan_transcript` and `scan_latest` accept
-the same format, workspace, severity and optional `baseline` inputs (a path to
-a baseline JSON file); relative `baseline` paths resolve against the server's
-working directory. `scan_latest` and `list_sessions` also accept optional
-`since` and `until` strings (a duration like `24h`, `7d`, `2w`, or a local
-calendar date like `2026-12-20`) to include only transcripts modified at or
-after / on or before that cutoff; an OpenCode database is treated as one file
-and scanned whole.
-`scan_transcript` and `scan_latest` also accept optional `config` (a path to
-an explicit policy TOML file) and `policy_preset` (`default`, `relaxed`,
-`strict`) inputs, matching `scan --config FILE` and `--policy-preset`.
-The MCP server keeps the explicit-inputs-only posture: it never loads
-discovered or global policy files. The preset is the lowest precedence
-policy layer; an explicit config, and the `workspace` and `min_severity`
-arguments, apply on top.
-Example client configuration:
+Run a local stdio MCP server (JSON-RPC 2.0, Python stdlib only). An MCP-capable agent can call it during a session to scan transcripts/rules without leaving the machine.
 
 ```json
 {
@@ -367,13 +345,54 @@ Example client configuration:
 }
 ```
 
-### Claude Code hook
+The MCP server keeps the explicit-inputs-only posture: it never loads discovered/global policy files. `scan_transcript` / `scan_latest` accept explicit `config`, `policy_preset`, `workspace`, `min_severity`, and `baseline` inputs; see [MCP scan policies](https://github.com/cynkai/agent-soc/blob/main/docs/mcp.md).
 
-To audit each Claude Code session when it ends, add `agent-soc hook` as a
-`SessionEnd` hook. It prints one line when there are findings of high or critical
-severity. Pass `--baseline FILE` with a baseline written by
-`agent-soc scan --write-baseline` to suppress reviewed findings.
-See [Claude Code hook](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md).
+### Claude Code hook (local guardrail at session end)
+
+Add `agent-soc hook` as a Claude Code `SessionEnd` hook to audit each session automatically when it ends:
+
+```json
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-soc hook",
+            "timeout": 60
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+This is a local, after-session guardrail (not a runtime blocker). To suppress reviewed findings, pass `--baseline FILE` from `agent-soc scan --write-baseline`; see [Claude Code hook](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md).
+
+### Claude Code plugin (easy setup)
+
+The plugin bundles the skill, SessionEnd hook, and local MCP server. Install the CLI first, then:
+
+```sh
+python3 -m pip install agent-soc
+claude plugin marketplace add cynkai/agent-soc
+claude plugin install agent-soc@agent-soc-marketplace
+```
+
+Start a new Claude Code session. See [Claude Code plugin](https://github.com/cynkai/agent-soc/blob/main/docs/plugin.md) for pause/remove and troubleshooting.
+
+### Skill
+
+`skills/agent-soc/SKILL.md` is a ready-to-use skill for coding agents (Claude Code and other clients that read `SKILL.md` folders). It instructs the agent to run `agent-soc scan`, interpret evidence, and avoid quoting secrets.
+
+```bash
+mkdir -p ~/.claude/skills
+ln -s "$(pwd)/skills/agent-soc" ~/.claude/skills/agent-soc
+```
+
+The layout follows the common `skills/<name>/SKILL.md` convention used by skill-distribution CLIs such as `npx skills add`; check your CLI's current syntax and treat that channel as **not verified** by this release.
 
 ## Use as a CI/PR gate
 
