@@ -464,6 +464,68 @@ Useful CI options (supported by `scan`): `--fail-on <severity>`, `--quiet`,
 outputs. The repository's own CI runs clean/suspicious fixtures expecting exit
 `0` and `2`.
 
+### Upload findings to GitHub Code Scanning (SARIF)
+
+The composite action above publishes aggregate counts only. To show findings in
+GitHub Code Scanning, run the CLI to produce a SARIF file and upload it with
+[`github/codeql-action/upload-sarif`](https://github.com/github/codeql-action/tree/main/upload-sarif).
+`agent-soc scan` exits `0` when clean, `2` when findings meet `--fail-on`, and
+`1` on scan/config/input errors; write the SARIF file and upload it before
+failing the job so Code Scanning still receives the results.
+
+Copy this workflow into `.github/workflows/agent-soc-sarif.yml` (also available
+as [`examples/session-audit-sarif.yml`](https://github.com/cynkai/agent-soc/blob/main/examples/session-audit-sarif.yml)):
+
+```yaml
+name: Agent session audit (SARIF)
+on: pull_request
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install agent-soc
+        run: python -m pip install --disable-pip-version-check --no-input "agent-soc==0.4.1"
+
+      - name: Scan session transcript
+        id: scan
+        shell: bash
+        run: |
+          set +e
+          agent-soc scan --no-config path/to/session.jsonl --fail-on high --sarif results.sarif --quiet
+          status=$?
+          echo "exit_code=$status" >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always() && hashFiles('results.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: results.sarif
+
+      - name: Report scan result
+        if: steps.scan.outputs.exit_code != '0'
+        run: exit "${{ steps.scan.outputs.exit_code }}"
+```
+
+Replace `path/to/session.jsonl` with your transcript file, directory, or
+OpenCode database path (or pass several paths). The example uses `--no-config`,
+`--fail-on high`, and `--sarif` (SARIF 2.1.0); add other supported `scan`
+options such as `--config`, `--policy-preset`, `--baseline`, or
+`--strict-coverage` as needed.
+
 ## Policy configuration
 
 Optional policy files are discovered automatically:

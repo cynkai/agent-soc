@@ -225,3 +225,11 @@ from the `base` input when set.
 - The action depends on the runner's Git history and Python; it runs where
   `bash`, `git` and Python 3.10+ are available, such as the GitHub-hosted
   Linux, macOS and Windows images.
+
+## Code Scanning (SARIF)
+
+This action publishes aggregate counts only and does not write or upload SARIF.
+To send findings to GitHub Code Scanning, run `agent-soc scan --sarif results.sarif`
+and upload the result with `github/codeql-action/upload-sarif`; see the
+[SARIF upload example](../README.md#upload-findings-to-github-code-scanning-sarif)
+in the README for a copy-paste workflow.
