@@ -1,5 +1,10 @@
 # agent-soc
 
+[![CI](https://github.com/cynkai/agent-soc/actions/workflows/ci.yml/badge.svg)](https://github.com/cynkai/agent-soc/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/agent-soc.svg)](https://pypi.org/project/agent-soc/)
+[![Python versions](https://img.shields.io/pypi/pyversions/agent-soc.svg)](https://pypi.org/project/agent-soc/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/cynkai/agent-soc/blob/main/LICENSE)
+
 **Audit what your coding agent actually did — catch risky commands, secret leaks, and exfil attempts before they slip through.**
 
 `agent-soc` is a local-first security audit CLI for AI coding agent transcripts. It scans recorded sessions from **Claude Code, Codex, OpenCode, Gemini CLI, and Copilot CLI**, flags dangerous behavior with masked evidence, and runs entirely on your machine (no network calls). It reviews activity after the fact; it does not block actions.
@@ -61,6 +66,13 @@ These are real `agent-soc` rules/findings (the demo above reproduces the first t
 - **Session/replay audit.** Understands tool calls in session order, correlates events (for example sensitive read then outbound transfer), and can render an offline HTML replay.
 - **Policy/custom rules you can tune.** Use config presets/files, severity overrides, allowlists, baselines, and custom rules to fit your workflow without changing code.
 - **Machine-readable outputs for automation.** Markdown, JSON, SARIF, and JUnit outputs; CI gating with `--fail-on` (exit `2` when findings meet the threshold).
+
+## Works with
+
+- **Agent logs / transcripts:** Claude Code (`.jsonl`), Codex rollouts (`.jsonl` / `.jsonl.zst`), OpenCode SQLite (`.db` / `.sqlite` / `.sqlite3`), Gemini CLI session JSON/JSONL, Copilot CLI `events.jsonl`.
+- **Inputs:** a transcript file, directory, or OpenCode DB path; or discover local sessions with `agent-soc sessions --source ...` / `agent-soc scan --latest --source claude-code|codex|opencode|gemini|copilot|all`.
+- **Integrations:** CLI, [GitHub Action](https://github.com/cynkai/agent-soc/blob/main/action.yml), local MCP server (`agent-soc mcp`), and pre-commit config-audit hooks for `.mcp.json` / `SKILL.md` (see [`.pre-commit-hooks.yaml`](https://github.com/cynkai/agent-soc/blob/main/.pre-commit-hooks.yaml)).
+- **Outputs:** Markdown, JSON, SARIF, JUnit XML, and an offline HTML replay (`agent-soc replay`).
 
 ## Replay an incident offline
 
@@ -180,6 +192,31 @@ agent-soc scan <transcript.jsonl> --quiet --fail-on high
 # List detection rules (machine-readable)
 agent-soc rules --json
 ```
+
+<details>
+<summary>Sample output shape (JSON)</summary>
+
+`agent-soc scan <transcript> --format json` emits machine-readable output (Markdown/JSON/SARIF/JUnit are also supported):
+
+```json
+{
+  "schema_version": "1.0",
+  "tool": { "name": "agent-soc", "version": "0.4.1" },
+  "summary": {
+    "findings": 0,
+    "by_severity": { "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0 },
+    "rules_triggered": [],
+    "sessions_scanned": 1,
+    "tool_calls_analyzed": 5
+  },
+  "findings": [],
+  "coverage": { "sessions": 1, "tool_calls": 5, "skipped_files": 0, "partial_records": false, "incomplete": false }
+}
+```
+
+Full reports also include `sessions`, `limitations`, and `warnings`.
+
+</details>
 
 When writing several files, `scan` backs up each existing output except the
 last with a temporary hard link so it can undo earlier replacements if a
