@@ -226,6 +226,27 @@ def test_rules_search_text_json_parity(capsys) -> None:
     assert "SECRET_IN_COMMAND" in ids_json2
 
 
+def test_rules_exact_id_lookup(capsys) -> None:
+    # Test exact rule ID lookup via --search with a known rule ID
+    rc = main(["rules", "--search", "SECRET_IN_TOOL_OUTPUT", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert len(rules) == 1
+    assert rules[0]["id"] == "SECRET_IN_TOOL_OUTPUT"
+    # Verify the output includes description, remediation, and limitations
+    assert "description" in rules[0]
+    assert "remediation" in rules[0]
+    assert "limitations" in rules[0]
+
+
+def test_rules_exact_id_lookup_not_found(capsys) -> None:
+    # Test that looking up a non-existent rule ID returns empty list
+    rc = main(["rules", "--search", "NONEXISTENT_RULE_XYZ", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert rules == []
+
+
 def test_rules_search_custom_pattern_privacy(capsys, tmp_path) -> None:
     # Custom rules should never leak their configured pattern
     config = tmp_path / "policy.toml"
