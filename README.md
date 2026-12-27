@@ -514,6 +514,17 @@ calls at runtime.
 error), `2` = findings met `--fail-on` threshold, `1` = error (invalid input,
 config/baseline error, unreadable/skipped input, or strict-coverage failure).
 
+### Choosing a `--fail-on` threshold
+
+`scan --fail-on <severity>` (default `none`) exits `2` when any finding is at or above the chosen severity (`critical` > `high` > `medium` > `low` > `info`).
+
+- `high` — practical CI gate: block high/critical findings while still reporting lower-severity ones.
+- `medium` — stricter gate or scheduled audit when you want earlier signal.
+- `low` / `info` — audit mode; review manually because lower-severity rules can be noisy.
+- `none` — no finding-based gate; exit code still reports scan errors (`1`).
+
+Pick the lowest severity you are willing to block on, then reduce noise with policy controls (`--min-severity`, rule overrides/disable, baselines) instead of raising the threshold blindly.
+
 ### GitHub Actions (copy-paste)
 
 Copy this workflow into `.github/workflows/agent-soc.yml` (also available as
