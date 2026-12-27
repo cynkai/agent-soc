@@ -390,6 +390,11 @@ outcome.onchange = filter.onchange = () => {
 reset.disabled = true;
 query.oninput = () => { rebuild(); filter.onchange(); };
 query.onkeydown = event => {
+  if (event.key === 'Escape' && !event.isComposing && (query.value || filter.value || outcome.value)) {
+    event.preventDefault();
+    reset.onclick();
+    return;
+  }
   if (event.key !== 'Enter' || event.isComposing || !visible.length) return;
   event.preventDefault();
   jump(0);

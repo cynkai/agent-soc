@@ -44,7 +44,8 @@ Open a local replay of `render([demo()] * 1667)` in offline Chromium at
 390 × 844. From event 1, search for `s1667 curl possible_exfil` and press
 Enter. Focus should land on event 10,001. Escape returns to its chain
 finding. Choose Denied to see an empty strip, disabled navigation and
-Tool status → All (1). Reset should restore 5,001 findings and focus Severity.
+Tool status → All (1). Pressing Escape in the search field, or activating
+Reset filter, should restore 5,001 findings, sync counts and focus Severity.
 
 In one local headless run, sequential Next navigation from event 1 took
 5,000 scripted clicks to reach that finding on 8ae7ccb. The query above
