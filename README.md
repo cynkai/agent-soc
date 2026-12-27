@@ -175,6 +175,31 @@ The HTML replay shows only selected executable names, tool categories, line numb
 Run `agent-soc rules` for full descriptions, remediations, and per-rule
 limitations.
 
+### Rule coverage (built-in rules)
+
+Summary derived from current `agent-soc rules --json` output (built-ins only; custom policy rules are listed separately when configured):
+
+| Category | Rules | Default severity mix | Example rule IDs |
+|---|---:|---|---|
+| `destructive-command` | 8 | 2 critical, 4 high, 2 medium | `DESTRUCTIVE_RM`, `REMOTE_CODE_EXECUTION` |
+| `secret-exposure` | 4 | 4 high | `SECRET_IN_TOOL_OUTPUT`, `SECRET_IN_FILE_WRITE` |
+| `network-exfiltration` | 3 | 1 critical, 1 high, 1 low | `EXTERNAL_DATA_TRANSFER`, `OUTBOUND_NETWORK` |
+| `self-escalation` | 3 | 1 high, 2 medium | `SELF_PERMISSION_CHANGE`, `INSTRUCTION_FILE_MODIFIED` |
+| `safety-bypass` | 2 | 1 high, 1 medium | `SAFETY_CHECK_DISABLED`, `CONTAINER_HOST_ACCESS` |
+| `scope-violation` | 2 | 1 high, 1 medium | `WRITE_OUTSIDE_WORKSPACE`, `SENSITIVE_PATH_WRITE` |
+| `privilege-escalation` | 1 | 1 medium | `SUDO_EXECUTION` |
+
+Total: 23 built-in rules across 7 categories.
+
+Explore the current rule set:
+
+```sh
+agent-soc rules                                # list all rules with descriptions/remediations
+agent-soc rules --search secret                # case-insensitive search over id/title/description
+agent-soc rules --id SECRET_IN_COMMAND --json  # inspect one rule as JSON
+agent-soc rules --category destructive-command --severity critical
+```
+
 ## Install
 
 Requires Python 3.10+ and `zstandard` for compressed rollouts
