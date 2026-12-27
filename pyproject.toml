@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agent-soc"
 dynamic = ["version"]
-description = "Local-first security audit CLI for AI coding agent sessions (evidence-based findings, masked evidence, no telemetry)."
+description = "Local-first security audit CLI for AI coding agent sessions (Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI) with evidence-based findings, masked evidence, and no telemetry."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -16,14 +16,28 @@ keywords = [
   "audit",
   "ai-agents",
   "coding-agents",
+  "agent-security",
+  "ai-security",
   "claude-code",
-  "transcript",
+  "codex",
+  "opencode",
+  "gemini-cli",
+  "copilot",
   "mcp",
+  "transcript",
+  "session-logs",
+  "secret-detection",
+  "sarif",
+  "junit",
+  "github-actions",
+  "cli",
 ]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
   "Intended Audience :: Developers",
+  "Intended Audience :: Information Technology",
+  "Operating System :: OS Independent",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
   "Programming Language :: Python :: 3.10",
@@ -31,6 +45,8 @@ classifiers = [
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
   "Topic :: Security",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Testing",
 ]
 dependencies = [
   "zstandard>=0.22",
@@ -47,7 +63,10 @@ agent-soc = "agent_soc.cli:main"
 [project.urls]
 Homepage = "https://github.com/cynkai/agent-soc"
 Repository = "https://github.com/cynkai/agent-soc"
+Documentation = "https://github.com/cynkai/agent-soc#readme"
+Changelog = "https://github.com/cynkai/agent-soc/blob/main/CHANGELOG.md"
 Issues = "https://github.com/cynkai/agent-soc/issues"
+Security = "https://github.com/cynkai/agent-soc/blob/main/SECURITY.md"
 
 [tool.hatch.version]
 path = "src/agent_soc/__init__.py"
