@@ -74,6 +74,26 @@ These are real `agent-soc` rules/findings (the demo above reproduces the first t
 - **Integrations:** CLI, [GitHub Action](https://github.com/cynkai/agent-soc/blob/main/action.yml), local MCP server (`agent-soc mcp`), and pre-commit config-audit hooks for `.mcp.json` / `SKILL.md` (see [`.pre-commit-hooks.yaml`](https://github.com/cynkai/agent-soc/blob/main/.pre-commit-hooks.yaml)).
 - **Outputs:** Markdown, JSON, SARIF, JUnit XML, and an offline HTML replay (`agent-soc replay`).
 
+## FAQ
+
+### Does it send data out? Is it local-first?
+Local-first. `agent-soc` reads local transcript files and writes reports locally; it makes no network calls and has no telemetry. The MCP server is local stdio only. See [Why this instead of plain logs or `grep`](#why-this-instead-of-plain-logs-or-grep).
+
+### What logs/inputs does it scan?
+Supported transcripts: Claude Code (`.jsonl`), Codex rollouts (`.jsonl` / `.jsonl.zst`), OpenCode SQLite (`.db` / `.sqlite` / `.sqlite3`), Gemini CLI session JSON/JSONL, and Copilot CLI `events.jsonl`. Pass a file, directory, or OpenCode DB path, or discover local sessions with `agent-soc sessions` / `agent-soc scan --latest --source ...`. See [Works with](#works-with).
+
+### How do I use it in CI vs locally?
+Locally, install and scan a transcript or use `agent-soc scan --latest`. In CI, scan the transcript produced by the agent run and gate with `--fail-on <severity>` (exit `2` on threshold matches), using JSON/SARIF/JUnit outputs or the GitHub Action. See [Use as a CI/PR gate](#use-as-a-cipr-gate).
+
+### What does exit code `2` mean?
+Exit `2` means findings met the `--fail-on` threshold. Exit `0` means no findings at/above that threshold and no scan error. Exit `1` means an error (for example invalid input/config, no sessions scanned, or skipped files). See [Use as a CI/PR gate](#use-as-a-cipr-gate).
+
+### Can it redact/mask secrets?
+Yes. Detected secret values and generic credential assignments are masked in evidence/reports (for example `[REDACTED:...]`), and URL userinfo/query strings are stripped in reported URLs. Detection is pattern-based, so review [Limitations](#limitations).
+
+### Does it support custom rules/policies?
+Yes. Policy files/presets can set `fail_on`, `min_severity`, severity overrides, disabled rules, and allowlists; custom TOML rules are also supported. Baselines can suppress known findings. See [Policy configuration](#policy-configuration) and [Custom rules](https://github.com/cynkai/agent-soc/blob/main/docs/custom-rules.md).
+
 ## Replay an incident offline
 
 [**Investigate a build change on GitHub**](https://github.com/cynkai/agent-soc/blob/main/docs/investigate.md) (no download)
