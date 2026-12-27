@@ -132,6 +132,13 @@ Yes. Detected secret values and generic credential assignments are masked in evi
 ### Does it support custom rules/policies?
 Yes. Policy files/presets can set `fail_on`, `min_severity`, severity overrides, disabled rules, and allowlists; custom TOML rules are also supported. Baselines can suppress known findings. See [Policy configuration](#policy-configuration) and [Custom rules](https://github.com/cynkai/agent-soc/blob/main/docs/custom-rules.md).
 
+## Troubleshooting
+
+- **No logs found / path mismatch:** `agent-soc scan --latest --source <source>` exits `1` with `no <source> transcripts found...` when the selected source directory/DB is empty or not where the CLI looks. Check the source root (`--claude-dir`, `--codex-dir`, `--gemini-dir`, `--copilot-dir`, `--opencode-db`) or try `--source all`; use `agent-soc sessions --source all` to list what the CLI can see (metadata only). For an explicit path, a missing/unreadable path or an empty directory fails with `missing or unreadable input, or empty directory...`; an existing but unsupported/malformed file fails with `no supported transcripts could be parsed` and a supported-format hint.
+- **Exit code `2` vs `1`:** `2` means `--fail-on` matched findings (CI gate). `1` means a scan/config/input error (for example missing/unreadable input, no sessions found for `--latest`/time window, no supported transcripts parsed, skipped files, or invalid config/baseline). See [FAQ](#what-does-exit-code-2-mean) for the full exit-code summary.
+- **JSON/SARIF output flags:** choose stdout format with `--format md|json|sarif|junit` (default `md`). Write report files with `--json report.json`, `--md report.md`, `--sarif report.sarif`, and/or `--junit report.xml` (you can combine them in one scan). Example: `agent-soc scan path/to/session.jsonl --format sarif --sarif report.sarif`.
+- **Scanning a specific file vs directory:** `agent-soc scan` accepts a transcript file, a directory, or an OpenCode DB path. A directory is walked for supported transcripts (`.jsonl`, `.jsonl.zst`, Gemini `session-*.json`, `opencode.db`); pass one file/DB to scan only that input. To discover local sessions first, run `agent-soc sessions --source all` and then scan the selected path.
+
 ## Replay an incident offline
 
 [**Investigate a build change on GitHub**](https://github.com/cynkai/agent-soc/blob/main/docs/investigate.md) (no download)
