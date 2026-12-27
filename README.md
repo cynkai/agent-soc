@@ -9,6 +9,8 @@
 
 `agent-soc` is a local-first security audit CLI for AI coding agent transcripts. It scans recorded sessions from **Claude Code, Codex, OpenCode, Gemini CLI, and Copilot CLI**, flags dangerous behavior with masked evidence, and runs entirely on your machine (no network calls). It reviews activity after the fact; it does not block actions.
 
+> **Privacy by default / local-first:** Scans run on your machine against local transcripts only—the tool itself makes no network calls. Detected secrets are masked/redacted in reports where supported.
+
 ## 30-second quickstart
 
 Requires Python 3.10+.
