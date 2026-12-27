@@ -108,7 +108,7 @@ def render_into(out, sessions, synthetic=False, warnings=(), policy=None):
                 for flag in flags:
                     line = int(flag.evidence.line)
                     level = flag.severity.value
-                    jumps.write(f'<button data-event="{count}" data-level="{escape(level)}">'
+                    jumps.write(f'<button data-event="{count}" data-level="{escape(level)}" data-rule="{escape(flag.rule)}">'
                                  f'S{number} L{line} · {escape(flag.rule)} · {escape(status)}</button>')
                     reason = {
                         "EXTERNAL_DATA_TRANSFER": "An outbound command includes a data payload.",
@@ -251,6 +251,7 @@ unknown means no reliable status. Side effects are unverified.</p>
 <label>Severity <select id="severity"><option value="">All</option>""" + "".join(
     f'<option value="{level.value}">{level.name.title()}</option>' for level in Severity
 ) + """</select></label>
+<label>Rule <select id="rule"><option value="">All</option></select></label>
 <label>Tool status <select id="outcome"><option value="">All</option>""" + "".join(
     f'<option value="{s}">{s.title()}</option>' for s in STATUSES
 ) + """</select></label>
@@ -273,6 +274,7 @@ const aside = document.querySelector('aside');
 const query = document.querySelector('#query');
 const filter = document.querySelector('#severity');
 const outcome = document.querySelector('#outcome');
+const ruleFilter = ((el) => (el && el !== filter && el !== outcome && el.options !== filter.options && el.options !== outcome.options ? el : null))(document.querySelector('#rule'));
 const prev = document.querySelector('#prev');
 const next = document.querySelector('#next');
 const reset = document.querySelector('#reset');
@@ -285,7 +287,7 @@ let marks;
 let markedEvent;
 const fold = s => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/ß/g, 'ss').normalize('NFC');
 const records = findings.map((button,j) => {
-  const {event, level} = button.dataset;
+  const {event, level, rule = ''} = button.dataset;
   if (event !== findings[j-1]?.dataset.event) badge = 0;
   button.dataset.badge = badge++;
   const row = rows[event];
@@ -294,31 +296,56 @@ const records = findings.map((button,j) => {
   const tool = row.querySelector('small').nextSibling.textContent;
   const mark = marks[button.dataset.badge];
   const text = [button.textContent, tool, mark.textContent, mark.nextElementSibling.textContent];
-  return {button, level, status: row.dataset.status, text: fold(text.join(' '))};
+  return {button, level, status: row.dataset.status, rule, text: fold(text.join(' '))};
 });
-const matches = (level, status = '') => buckets.get(level+'/'+status) ?? [];
+const matches = (level, status = '', rule = '') => buckets.get(level+'/'+status+'/'+rule) ?? [];
 function rebuild() {
   const words = fold(query.value).match(/\\S+/g) ?? [];
   buckets.clear();
-  for (const {button, level, status, text} of records) {
+  for (const {button, level, status, rule, text} of records) {
     if (!words.every(word => text.includes(word))) continue;
-    for (const key of ['/', level+'/', '/'+status, level+'/'+status]) {
-      if (!buckets.has(key)) buckets.set(key, []);
-      buckets.get(key).push(button);
-    }
+    const ls = level ? ['', level] : [''];
+    const ss = status ? ['', status] : [''];
+    const rs = rule ? ['', rule] : [''];
+    for (const l of ls)
+      for (const s of ss)
+        for (const r of rs) {
+          const key = l+'/'+s+'/'+r;
+          if (!buckets.has(key)) buckets.set(key, []);
+          buckets.get(key).push(button);
+        }
   }
 }
-const names = new Map([...filter.options, ...outcome.options].map(o => [o, o.textContent]));
+const names = new Map([...filter.options, ...outcome.options, ...(ruleFilter && ruleFilter.options ? ruleFilter.options : [])].map(o => [o, o.textContent]));
+const ruleNames = new Map();
+if (ruleFilter && ruleFilter.options) {
+  const seen = new Set();
+  for (const {rule} of records) {
+    if (!rule || seen.has(rule)) continue;
+    seen.add(rule);
+    const opt = document.createElement('option');
+    opt.value = rule;
+    opt.textContent = rule;
+    if (typeof ruleFilter.appendChild === 'function') ruleFilter.appendChild(opt);
+    else ruleFilter.options.push(opt);
+    ruleNames.set(opt, rule);
+  }
+  for (const option of ruleFilter.options) if (!ruleNames.has(option)) ruleNames.set(option, option.textContent);
+}
 function counts() {
+  const ruleValue = ruleFilter ? ruleFilter.value : '';
   const parts = [];
   for (const option of filter.options) {
-    const label = names.get(option) + ` (${matches(option.value,outcome.value).length})`;
+    const label = names.get(option) + ` (${matches(option.value,outcome.value,ruleValue).length})`;
     option.textContent = label;
     parts.push(label);
   }
   severityCounts.textContent = 'Severity: ' + parts.join(', ');
   for (const option of outcome.options)
-    option.textContent = names.get(option) + ` (${matches(filter.value,option.value).length})`;
+    option.textContent = names.get(option) + ` (${matches(filter.value,option.value,ruleValue).length})`;
+  if (ruleFilter && ruleFilter.options)
+    for (const option of ruleFilter.options)
+      option.textContent = (ruleNames.get(option) || names.get(option) || option.value) + ` (${matches(filter.value,outcome.value,option.value).length})`;
 }
 rebuild();
 counts();
@@ -381,23 +408,25 @@ function jump(j) {
 }
 prev.onclick = () => jump((selected < 0 ? position(index) : selected)-1);
 next.onclick = () => jump(selected < 0 ? position(index) : selected+1);
-outcome.onchange = filter.onchange = () => {
+const onFilter = () => {
   pause();
   const active = visible[selected];
   active?.removeAttribute('aria-current');
   selected = -1;
   counts();
-  visible = matches(filter.value, outcome.value);
+  visible = matches(filter.value, outcome.value, ruleFilter ? ruleFilter.value : '');
   strip = -1;
-  reset.disabled = !query.value.trim() && !filter.value && !outcome.value;
+  reset.disabled = !query.value.trim() && !filter.value && !outcome.value && !(ruleFilter && ruleFilter.value);
   // Several findings can share an event. Keep the same badge if it still matches.
   const retained = active ? visible.indexOf(active) : -1;
   show(index, retained < 0 ? undefined : retained);
 };
+outcome.onchange = filter.onchange = onFilter;
+if (ruleFilter) ruleFilter.onchange = onFilter;
 reset.disabled = true;
-query.oninput = () => { rebuild(); filter.onchange(); };
+query.oninput = () => { rebuild(); onFilter(); };
 query.onkeydown = event => {
-  if (event.key === 'Escape' && !event.isComposing && (query.value || filter.value || outcome.value)) {
+  if (event.key === 'Escape' && !event.isComposing && (query.value || filter.value || outcome.value || (ruleFilter && ruleFilter.value))) {
     event.preventDefault();
     reset.onclick();
     return;
@@ -409,6 +438,7 @@ query.onkeydown = event => {
 };
 reset.onclick = () => {
   query.value = outcome.value = filter.value = '';
+  if (ruleFilter) ruleFilter.value = '';
   query.oninput();
   filter.focus();
 };

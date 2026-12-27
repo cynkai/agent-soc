@@ -66,3 +66,16 @@ change the per-severity totals for the active search/status scope.
 Synthetic browser-fixture checks cover count updates, reset, empty results,
 keyboard navigation (Next/Previous, Enter to jump, Escape to reset) and confirm
 the page remains a local offline artifact with no external requests.
+
+## Rule ID filter
+
+The offline replay controls include a Rule filter populated from finding rule
+IDs in the rendered report. It composes with masked search, severity, and tool
+status: changing any filter updates visible findings, severity counts, and rule
+counts for the active search/severity/status scope while keeping rule-count
+labels independent of the selected rule.
+
+Synthetic browser-fixture checks cover rule filtering with masked search,
+severity/status integration, empty results, reset, and keyboard navigation
+(Next/Previous, Enter to jump to the first match, Escape to reset). The page
+remains a local offline artifact with no external requests.

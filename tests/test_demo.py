@@ -65,10 +65,11 @@ def test_demo_evidence(tmp_path, capsys):
         assert re.findall(r"`demo\.jsonl:(\d+)`", section) == locations
         if related != "—":
             assert f"Related: S1 L{related}" in page
-    shortcuts = re.findall(r'data-event="(\d+)" data-level="(\w+)">S1 L(\d+) · (\w+)', page)
-    assert [(line, level.title(), rule) for _, level, line, rule in shortcuts] == [
-        row[:3] for row in rows
-    ]
+        shortcuts = re.findall(r'data-event="(\d+)" data-level="(\w+)"[^>]*>S1 L(\d+) · (\w+)', page)
+        assert [(line, level.title(), rule) for _, level, line, rule in shortcuts] == [
+            row[:3] for row in rows
+        ]
+        assert len(re.findall(r'data-rule="(\w+)"', page)) == len(shortcuts)
     for index, _, line, _ in shortcuts:
         assert calls[int(index)].line == int(line)
 
@@ -90,7 +91,8 @@ def test_demo_accessibility():
     assert 'aria-atomic="true"' in page
     assert 'aria-label="Event"' in page
     assert "@media(prefers-reduced-motion:reduce)" in page
-    assert len(re.findall(r"<label>[^<]*<select", page)) == 2
+    assert len(re.findall(r"<label>[^<]*<select", page)) == 3
+    assert '<label>Rule <select id="rule">' in page
     elements = Elements()
     elements.feed(page)
     assert elements.buttons
