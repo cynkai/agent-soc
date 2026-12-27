@@ -138,6 +138,25 @@ remains in process memory.
   for shell or wildcard access and the whole file for credential terms and
   HTTP(S) references. Documentation examples can trigger these checks.
 
+## Local configuration review
+
+`agent-soc config-audit local` finds and reviews known local configuration
+files for supported agents (Claude Code, Codex, Gemini CLI, OpenCode, and
+Cursor) in the current project and, by default, the home folder. It reads
+files only, follows no symbolic links, starts no servers, contacts no
+endpoints, and writes no files. OpenCode project files (`opencode.json`,
+`opencode.jsonc`, `.opencode/opencode.json(c)`) and the global config under
+`~/.config/opencode/` (or `$XDG_CONFIG_HOME/opencode/`) are checked for risky
+MCP server definitions and broad shell permissions. Cursor project
+`.cursor/mcp.json` / `.cursor/cli.json` and home `~/.cursor/mcp.json` /
+`$CURSOR_CONFIG_DIR/cli-config.json` (default `~/.cursor/cli-config.json`,
+or `$XDG_CONFIG_HOME/cursor/cli-config.json` when `XDG_CONFIG_HOME` is set)
+are checked using the same fixed-label checks.
+
+Use `--project-only` to skip the home folder, `--json` for machine-readable
+output, and `--fail-on findings` to exit 1 when findings are reported. Exit 2
+means incomplete or invalid input.
+
 ## Limitations
 
 These are heuristics. They do not validate YAML or full client schemas,

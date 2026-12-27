@@ -283,6 +283,10 @@ fixed flag labels—never names, commands, arguments, URLs, headers or skill
 text. Exit 0 prints JSON flags (an empty list when nothing matched); exit 2
 prints `{"error":"invalid input"}`.
 
+To review known local agent config files (Claude Code, Codex, Gemini CLI,
+OpenCode, Cursor) read-only, use `agent-soc config-audit local` (add
+`--project-only`, `--json`, or `--fail-on findings` as needed).
+
 See [configuration audit](https://github.com/cynkai/agent-soc/blob/main/docs/config-audit.md) for triggers, privacy, exit
 codes and limitations.
 
@@ -649,10 +653,11 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
   정상 작업도 탐지될 수 있습니다.
 - 트랜스크립트는 불완전하거나 수정될 수 있으며, **탐지 결과가 없다고 해서 세션이
   안전했다는 뜻은 아닙니다.**
-- **설정 검토(`config-audit`)는 별도의 명시적 입력 전용 휴리스틱입니다.** stdin으로
-  넘긴 `SKILL.md` 또는 MCP JSON 하나만 검토하며 YAML/전체 스키마 검증, 실제 권한·노출
-  판단, 서버 실행이나 네트워크 접속을 하지 않습니다. 플래그와 플래그 없음은 위험·안전의
-  증거가 아닙니다.
+- **설정 검토(`config-audit`)는 별도의 읽기 전용 휴리스틱입니다.** stdin이나 명시한
+  `SKILL.md`/MCP JSON 파일을 검토하고, `config-audit local`은 알려진 로컬 에이전트
+  설정 파일(Claude Code, Codex, Gemini CLI, OpenCode, Cursor)을 읽기만 합니다.
+  YAML/전체 스키마 검증, 실제 권한·노출 판단, 서버 실행이나 네트워크 접속은 하지
+  않습니다. 플래그와 플래그 없음은 위험·안전의 증거가 아닙니다.
 - CLI `scan`과 MCP `scan_transcript`에 Codex `.jsonl`, `.jsonl.zst` 또는
   OpenCode SQLite(`.db`, `.sqlite`, `.sqlite3`) 경로를 지정할 수 있습니다.
   Codex의 `exec` 스크립트는 Codex가 기록한 명령, 파일 변경, MCP 호출로 나누어
