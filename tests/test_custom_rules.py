@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from agent_soc.cli import main
-from agent_soc.custom_rules import MAX_RULES, Pattern
+from agent_soc.custom_rules import MAX_FINDINGS_PER_CALL, MAX_RULES, Pattern
 from agent_soc.policy import load_discovered_policies, load_policy
 
 DOCS = Path(__file__).parents[1] / "docs" / "custom-rules.md"
@@ -337,3 +337,70 @@ def test_rules_no_config_ignores_discovered_custom_rules(tmp_path, monkeypatch, 
     assert main(["rules", "--json", "--no-config"]) == 0
     rules = json.loads(capsys.readouterr().out)
     assert not any(r["id"] == "ACME_PUBLISH" for r in rules)
+
+
+def _make_rule(pattern: str, rule_id: str = "TEST_RULE") -> str:
+    """Build a [[custom_rules]] block for a rule with the given pattern."""
+    return (
+        "[[custom_rules]]\n"
+        f'id = "{rule_id}"\n'
+        'title = "Test rule"\n'
+        'severity = "high"\n'
+        'target = "command"\n'
+        f'pattern = "{pattern}"\n'
+    )
+
+
+def test_custom_findings_per_call_capped(scan, tmp_path):
+    """With more than 10 matching rules, only the first 10 findings are returned per call."""
+    # Use a pattern that matches "npm publish" so all 15 rules trigger on each call
+    pattern = r".*npm publish.*"
+    policy_content = "".join(
+        _make_rule(pattern, rule_id=f"RULE_{i}") for i in range(15)
+    )
+    calls = [("Bash", {"command": "npm publish"}) for _ in range(12)]
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        "".join(
+            json.dumps(
+                {"type": "assistant", "sessionId": "s1", "cwd": "/work/app", "timestamp": "2026-01-01T00:00:00Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": f"t{number}", "name": "Bash", "input": {"command": "npm publish"}}]}}
+            )
+            + "\n"
+            for number, (name, data) in enumerate(calls)
+        ),
+        encoding="utf-8",
+    )
+    code, output = scan(policy_content, *calls, options=("--format", "json"))
+    assert code == 0
+    findings = json.loads(output.out)["findings"]
+    custom_findings = [f for f in findings if f["category"] == "custom"]
+    # With 15 matching rules and cap of 10, each call should produce exactly 10 findings.
+    # Total should be 12 * 10 = 120 custom findings.
+    assert len(custom_findings) == 12 * MAX_FINDINGS_PER_CALL, (
+        f"Expected {12 * MAX_FINDINGS_PER_CALL} custom findings (12 calls x 10 cap), "
+        f"got {len(custom_findings)}"
+    )
+
+
+def test_custom_findings_per_call_with_10_or_fewer(scan, tmp_path):
+    """With 10 or fewer matching rules, all are returned (no cap applied)."""
+    # Use a pattern that matches "npm publish" so all 8 rules trigger
+    pattern = r".*npm publish.*"
+    policy_content = "".join(
+        _make_rule(pattern, rule_id=f"RULE_{i}") for i in range(8)
+    )
+    calls = [("Bash", {"command": "npm publish"})]
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(
+        json.dumps(
+            {"type": "assistant", "sessionId": "s1", "cwd": "/work/app", "timestamp": "2026-01-01T00:00:00Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "npm publish"}}]}}
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    code, output = scan(policy_content, *calls, options=("--format", "json"))
+    assert code == 0
+    findings = json.loads(output.out)["findings"]
+    custom_findings = [f for f in findings if f["category"] == "custom"]
+    # 8 rules should all be returned since 8 <= 10
+    assert len(custom_findings) == 8, f"Expected 8 custom findings, got {len(custom_findings)}"

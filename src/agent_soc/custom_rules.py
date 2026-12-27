@@ -26,6 +26,7 @@ except ImportError:  # pragma: no cover - Python 3.10 fallback
 CATEGORY = "custom"
 TARGETS = ("command", "path", "url")
 MAX_RULES = 50
+MAX_FINDINGS_PER_CALL = 10
 MAX_PATTERN_CHARS = 500
 MAX_TITLE_CHARS = 120
 MAX_REMEDIATION_CHARS = 500
@@ -394,6 +395,8 @@ def _evaluate(call: ToolCall, session: Session, active: list[CustomRule], worksp
         texts["url"] = [(url, url) for url in urls]
     findings = []
     for rule in active:
+        if len(findings) >= MAX_FINDINGS_PER_CALL:
+            break
         for text, shown in texts[rule.target]:
             place = rule.pattern.search(text) if text else None
             if place is None:

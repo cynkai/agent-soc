@@ -83,6 +83,18 @@ repeats are refused. The other limits are 50 rules, 500 states for one pattern a
 `x{50}` counts 50 times. A pattern that matches empty text is refused, because it
 would flag every call.
 
+## Per-call findings cap
+
+Custom rules are evaluated in policy rule order. A maximum of 10 findings per tool call
+is enforced (`MAX_FINDINGS_PER_CALL = 10`). Once this limit is reached for a single call,
+additional matching custom rules are silently dropped for that call. The cap applies
+per-tool-call, not globally across all calls or all rules. Findings for the current call
+beyond the limit are dropped; all other findings and behavior stay unchanged, including
+the deterministic evaluation order across calls.
+
+This ensures that a flood of matching rules does not produce an unbounded number of
+findings for any single tool call.
+
 Policy files themselves must be regular files of at most 1 MiB (1,048,576 bytes).
 Symlinks and other non-regular files are refused with a config error.
 
