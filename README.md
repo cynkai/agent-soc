@@ -488,6 +488,14 @@ ln -s "$(pwd)/skills/agent-soc" ~/.claude/skills/agent-soc
 
 The layout follows the common `skills/<name>/SKILL.md` convention used by skill-distribution CLIs such as `npx skills add`; check your CLI's current syntax and treat that channel as **not verified** by this release.
 
+## Examples
+
+- [`examples/session-audit.yml`](https://github.com/cynkai/agent-soc/blob/main/examples/session-audit.yml) — PR workflow that scans changed sessions with the composite action (`fail-on: high`) and prints aggregate severity counts.
+- [`examples/session-audit-sarif.yml`](https://github.com/cynkai/agent-soc/blob/main/examples/session-audit-sarif.yml) — PR workflow that scans a transcript to SARIF, uploads it to GitHub Code Scanning, then exits with the scan result.
+- [`examples/config-audit/mcp.json`](https://github.com/cynkai/agent-soc/blob/main/examples/config-audit/mcp.json) — Synthetic MCP config with placeholder servers showing flagged and unflagged config-audit cases.
+- [`examples/config-audit/SKILL.md`](https://github.com/cynkai/agent-soc/blob/main/examples/config-audit/SKILL.md) — Synthetic skill used by the offline config-audit example (placeholder key/URL, not a real skill).
+- [`examples/config-audit/README.md`](https://github.com/cynkai/agent-soc/blob/main/examples/config-audit/README.md) — Notes that the config-audit examples are fake, placeholder-only inputs.
+
 ## Use as a CI/PR gate
 
 Use this when agent-generated code is proposed in a PR and you also have the
