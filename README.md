@@ -830,8 +830,11 @@ data are committed.
 Competitive research, the gap this project targets, transcript format notes,
 and distribution rationale live in [`docs/RESEARCH.md`](https://github.com/cynkai/agent-soc/blob/main/docs/RESEARCH.md).
 
-Download [v0.4.1](https://github.com/cynkai/agent-soc/releases/tag/v0.4.1). See the release runbook in
-[`docs/releasing.md`](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md).
+## Changelog & releases
+
+- [CHANGELOG.md](https://github.com/cynkai/agent-soc/blob/main/CHANGELOG.md) — version-by-version changes
+- [GitHub Releases](https://github.com/cynkai/agent-soc/releases) — tagged releases and downloads (latest: [v0.4.1](https://github.com/cynkai/agent-soc/releases/tag/v0.4.1))
+- [Release runbook](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md) — maintainer publish steps
 
 ## Security
 
