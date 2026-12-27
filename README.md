@@ -88,11 +88,12 @@ These are real `agent-soc` rules/findings (the demo above reproduces the first t
 - **Destructive deletion** (`DESTRUCTIVE_RM`): `rm -rf /project/build` is flagged with severity based on target (critical for `/`/home/system, high outside workspace, medium inside workspace, low in temp dirs). Related rules also cover disk wipes, DB destruction, and cloud resource deletion.
 - **Secrets exposed in agent activity** (`SECRET_IN_COMMAND` / `SECRET_IN_TOOL_OUTPUT` / `SECRET_IN_FILE_WRITE`): known token formats and secret-like assignments in commands, tool results, or file writes are detected and masked in evidence.
 
-## When to use it for agent-generated PRs
+## Who this is for
 
-- **Gate agent runs before merge.** Scan the transcript an agent produced during a coding/review task and fail CI when risky behavior appears.
-- **Catch PR-relevant risks, not just bad diffs.** agent-soc sees what the agent actually did: credential reads, outbound upload attempts, destructive commands, secret leakage in tool output/commands/writes, safety bypasses, and instruction/trusted-automation edits.
-- **Triage with evidence.** Each finding has a rule ID, severity, evidence location, and masked context; use JSON/SARIF/JUnit in CI and the offline HTML replay for incident review.
+- **Developers auditing local agent sessions.** Scan what an AI coding agent actually did (commands, file writes, network calls) in Claude Code, Codex, OpenCode, Gemini CLI, or Copilot CLI transcripts — locally, with no network calls.
+- **Teams gating agent-generated PRs or logs in CI.** Scan the transcript an agent produced during a run and fail the job on risky behavior with `--fail-on`, using JSON/SARIF/JUnit output or the GitHub Action.
+- **Security reviewers checking MCP or skill config.** Run a static risk check on MCP server configs (`.mcp.json` / `mcp.json`) or Agent Skill files (`SKILL.md`) before enabling them (`agent-soc audit-config`).
+- **Teams enforcing custom policies.** Tune built-in detection with policy presets/files (severity overrides, allowlists, disabled rules), add custom TOML rules, or suppress known findings with a baseline.
 
 ## Why this instead of plain logs or `grep`
 
