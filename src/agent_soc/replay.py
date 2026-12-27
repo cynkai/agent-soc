@@ -248,12 +248,13 @@ unknown means no reliable status. Side effects are unverified.</p>
 <label>Search findings <input id="query" type="search" autocomplete="off" spellcheck="false"
  placeholder="Rule, tool, line or advice" aria-describedby="hint"></label>
 <div id="hint">Use words from the masked replay. Enter jumps to the first match.</div>
-<label>Severity <select><option value="">All</option>""" + "".join(
+<label>Severity <select id="severity"><option value="">All</option>""" + "".join(
     f'<option value="{level.value}">{level.name.title()}</option>' for level in Severity
 ) + """</select></label>
 <label>Tool status <select id="outcome"><option value="">All</option>""" + "".join(
     f'<option value="{s}">{s.title()}</option>' for s in STATUSES
 ) + """</select></label>
+<div id="severity-counts" aria-live="polite" aria-atomic="true" style="position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,1px,1px);white-space:nowrap;border:0"></div>
 <button id="prev" aria-label="Previous finding">Previous finding</button><button id="next" aria-label="Next finding">Next finding</button>
 <button id="reset">Reset filter</button>
 </section>
@@ -270,12 +271,13 @@ const findings = Array.from(shortcuts.content.children);
 const list = document.querySelector('#events');
 const aside = document.querySelector('aside');
 const query = document.querySelector('#query');
-const filter = document.querySelector('select');
+const filter = document.querySelector('#severity');
 const outcome = document.querySelector('#outcome');
 const prev = document.querySelector('#prev');
 const next = document.querySelector('#next');
 const reset = document.querySelector('#reset');
 const summary = document.querySelector('[role=status]');
+const severityCounts = document.querySelector('#severity-counts');
 // Keep each bucket in timeline order for binary search and same-event navigation.
 const buckets = new Map();
 let badge = 0;
@@ -308,8 +310,13 @@ function rebuild() {
 }
 const names = new Map([...filter.options, ...outcome.options].map(o => [o, o.textContent]));
 function counts() {
-  for (const option of filter.options)
-    option.textContent = names.get(option) + ` (${matches(option.value,outcome.value).length})`;
+  const parts = [];
+  for (const option of filter.options) {
+    const label = names.get(option) + ` (${matches(option.value,outcome.value).length})`;
+    option.textContent = label;
+    parts.push(label);
+  }
+  severityCounts.textContent = 'Severity: ' + parts.join(', ');
   for (const option of outcome.options)
     option.textContent = names.get(option) + ` (${matches(filter.value,option.value).length})`;
 }

@@ -55,3 +55,14 @@ including a body height read, excluding paint. Load time rose from 37 to
 41 ms. The search index uses memory proportional to masked finding text.
 No subresources were requested. These timings describe one machine and
 fixture, not human navigation time or a performance guarantee.
+
+## Severity filter counts
+
+In the regenerated offline demo, severity options show live counts based on the
+current masked search and tool-status filter. The counts stay independent of the
+selected severity: choosing a severity narrows the visible findings but does not
+change the per-severity totals for the active search/status scope.
+
+Synthetic browser-fixture checks cover count updates, reset, empty results,
+keyboard navigation (Next/Previous, Enter to jump, Escape to reset) and confirm
+the page remains a local offline artifact with no external requests.

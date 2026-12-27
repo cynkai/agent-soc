@@ -660,13 +660,14 @@ def test_replay_accessibility_landmarks_and_filter_controls():
     assert '<section aria-label="Finding controls">' in page
     assert '<label>Search findings <input id="query"' in page
     assert 'aria-describedby="hint"' in page
-    assert '<label>Severity <select>' in page
+    assert '<label>Severity <select id="severity">' in page
     assert '<label>Tool status <select id="outcome">' in page
 
     # live status and findings region are present with stable names
     assert 'role="status"' in page
     assert 'aria-live="polite"' in page
     assert 'aria-atomic="true"' in page
+    assert 'id="severity-counts"' in page
     assert '<aside aria-label="Findings"></aside>' in page
     assert 'aria-label="Nearby findings"' not in page
 
@@ -825,7 +826,7 @@ const elements = {
   '#events': mk({scrollTop:0}),
   'aside': mk(),
   '#query': mk({value:''}),
-  'select': mk({value:'', options:severityOptions}),
+  '#severity': mk({value:'', options:severityOptions}),
   '#outcome': mk({value:'', options:statusOptions}),
   '#prev': mk(), '#next': mk(), '#reset': mk(),
   '[role=status]': mk(),
@@ -845,7 +846,7 @@ const document = {
 };
 """ + script + r"""
 const q = elements['#query'];
-const severity = elements['select'];
+const severity = elements['#severity'];
 const statusSel = elements['#outcome'];
 const resetBtn = elements['#reset'];
 const prevBtn = elements['#prev'];
@@ -1579,3 +1580,146 @@ def test_replay_since_help_documents_latest_only(capsys):
     assert "with --latest" in help_text
     assert "24h, 7d, 2w" in help_text
     assert "YYYY-MM-DD" in help_text
+
+@pytest.mark.skipif(not shutil.which("node"), reason="optional JS runtime")
+def test_severity_counts_live_accessible_and_independent(tmp_path):
+    out = tmp_path / "demo.html"
+    assert main(["replay", "--demo", "-o", str(out)]) == 0
+    page = out.read_text()
+    # accessible live region for severity counts exists in static HTML
+    assert 'id="severity-counts"' in page
+    assert 'aria-live="polite"' in page
+    assert 'id="severity"' in page
+    script = page.split("<script>")[1].split("</script>")[0]
+    subprocess.run(["node", "-e", r"""
+const assert = require('node:assert');
+let tick;
+const setTimeout = (fn,ms) => { tick=fn; return 1; };
+const clearTimeout = () => { tick = null; };
+const events = Array.from({length:6}, (_,i) => ({
+    dataset:{status:i===4?'unknown':i===5?'denied':'completed'},
+    querySelectorAll(){return ['payload','sensitive'].map(textContent=>({
+      style:{},textContent:'rule',nextElementSibling:{textContent}
+    }))},
+    focus(){document.activeElement=this}, removeAttribute(){}, setAttribute(){},
+    querySelector(key){return key==='small'?{nextSibling:{textContent:i===4?'curl':'rm'}}:i===4},
+    getBoundingClientRect(){return {top:0}}, get parentElement(){return this}
+  }));
+const buttons = [4,4,5].map((event,i) => ({focus(){document.activeElement=this},attrs:{}, dataset:{event,level:i<2?'critical':'medium',badge:i===1?1:0},
+  textContent:`S1 L${event+1} · RULE${i} · ${events[event].dataset.status}`,
+  setAttribute(k,v){this.attrs[k]=v},removeAttribute(k){delete this.attrs[k]}}));
+const severityOptions = [{value:'',textContent:'All'},{value:'critical',textContent:'Critical'},{value:'high',textContent:'High'},{value:'medium',textContent:'Medium'},{value:'low',textContent:'Low'},{value:'info',textContent:'Info'}];
+const statusOptions = [{value:'',textContent:'All'},{value:'completed',textContent:'Completed'},{value:'failed',textContent:'Failed'},{value:'denied',textContent:'Denied'},{value:'pending',textContent:'Pending'},{value:'unknown',textContent:'Unknown'}];
+const els = {};
+const el = (sel) => {
+  if (els[sel]) return els[sel];
+  const base = {value:'',disabled:false,textContent:'',style:{},dataset:{},
+    options: sel==='#outcome'?statusOptions : sel==='#severity'?severityOptions : [],
+    after(){}, focus(){document.activeElement=this;}, setAttribute(k,v){this[k]=v;},
+    replaceChildren(...nodes){this.nodes=nodes;}, getBoundingClientRect(){return {top:0}}};
+  return els[sel] = base;
+};
+const document = {
+  createElement: () => ({textContent:''}),
+  querySelector: (sel) => el(sel),
+  querySelectorAll: selector => selector === 'details button' ? [] :
+    [buttons,events].map(children=>({content:{children}}))
+};
+""" + script + r"""
+const severity = el('#severity');
+
+// initial counts based on all findings (search empty, status all) and independent of selected severity
+assert.equal(severity.options[0].textContent, 'All (3)');
+assert.equal(severity.options[1].textContent, 'Critical (2)');
+assert.equal(severity.options[2].textContent, 'High (0)');
+assert.equal(severity.options[3].textContent, 'Medium (1)');
+assert.equal(severity.options[4].textContent, 'Low (0)');
+assert.equal(severity.options[5].textContent, 'Info (0)');
+assert(severityCounts.textContent.includes('Critical (2)'));
+assert(severityCounts.textContent.includes('Medium (1)'));
+assert(severityCounts.textContent.includes('High (0)'));
+
+// selecting a severity does NOT change severity counts (independent of selected severity)
+severity.value = 'critical';
+filter.onchange();
+assert.equal(severity.options[0].textContent, 'All (3)');
+assert.equal(severity.options[1].textContent, 'Critical (2)');
+assert.equal(severity.options[2].textContent, 'High (0)');
+assert.equal(severity.options[3].textContent, 'Medium (1)');
+assert(severityCounts.textContent.includes('Critical (2)'));
+assert(severityCounts.textContent.includes('Medium (1)'));
+// but visible findings are filtered
+assert.deepEqual(visible, [buttons[0], buttons[1]]);
+
+// status filter changes severity counts (based on status), still independent of selected severity
+outcome.value = 'denied';
+filter.onchange();
+assert.equal(severity.options[0].textContent, 'All (1)');
+assert.equal(severity.options[1].textContent, 'Critical (0)');
+assert.equal(severity.options[3].textContent, 'Medium (1)');
+assert(severityCounts.textContent.includes('Critical (0)'));
+assert(severityCounts.textContent.includes('Medium (1)'));
+// selected severity is still critical, so visible is empty
+assert.deepEqual(visible, []);
+assert(summary.textContent.includes('No matching findings'));
+
+// search + status scope severity counts; selected severity remains independent
+outcome.value = '';
+severity.value = 'medium';
+query.value = 'curl';
+query.oninput();
+assert.equal(severity.options[0].textContent, 'All (2)');
+assert.equal(severity.options[1].textContent, 'Critical (2)');
+assert.equal(severity.options[3].textContent, 'Medium (0)');
+assert(severityCounts.textContent.includes('Critical (2)'));
+assert(severityCounts.textContent.includes('Medium (0)'));
+assert.deepEqual(visible, []);
+
+// reset restores counts and controls
+reset.onclick();
+assert.equal(query.value, '');
+assert.equal(severity.value, '');
+assert.equal(outcome.value, '');
+assert.equal(severity.options[0].textContent, 'All (3)');
+assert.equal(severity.options[1].textContent, 'Critical (2)');
+assert.equal(severity.options[3].textContent, 'Medium (1)');
+assert(severityCounts.textContent.includes('Critical (2)'));
+assert.equal(visible.length, 3);
+assert.equal(reset.disabled, true);
+
+// empty results: counts show zeros and status reflects no matches
+query.value = 'nosuchmatch';
+query.oninput();
+assert.equal(severity.options[0].textContent, 'All (0)');
+assert.equal(severity.options[1].textContent, 'Critical (0)');
+assert.equal(severity.options[3].textContent, 'Medium (0)');
+assert(severityCounts.textContent.includes('All (0)'));
+assert.equal(visible.length, 0);
+assert.equal(reset.disabled, false);
+
+// keyboard navigation still works after reset
+reset.onclick();
+assert.equal(visible.length, 3);
+next.onclick();
+assert.equal(selected, 0);
+assert(summary.textContent.includes('Finding 1 of 3'));
+next.onclick();
+assert.equal(selected, 1);
+prev.onclick();
+assert.equal(selected, 0);
+
+// Enter jumps to first match from search
+query.value = 'curl';
+query.oninput();
+query.onkeydown({key:'Enter',preventDefault(){}});
+assert.equal(document.activeElement, rows[4]);
+
+// Escape in search resets when filters active
+query.value = 'zzz';
+query.oninput();
+const ev = {key:'Escape',preventDefault(){this.defaultPrevented=true}};
+query.onkeydown(ev);
+assert(ev.defaultPrevented);
+assert.equal(query.value, '');
+assert.equal(visible.length, 3);
+"""], check=True)
