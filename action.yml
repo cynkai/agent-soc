@@ -1,6 +1,7 @@
-name: agent-soc session audit
+name: "agent-soc: AI Agent Session Security Audit"
 description: >-
-  Audit AI coding agent sessions for security risks, exposed secrets, and suspicious commands. Runs locally.
+  Audit AI agent sessions for secret leaks, risky commands, and prompt-injection
+  persistence. SARIF for CI.
 author: cynkai
 branding:
   icon: shield
