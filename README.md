@@ -187,7 +187,8 @@ agent-soc scan --latest
 
 # 3. Audit specific files/directories and write report files
 agent-soc scan ~/.claude/projects/<project>/<session>.jsonl \
-  --json report.json --md report.md --sarif report.sarif --format json
+  --json report.json --md report.md --sarif report.sarif \
+  --junit report.xml --format json
 
 # 4. CI / pre-commit gate: exit 2 if high or critical findings exist
 agent-soc scan <transcript.jsonl> --quiet --fail-on high
@@ -206,6 +207,12 @@ the same paths. Rollback is best effort and cannot recover from a crash.
 SARIF percent-encodes transcript paths in primary and related locations so
 filenames containing spaces, `#`, `?`, or literal `%` survive URI parsing.
 JSON and Markdown retain the display paths.
+
+JUnit XML is available with `--format junit` on stdout or `--junit FILE`.
+Each finding becomes a failing `<testcase>` carrying the rule ID, severity,
+category, transcript line, tool metadata, masked remediation guidance, and
+summary/coverage counts. JUnit output omits transcript excerpts and matched
+text so it can be consumed by CI systems without exposing more raw evidence.
 
 Example report excerpt (generated from the synthetic fixture
 `tests/fixtures/claude_code_suspicious.jsonl`):

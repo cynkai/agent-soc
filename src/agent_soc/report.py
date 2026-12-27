@@ -645,6 +645,164 @@ def report_to_sarif(report: dict[str, Any]) -> str:
     return text.encode("utf-8", "replace").decode("utf-8") + "\n"
 
 
+def report_to_junit(report: dict[str, Any]) -> str:
+    """Render a masked agent-soc report as deterministic JUnit XML.
+
+    Each finding becomes a failing testcase. Only metadata, masked titles and
+    remediation guidance are included; transcript excerpts and matched text are
+    intentionally omitted from JUnit output.
+    """
+    findings = report.get("findings", [])
+    summary = report.get("summary", {})
+    tool = report.get("tool", {})
+    coverage = report.get("coverage", {})
+    total = len(findings)
+
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        (
+            f'<testsuites name="agent-soc" tests="{total}" failures="{total}" '
+            f'errors="0" skipped="0" time="0">'
+        ),
+        (
+            f'  <testsuite name="agent-soc" tests="{total}" failures="{total}" '
+            f'errors="0" skipped="0" time="0" '
+            f'timestamp="{_xml_text(report.get("generated_at", ""), attribute=True)}">'
+        ),
+        "    <properties>",
+    ]
+
+    properties: list[tuple[str, object]] = [
+        ("tool", tool.get("name", "")),
+        ("tool.version", tool.get("version", "")),
+        ("schema_version", report.get("schema_version", "")),
+        ("generated_at", report.get("generated_at", "")),
+        ("findings", summary.get("findings", total)),
+    ]
+    by_severity = summary.get("by_severity", {})
+    for level in ("critical", "high", "medium", "low", "info"):
+        properties.append((f"by_severity.{level}", by_severity.get(level, 0)))
+    properties.extend(
+        [
+            ("sessions_scanned", summary.get("sessions_scanned", 0)),
+            ("tool_calls_analyzed", summary.get("tool_calls_analyzed", 0)),
+            ("rules_triggered", ", ".join(summary.get("rules_triggered", []))),
+        ]
+    )
+    if "baseline_suppressed" in summary:
+        properties.append(("baseline_suppressed", summary["baseline_suppressed"]))
+    for key in (
+        "sessions",
+        "sessions_without_tool_calls",
+        "tool_calls",
+        "skipped_files",
+        "partial_records",
+        "incomplete",
+    ):
+        if key in coverage:
+            value = coverage[key]
+            if isinstance(value, bool):
+                value = "true" if value else "false"
+            properties.append((f"coverage.{key}", value))
+    warnings = report.get("warnings", [])
+    if warnings:
+        properties.append(("warnings", "\n".join(str(warning) for warning in warnings)))
+
+    for name, value in properties:
+        lines.append(
+            f'      <property name="{_xml_text(name, attribute=True)}" '
+            f'value="{_xml_text(value, attribute=True)}"/>'
+        )
+    lines.append("    </properties>")
+
+    for finding in findings:
+        evidence = finding.get("evidence") or {}
+        related = finding.get("related_evidence") or []
+        rule = finding.get("rule", "")
+        severity = finding.get("severity", "")
+        category = finding.get("category", "")
+        title = finding.get("title", "")
+        transcript = evidence.get("transcript", "")
+        line = evidence.get("line", "")
+        details = [
+            f"Finding: {finding.get('id', '')}",
+            f"Rule: {rule}",
+            f"Severity: {severity}",
+            f"Category: {category}",
+            f"Confidence: {finding.get('confidence', '')}",
+            f"Transcript: {transcript}",
+            f"Line: {line}",
+            f"Location: {evidence.get('location', '')}",
+        ]
+        if evidence.get("tool"):
+            details.append(f"Tool: {evidence['tool']}")
+        if evidence.get("session_id"):
+            details.append(f"Session: {evidence['session_id']}")
+        if evidence.get("timestamp"):
+            details.append(f"Timestamp: {evidence['timestamp']}")
+        remediation = finding.get("remediation")
+        if remediation:
+            details.append(f"Remediation: {remediation}")
+        for rel in related:
+            related_bits = [
+                f"{rel.get('transcript', '')}:{rel.get('line', '')}",
+                f"location={rel.get('location', '')}",
+            ]
+            if rel.get("tool"):
+                related_bits.append(f"tool={rel['tool']}")
+            if rel.get("session_id"):
+                related_bits.append(f"session={rel['session_id']}")
+            details.append("Related: " + " ".join(related_bits))
+        failure_message = f"[{severity}] {rule}: {title}"
+        testcase_name = f"{finding.get('id', '')} {rule}"
+        testcase_class = f"{category}.{rule}"
+        lines.append(
+            f'    <testcase name="{_xml_text(testcase_name, attribute=True)}" '
+            f'classname="{_xml_text(testcase_class, attribute=True)}" '
+            f'file="{_xml_text(transcript, attribute=True)}" '
+            f'line="{_xml_text(line, attribute=True)}" time="0">'
+        )
+        lines.append(
+            f'      <failure type="{_xml_text(severity, attribute=True)}" '
+            f'message="{_xml_text(failure_message, attribute=True)}">'
+            f"{_xml_text(chr(10).join(details))}</failure>"
+        )
+        lines.append("    </testcase>")
+
+    lines.append("  </testsuite>")
+    lines.append("</testsuites>")
+    text = "\n".join(lines) + "\n"
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+_XML_ESCAPES = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&apos;",
+}
+
+
+def _xml_text(value: object, *, attribute: bool = False) -> str:
+    """Mask, sanitize and XML-escape report text for elements or attributes."""
+    text = _plain(mask_credentials(str(value)))
+    text = "".join(
+        char
+        for char in text
+        if char in "\t\n\r"
+        or "\x20" <= char <= "\ud7ff"
+        or "\ue000" <= char <= "\ufffd"
+        or "\U00010000" <= char <= "\U0010ffff"
+    )
+    escaped = "".join(_XML_ESCAPES.get(char, char) for char in text)
+    if attribute:
+        escaped = (
+            escaped.replace("\r", "&#13;").replace("\n", "&#10;").replace("\t", "&#9;")
+        )
+    return escaped
+
+
 def rules_as_dicts() -> list[dict[str, Any]]:
     return [
         {

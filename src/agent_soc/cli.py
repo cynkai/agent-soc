@@ -38,6 +38,7 @@ from .report import (
     build_scan_warnings,
     report_to_json,
     report_to_markdown,
+    report_to_junit,
     report_to_sarif,
     rules_as_dicts,
 )
@@ -332,7 +333,7 @@ def _summary(parser, argv):
     with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
         try:
             args = parser.parse_args(argv)
-            if args.summary and not (args.json_out or args.md_out or getattr(args, "sarif_out", None) or getattr(args, "write_baseline", None) or args.quiet):
+            if args.summary and not (args.json_out or args.md_out or getattr(args, "sarif_out", None) or getattr(args, "junit_out", None) or getattr(args, "write_baseline", None) or args.quiet):
                 code = _cmd_scan(args)
                 counts = getattr(args, "counts", counts)
         except (SystemExit, Exception):
@@ -474,8 +475,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     md = report_to_markdown(report)
     js = report_to_json(report)
     sarif = report_to_sarif(report) if (args.format == "sarif" or args.sarif_out is not None) else None
+    junit = report_to_junit(report) if (args.format == "junit" or args.junit_out is not None) else None
 
-    if any(path is not None for path in (args.json_out, args.md_out, args.sarif_out, args.write_baseline)):
+    if any(path is not None for path in (args.json_out, args.md_out, args.sarif_out, args.junit_out, args.write_baseline)):
         try:
             inputs = list(files)
             if args.baseline is not None:
@@ -490,6 +492,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             if args.sarif_out is not None:
                 assert sarif is not None
                 outputs.append((args.sarif_out, sarif))
+            if args.junit_out is not None:
+                assert junit is not None
+                outputs.append((args.junit_out, junit))
             if args.write_baseline is not None:
                 outputs.append((args.write_baseline, render_baseline(all_findings)))
             write_reports(inputs, outputs)
@@ -512,6 +517,11 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             out = sarif or report_to_sarif(report)
             if not out.isascii() and getattr(sys.stdout, "encoding", None) != "utf-8":
                 out = json.dumps(json.loads(out), indent=2) + "\n"
+            sys.stdout.write(out)
+        elif args.format == "junit":
+            out = junit or report_to_junit(report)
+            if not out.isascii() and getattr(sys.stdout, "encoding", None) != "utf-8":
+                out = out.encode("ascii", "xmlcharrefreplace").decode("ascii")
             sys.stdout.write(out)
         else:
             sys.stdout.write(_display(md))
@@ -739,7 +749,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan.add_argument(
         "--format",
-        choices=["md", "json", "sarif"],
+        choices=["md", "json", "sarif", "junit"],
         default="md",
         help="stdout report format (default: md)",
     )
@@ -748,10 +758,11 @@ def build_parser() -> argparse.ArgumentParser:
                            "calls. A triggered --fail-on still exits 2.")
     scan.add_argument("--summary", action="store_true",
                       help="Only JSON counts and coverage status; incompatible with --json, "
-                           "--md, --sarif, --write-baseline and --quiet. Counts do not guarantee anonymity.")
+                           "--md, --sarif, --junit, --write-baseline and --quiet. Counts do not guarantee anonymity.")
     scan.add_argument("--json", dest="json_out", default=None, help="write JSON report to file")
     scan.add_argument("--md", dest="md_out", default=None, help="write Markdown report to file")
     scan.add_argument("--sarif", dest="sarif_out", default=None, help="write SARIF 2.1.0 report to file")
+    scan.add_argument("--junit", dest="junit_out", default=None, help="write JUnit XML report to file")
     scan.add_argument(
         "--baseline",
         default=None,

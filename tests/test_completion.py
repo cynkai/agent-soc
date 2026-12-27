@@ -26,7 +26,7 @@ def test_completion_scripts_cover_parser_surface() -> None:
     command_names = [c.name for c in commands]
     # Options that matter for user-facing completion.
     expected_flags = {
-        "scan": ["--latest", "--source", "--format", "--fail-on", "--min-severity", "--json", "--md", "--sarif", "--baseline", "--write-baseline", "--strict-coverage", "--summary", "--config", "--no-config", "--policy-preset", "--workspace"],
+        "scan": ["--latest", "--source", "--format", "--fail-on", "--min-severity", "--json", "--md", "--sarif", "--junit", "--baseline", "--write-baseline", "--strict-coverage", "--summary", "--config", "--no-config", "--policy-preset", "--workspace"],
         "sessions": ["--source", "--search", "--limit", "--json", "--claude-dir", "--codex-dir", "--opencode-db"],
         "rules": ["--json"],
         "replay": ["--demo", "--latest", "--since", "--source", "--output"],
@@ -35,7 +35,7 @@ def test_completion_scripts_cover_parser_surface() -> None:
         "hook": ["--min-severity", "--baseline", "--policy-preset", "--config", "--no-config"],
     }
     expected_choices = {
-        "--format": ["md", "json", "sarif"],
+        "--format": ["md", "json", "sarif", "junit"],
         "--fail-on": ["none", "info", "low", "medium", "high", "critical"],
         "--min-severity": ["info", "low", "medium", "high", "critical"],
         "--policy-preset": ["default", "relaxed", "strict"],
