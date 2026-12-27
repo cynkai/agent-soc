@@ -363,6 +363,22 @@ secret redaction (`[REDACTED:...]`); URL userinfo/query strings are stripped.
 Reports never contain the raw matched credential values produced by the
 detectors.
 
+### Baseline and policy quickstart
+
+```bash
+# 1) Scan with a built-in preset (no config file needed)
+agent-soc scan path/to/session.jsonl --policy-preset strict --fail-on high
+
+# 2) Scan with a policy file (repeatable tuning + custom rules in .agent-soc.toml)
+agent-soc scan path/to/session.jsonl --config .agent-soc.toml --fail-on high
+
+# 3) Baseline reviewed findings, then keep failing only on new matches
+agent-soc scan path/to/session.jsonl --config .agent-soc.toml --write-baseline baseline.json
+agent-soc scan path/to/session.jsonl --config .agent-soc.toml --baseline baseline.json --fail-on high
+```
+
+Policy files can also define custom `[[custom_rules]]` (command/path/url matchers). See [Policy configuration](#policy-configuration), [Baseline suppression](#baseline-suppression), and [Custom rules](https://github.com/cynkai/agent-soc/blob/main/docs/custom-rules.md).
+
 ## Shell completion
 
 `agent-soc` can print deterministic completion scripts for bash, zsh, and fish.
