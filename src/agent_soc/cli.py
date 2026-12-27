@@ -139,12 +139,21 @@ def _filter_rule_dicts(
     *,
     category: str | None = None,
     severity: str | None = None,
+    search: str | None = None,
 ) -> list[dict[str, Any]]:
     out = rules
     if category is not None:
         out = [r for r in out if r["category"] == category]
     if severity is not None:
         out = [r for r in out if r["default_severity"] == severity]
+    if search is not None:
+        needle = search.casefold()
+        out = [
+            r for r in out
+            if needle in r["id"].casefold()
+            or needle in r["title"].casefold()
+            or needle in r["description"].casefold()
+        ]
     return out
 
 
@@ -154,10 +163,11 @@ def _print_rules(
     *,
     category: str | None = None,
     severity: str | None = None,
+    search: str | None = None,
 ) -> None:
     custom = () if policy is None else policy.custom_rules
     rules = _filter_rule_dicts(
-        rules_as_dicts(custom), category=category, severity=severity
+        rules_as_dicts(custom), category=category, severity=severity, search=search
     )
     if as_json:
         print(json.dumps(rules, indent=2, ensure_ascii=False))
@@ -178,6 +188,7 @@ def _cmd_rules(args: argparse.Namespace) -> int:
         policy,
         category=getattr(args, "category", None),
         severity=getattr(args, "severity", None),
+        search=getattr(args, "search", None),
     )
     return EXIT_OK
 
@@ -926,6 +937,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[s.value for s in Severity],
         default=None,
         help="only show rules with this default severity",
+    )
+    rules.add_argument(
+        "--search",
+        default="",
+        help=(
+            "case-insensitive literal search over rule id, title, and description. "
+            "Combines with --category and --severity filters."
+        ),
     )
     rules.set_defaults(func=_cmd_rules)
 

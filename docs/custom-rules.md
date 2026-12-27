@@ -116,6 +116,14 @@ agent-soc rules --severity high --json
 agent-soc rules --category custom --config .agent-soc.toml --json
 ```
 
+Case-insensitive literal search over rule id, title, and description:
+
+```bash
+agent-soc rules --search secret
+agent-soc rules --search Credential
+agent-soc rules --search rm --category destructive-command
+```
+
 ## Several policy files
 
 Custom rules of the global and the project file are added together. The same ID in

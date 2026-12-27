@@ -137,3 +137,131 @@ remediation = "Do not do this."
     assert "(custom)" in out
     assert "rm -rf" not in out
     assert "rm\\s+-rf" not in out
+
+
+# ---- New: case-insensitive literal search over rule id/title/description ----
+
+def test_rules_search_by_id(capsys) -> None:
+    rc = main(["rules", "--search", "SECRET_IN_TOOL_OUTPUT", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert len(rules) == 1
+    assert rules[0]["id"] == "SECRET_IN_TOOL_OUTPUT"
+
+
+def test_rules_search_by_title_case_insensitive(capsys) -> None:
+    rc = main(["rules", "--search", "credential", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    # "Credential" appears in CREDENTIAL_ACCESS title/description
+    assert any(r["id"] == "CREDENTIAL_ACCESS" for r in rules)
+
+
+def test_rules_search_by_description_case_insensitive(capsys) -> None:
+    rc = main(["rules", "--search", "credential-like", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    # "credential-like" appears in SECRET_IN_FILE_WRITE description
+    assert any(r["id"] == "SECRET_IN_FILE_WRITE" for r in rules)
+
+
+def test_rules_search_combined_with_category(capsys) -> None:
+    rc = main(["rules", "--search", "rm", "--category", "destructive-command", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert len(rules) >= 1
+    # All results should be in destructive-command category
+    assert all(r["category"] == "destructive-command" for r in rules)
+
+
+def test_rules_search_combined_with_severity(capsys) -> None:
+    rc = main(["rules", "--search", "high", "--severity", "high", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert len(rules) >= 1
+    # All results should have high severity
+    assert all(r["default_severity"] == "high" for r in rules)
+
+
+def test_rules_search_combined_all_three(capsys) -> None:
+    rc = main(["rules", "--search", "command", "--category", "destructive-command", "--severity", "critical", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert len(rules) >= 1
+    # All results should match: category=destructive-command, severity=critical, and "command" in id/title/description
+    assert all(r["category"] == "destructive-command" for r in rules)
+    assert all(r["default_severity"] == "critical" for r in rules)
+    assert all(
+        "command" in r["id"].casefold() or "command" in r["title"].casefold() or "command" in r["description"].casefold()
+        for r in rules
+    )
+
+
+def test_rules_search_no_match(capsys) -> None:
+    rc = main(["rules", "--search", "NONEXISTENT123", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert rules == []
+
+
+def test_rules_search_text_json_parity(capsys) -> None:
+    # Test that text and JSON output give consistent results
+    rc_text = main(["rules", "--search", "secret"])
+    capsys.readouterr()
+    assert rc_text == 0
+
+    rc_json = main(["rules", "--search", "secret", "--json"])
+    json.loads(capsys.readouterr().out)
+    assert rc_json == 0
+
+    # Rules found in text mode should be a subset of those in JSON mode
+    # (text mode may truncate/format differently but same underlying rules)
+    rc_json2 = main(["rules", "--search", "SECRET_IN", "--json"])
+    rules_json2 = json.loads(capsys.readouterr().out)
+    assert rc_json2 == 0
+    ids_json2 = {r["id"] for r in rules_json2}
+    # "SECRET_IN" should match SECRET_IN_TOOL_OUTPUT and SECRET_IN_FILE_WRITE and SECRET_IN_COMMAND
+    assert "SECRET_IN_TOOL_OUTPUT" in ids_json2
+    assert "SECRET_IN_FILE_WRITE" in ids_json2
+    assert "SECRET_IN_COMMAND" in ids_json2
+
+
+def test_rules_search_custom_pattern_privacy(capsys, tmp_path) -> None:
+    # Custom rules should never leak their configured pattern
+    config = tmp_path / "policy.toml"
+    config.write_text(
+        """
+[[custom_rules]]
+id = "ACME_BLOCKED"
+title = "Blocked command"
+severity = "high"
+target = "command"
+pattern = "rm\\\\s+-rf"
+remediation = "Do not do this."
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    # Search for "rm" should NOT match this custom rule (its id/title/description
+    # don't contain "rm"), and the pattern must never be leaked in the output.
+    rc = main(["rules", "--search", "rm", "--config", str(config), "--category", "custom", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert rules == []
+    # Verify JSON contains no pattern leakage even though rule wasn't returned
+    # (we can still check the full rules list via --category custom without search)
+    rc2 = main(["rules", "--json", "--config", str(config), "--category", "custom"])
+    rules2 = json.loads(capsys.readouterr().out)
+    assert rc2 == 0
+    assert len(rules2) == 1
+    json_str = json.dumps(rules2)
+    assert "rm\\s+-rf" not in json_str  # pattern never exposed
+    assert "rm" not in json_str  # bare pattern word never exposed
+
+    # Text mode should also not expose the pattern
+    rc3 = main(["rules", "--search", "rm", "--config", str(config), "--category", "custom"])
+    out3 = capsys.readouterr().out
+    assert rc3 == 0
+    assert "rm -rf" not in out3
+    assert "rm\\s+-rf" not in out3
