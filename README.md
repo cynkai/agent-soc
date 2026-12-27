@@ -724,6 +724,14 @@ and distribution rationale live in [`docs/RESEARCH.md`](https://github.com/cynka
 Download [v0.4.1](https://github.com/cynkai/agent-soc/releases/tag/v0.4.1). See the release runbook in
 [`docs/releasing.md`](https://github.com/cynkai/agent-soc/blob/main/docs/releasing.md).
 
+## Security
+
+To report a vulnerability, follow [SECURITY.md](https://github.com/cynkai/agent-soc/blob/main/SECURITY.md). Please do not open a public issue for security problems.
+
+## Contributing
+
+Bug reports, fixes, and rule improvements are welcome. See [CONTRIBUTING.md](https://github.com/cynkai/agent-soc/blob/main/CONTRIBUTING.md) for local setup, test/lint commands, and PR expectations.
+
 ## License
 
 MIT — see [LICENSE](https://github.com/cynkai/agent-soc/blob/main/LICENSE).

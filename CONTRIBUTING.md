@@ -48,9 +48,11 @@ Check for undefined names and unused code, as the CI lint job does:
 .venv/bin/ruff check .
 ```
 
-CI (`.github/workflows/ci.yml`) runs the suite on Ubuntu with Python 3.10-3.13
-plus an installed-wheel test on Ubuntu and Windows and an sdist install on Ubuntu. It also runs these CLI
-smoke tests, which you can copy locally after installing:
+CI (`.github/workflows/ci.yml`) runs `ruff check .` (lint), the pytest suite on
+Ubuntu with Python 3.10-3.13, an installed-wheel smoke test on Ubuntu and
+Windows plus an sdist install smoke test on Ubuntu, and a composite GitHub
+Action smoke test. The test job also runs these CLI smoke checks, which you can
+copy locally after installing:
 
 ```sh
 agent-soc --version

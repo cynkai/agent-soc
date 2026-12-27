@@ -19,12 +19,13 @@ on the latest `main` or the newest release before reporting.
 
 ## Reporting a vulnerability
 
-**Do not open a public issue for a vulnerability.**
+**Do not open a public issue, pull request, or discussion for a vulnerability.**
 
-1. Open the repository's [Security tab](https://github.com/cynkai/agent-soc/security)
-   and choose **Report a vulnerability** if that option is shown (GitHub
-   private vulnerability reporting).
-2. If the option is not shown, contact the maintainer through
+1. Preferred: use GitHub private vulnerability reporting at
+   <https://github.com/cynkai/agent-soc/security/advisories/new> (also linked
+   from the repository's [Security tab](https://github.com/cynkai/agent-soc/security)
+   as **Report a vulnerability**, when enabled).
+2. If private reporting is not available, contact the maintainer through
    [@cynkai on GitHub](https://github.com/cynkai) to arrange a private channel
    before sharing details.
 
@@ -48,6 +49,7 @@ Replace values with obvious fakes and keep the example as small as possible.
 This is a small, maintainer-run project without a paid bounty or a guaranteed
 response time. We will acknowledge the report as soon as we can, investigate
 privately, keep you updated, and credit you in the fix notes if you want.
+Please allow a reasonable window for a fix before public disclosure.
 
 ## Scope
 
