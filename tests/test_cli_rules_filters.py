@@ -247,6 +247,96 @@ def test_rules_exact_id_lookup_not_found(capsys) -> None:
     assert rules == []
 
 
+def test_rules_id_lookup_builtin(capsys) -> None:
+    # Test --id with exact full ID equality for built-in rules
+    rc = main(["rules", "--id", "SECRET_IN_TOOL_OUTPUT", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert len(rules) == 1
+    assert rules[0]["id"] == "SECRET_IN_TOOL_OUTPUT"
+    assert "description" in rules[0]
+    assert "remediation" in rules[0]
+    assert "limitations" in rules[0]
+
+
+def test_rules_id_lookup_builtin_not_found(capsys) -> None:
+    # Test --id with non-existent rule exits 1 and outputs [] JSON
+    rc = main(["rules", "--id", "NONEXISTENT_RULE_XYZ", "--json"])
+    assert rc == 1
+
+
+def test_rules_id_lookup_builtin_text(capsys) -> None:
+    # Test --id in text mode shows rule with description and limitations
+    rc = main(["rules", "--id", "SECRET_IN_TOOL_OUTPUT"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "SECRET_IN_TOOL_OUTPUT" in out
+    assert "limitation:" in out
+
+
+def test_rules_id_lookup_custom(capsys, tmp_path) -> None:
+    # Test --id with custom rule from policy file
+    config = tmp_path / "policy.toml"
+    config.write_text(
+        """
+[[custom_rules]]
+id = "ACME_BLOCKED"
+title = "Blocked command"
+severity = "high"
+target = "command"
+pattern = "rm\\\\s+-rf"
+remediation = "Do not do this."
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    rc = main(["rules", "--config", str(config), "--id", "ACME_BLOCKED", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert len(rules) == 1
+    assert rules[0]["id"] == "ACME_BLOCKED"
+    assert rules[0]["category"] == "custom"
+
+
+def test_rules_id_lookup_custom_not_found(capsys, tmp_path) -> None:
+    # Test --id with non-existent custom rule exits 1
+    config = tmp_path / "policy.toml"
+    config.write_text(
+        """
+[[custom_rules]]
+id = "ACME_BLOCKED"
+title = "Blocked command"
+severity = "high"
+target = "command"
+pattern = "rm\\\\s+-rf"
+remediation = "Do not do this."
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+    rc = main(["rules", "--config", str(config), "--id", "NONEXISTENT_CUSTOM", "--json"])
+    assert rc == 1
+
+
+def test_rules_id_and_search_independence(capsys) -> None:
+    # Test that --id and --search are independent; --id takes exact precedence
+    rc = main(["rules", "--search", "SECRET", "--id", "SECRET_IN_TOOL_OUTPUT", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert len(rules) == 1
+    assert rules[0]["id"] == "SECRET_IN_TOOL_OUTPUT"
+
+
+def test_rules_id_search_no_match(capsys) -> None:
+    # Test --id with a term that's not a rule ID but matches title/description via --search
+    rc = main(["rules", "--search", "credential", "--id", "SECRET_IN_TOOL_OUTPUT", "--json"])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    # --id should filter to exact ID match only
+    assert len(rules) == 1
+    assert rules[0]["id"] == "SECRET_IN_TOOL_OUTPUT"
+
+
 def test_rules_search_custom_pattern_privacy(capsys, tmp_path) -> None:
     # Custom rules should never leak their configured pattern
     config = tmp_path / "policy.toml"

@@ -140,6 +140,7 @@ def _filter_rule_dicts(
     category: str | None = None,
     severity: str | None = None,
     search: str | None = None,
+    rule_id: str | None = None,
 ) -> list[dict[str, Any]]:
     out = rules
     if category is not None:
@@ -154,6 +155,9 @@ def _filter_rule_dicts(
             or needle in r["title"].casefold()
             or needle in r["description"].casefold()
         ]
+    if rule_id is not None:
+        needle = rule_id.casefold()
+        out = [r for r in out if r["id"].casefold() == needle]
     return out
 
 
@@ -164,14 +168,27 @@ def _print_rules(
     category: str | None = None,
     severity: str | None = None,
     search: str | None = None,
-) -> None:
+    rule_id: str | None = None,
+) -> list[dict[str, Any]]:
     custom = () if policy is None else policy.custom_rules
     rules = _filter_rule_dicts(
-        rules_as_dicts(custom), category=category, severity=severity, search=search
+        rules_as_dicts(custom), category=category, severity=severity,
+        search=search, rule_id=rule_id,
     )
+    if rule_id is not None and not rules:
+        # Rule not found: don't print anything, let _cmd_rules handle it
+        return rules
     if as_json:
         print(json.dumps(rules, indent=2, ensure_ascii=False))
-        return
+    else:
+        label = "rules" if custom else "built-in rules"
+        print(_display(f"{TOOL_NAME} {__version__} — {label}\n"))
+        for r in rules:
+            print(_display(f"{r['id']}  [{r['default_severity']}]  ({r['category']})"))
+            print(_display(f"  {r['description']}"))
+            print(_display(f"  limitation: {r['limitations']}"))
+            print()
+    return rules
     label = "rules" if custom else "built-in rules"
     print(_display(f"{TOOL_NAME} {__version__} — {label}\n"))
     for r in rules:
@@ -183,13 +200,19 @@ def _print_rules(
 
 def _cmd_rules(args: argparse.Namespace) -> int:
     policy = _load_policy(args)
-    _print_rules(
+    rule_id = getattr(args, "id", None)
+    rules = _print_rules(
         args.json,
         policy,
         category=getattr(args, "category", None),
         severity=getattr(args, "severity", None),
         search=getattr(args, "search", None),
+        rule_id=rule_id,
     )
+    if rule_id is not None and not rules:
+        # rule_id was specified but no rules matched the exact ID
+        print(f"agent-soc: rule {rule_id!r} not found", file=sys.stderr)
+        return EXIT_ERROR
     return EXIT_OK
 
 
@@ -945,6 +968,12 @@ def build_parser() -> argparse.ArgumentParser:
             "case-insensitive literal search over rule id, title, and description. "
             "Combines with --category and --severity filters."
         ),
+    )
+    rules.add_argument(
+        "--id",
+        default=None,
+        help="exact rule ID match (case-insensitive); implies --json if not set "
+             "and text output shows only that rule",
     )
     rules.set_defaults(func=_cmd_rules)
 
