@@ -6,7 +6,7 @@ import os
 import re
 import stat
 import time as _time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .redact import compact_path, mask_credentials
@@ -110,37 +110,78 @@ def _mtime_ns(path: Path) -> int:
         return 0
 
 
-def discover_claude_sessions(claude_dir: str | Path | None = None) -> list[Path]:
+def _filter_by_time(
+    paths: list[Path], *, since_ns: int | None = None, until_ns: int | None = None
+) -> list[Path]:
+    if since_ns is None and until_ns is None:
+        return paths
+    kept: list[Path] = []
+    for path in paths:
+        mtime_ns = _mtime_ns(path)
+        if since_ns is not None and mtime_ns < since_ns:
+            continue
+        if until_ns is not None and mtime_ns > until_ns:
+            continue
+        kept.append(path)
+    return kept
+
+
+def discover_claude_sessions(
+    claude_dir: str | Path | None = None,
+    *,
+    since_ns: int | None = None,
+    until_ns: int | None = None,
+) -> list[Path]:
     """Return Claude Code transcript paths, newest first. Metadata only."""
     root = Path(os.path.expanduser(str(claude_dir or DEFAULT_CLAUDE_DIR)))
     files = _iter_files(root, suffixes=(".jsonl",))
     files.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
-    return files
+    return _filter_by_time(files, since_ns=since_ns, until_ns=until_ns)
 
 
-def discover_codex_sessions(codex_dir: str | Path | None = None) -> list[Path]:
+def discover_codex_sessions(
+    codex_dir: str | Path | None = None,
+    *,
+    since_ns: int | None = None,
+    until_ns: int | None = None,
+) -> list[Path]:
     """Return Codex rollout paths (JSONL / JSONL.zst), newest first."""
     root = Path(os.path.expanduser(str(codex_dir or DEFAULT_CODEX_DIR)))
     files = _iter_files(root, suffixes=(".jsonl", ".jsonl.zst"))
     files.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
-    return files
+    return _filter_by_time(files, since_ns=since_ns, until_ns=until_ns)
 
 
-def discover_gemini_sessions(gemini_dir: str | Path | None = None) -> list[Path]:
+def discover_gemini_sessions(
+    gemini_dir: str | Path | None = None,
+    *,
+    since_ns: int | None = None,
+    until_ns: int | None = None,
+) -> list[Path]:
     root = Path(os.path.expanduser(str(gemini_dir or DEFAULT_GEMINI_DIR)))
     files = _iter_files(root, suffixes=(".json", ".jsonl"))
-    return [p for p in files if p.name.startswith("session-")
-            or (p.suffix == ".jsonl" and p.parent.parent.name == "chats")]
+    found = [
+        p for p in files
+        if p.name.startswith("session-")
+        or (p.suffix == ".jsonl" and p.parent.parent.name == "chats")
+    ]
+    return _filter_by_time(found, since_ns=since_ns, until_ns=until_ns)
 
 
 
-def discover_copilot_sessions(copilot_dir: str | Path | None = None) -> list[Path]:
+def discover_copilot_sessions(
+    copilot_dir: str | Path | None = None,
+    *,
+    since_ns: int | None = None,
+    until_ns: int | None = None,
+) -> list[Path]:
     """Return Copilot event logs, preferring the active head over rotated archives."""
     root = Path(os.path.expanduser(str(copilot_dir or DEFAULT_COPILOT_DIR)))
     found = [p for p in _iter_files(root, suffixes=(".jsonl",))
              if re.fullmatch(r"events(?:\.\d+)?\.jsonl", p.name)]
     heads = {p.parent for p in found if p.name == "events.jsonl"}
-    return [p for p in found if p.name == "events.jsonl" or p.parent not in heads]
+    files = [p for p in found if p.name == "events.jsonl" or p.parent not in heads]
+    return _filter_by_time(files, since_ns=since_ns, until_ns=until_ns)
 
 
 OPENCODE_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
@@ -151,20 +192,17 @@ _SINCE_MAX = {"h": 24 * 366 * 200, "d": 366 * 200, "w": 53 * 200}
 _SINCE_SECONDS = {"h": 3600, "d": 86400, "w": 604800}
 
 
-def parse_since(value: str, *, now: datetime | None = None) -> int:
-    """Parse --since value to an inclusive cutoff in epoch nanoseconds.
-
-    Accepts a duration like 24h, 7d, 2w, or a local calendar date like 2026-12-20
-    (midnight at the start of that day in local time).
-    """
+def _parse_time_cutoff(
+    value: str, *, now: datetime | None = None, label: str, end_of_day: bool
+) -> int:
     if not isinstance(value, str):
-        raise ValueError("invalid --since value")
+        raise ValueError(f"invalid {label} value")
     match = _SINCE_RE.match(value)
     if match:
         amount = int(match.group(1))
         unit = match.group(2)
         if amount <= 0 or amount > _SINCE_MAX[unit]:
-            raise ValueError("invalid --since value")
+            raise ValueError(f"invalid {label} value")
         if now is None:
             now = datetime.now().astimezone()
         cutoff = now.timestamp() - amount * _SINCE_SECONDS[unit]
@@ -175,13 +213,38 @@ def parse_since(value: str, *, now: datetime | None = None) -> int:
         try:
             datetime(year, month, day)
         except ValueError:
-            raise ValueError("invalid --since value") from None
+            raise ValueError(f"invalid {label} value") from None
         try:
+            if end_of_day:
+                next_day = datetime(year, month, day) + timedelta(days=1)
+                cutoff = _time.mktime(
+                    (next_day.year, next_day.month, next_day.day, 0, 0, 0, -1, -1, -1)
+                )
+                return int(cutoff * 1_000_000_000) - 1
             cutoff = _time.mktime((year, month, day, 0, 0, 0, -1, -1, -1))
         except (OverflowError, OSError, ValueError):
-            raise ValueError("invalid --since value") from None
+            raise ValueError(f"invalid {label} value") from None
         return int(cutoff * 1_000_000_000)
-    raise ValueError("invalid --since value")
+    raise ValueError(f"invalid {label} value")
+
+
+def parse_since(value: str, *, now: datetime | None = None) -> int:
+    """Parse --since value to an inclusive cutoff in epoch nanoseconds.
+
+    Accepts a duration like 24h, 7d, 2w, or a local calendar date like 2026-12-20
+    (midnight at the start of that day in local time).
+    """
+    return _parse_time_cutoff(value, now=now, label="--since", end_of_day=False)
+
+
+def parse_until(value: str, *, now: datetime | None = None) -> int:
+    """Parse --until value to an inclusive cutoff in epoch nanoseconds.
+
+    Accepts a duration like 24h, 7d, 2w, or a local calendar date like 2026-12-20
+    (end of that day in local time). Sessions modified on or before the cutoff
+    are selected.
+    """
+    return _parse_time_cutoff(value, now=now, label="--until", end_of_day=True)
 
 
 def resolve_opencode_db_paths(opencode_db: str | Path | None = None) -> list[Path]:
@@ -204,9 +267,14 @@ def resolve_opencode_db_paths(opencode_db: str | Path | None = None) -> list[Pat
     return []
 
 
-def discover_opencode_dbs(opencode_db: str | Path | None = None) -> list[Path]:
+def discover_opencode_dbs(
+    opencode_db: str | Path | None = None,
+    *,
+    since_ns: int | None = None,
+    until_ns: int | None = None,
+) -> list[Path]:
     """Return OpenCode SQLite DB paths, newest first."""
-    return resolve_opencode_db_paths(opencode_db)
+    return _filter_by_time(resolve_opencode_db_paths(opencode_db), since_ns=since_ns, until_ns=until_ns)
 
 
 def normalize_source(source: str) -> str:
@@ -228,6 +296,7 @@ def discover_latest(
     copilot_dir: str | Path | None = None,
     opencode_db: str | Path | None = None,
     since_ns: int | None = None,
+    until_ns: int | None = None,
 ) -> list[Path]:
     """Return newest transcript/DB paths for ``scan --latest`` / MCP ``scan_latest``."""
     source = normalize_source(source)
@@ -257,6 +326,8 @@ def discover_latest(
         mtime_ns = _mtime_ns(path)
         if since_ns is not None and mtime_ns < since_ns:
             continue
+        if until_ns is not None and mtime_ns > until_ns:
+            continue
         ordered.append((mtime_ns, resolved, path))
     ordered.sort(key=lambda row: (-row[0], row[1]))
     return [path for _, _, path in ordered]
@@ -273,6 +344,7 @@ def list_sessions(
     search: str = "",
     limit: int = 20,
     since_ns: int | None = None,
+    until_ns: int | None = None,
 ) -> list[dict]:
     source = normalize_source(source)
     if not isinstance(search, str):
@@ -313,6 +385,8 @@ def list_sessions(
         except OSError:
             mtime_ns = info.st_mtime_ns
         if since_ns is not None and mtime_ns < since_ns:
+            return
+        if until_ns is not None and mtime_ns > until_ns:
             return
         key = file_identity(path, info)
         # Rank aliases by the same key as the global limit, independent of traversal.

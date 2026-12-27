@@ -25,6 +25,7 @@ from .catalog import (
     list_sessions,
     normalize_source,
     parse_since,
+    parse_until,
 )
 from .outputs import ReportBackupError, write_reports
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
@@ -179,6 +180,9 @@ def _cmd_replay(args: argparse.Namespace) -> int:
     if args.since is not None and not args.latest:
         print("agent-soc: --since can only be used with --latest", file=sys.stderr)
         return EXIT_ERROR
+    if args.until is not None and not args.latest:
+        print("agent-soc: --until can only be used with --latest", file=sys.stderr)
+        return EXIT_ERROR
     if args.latest:
         source = normalize_source(args.source)
         args.source = source
@@ -189,6 +193,13 @@ def _cmd_replay(args: argparse.Namespace) -> int:
             except ValueError:
                 print("agent-soc: invalid --since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
                 return EXIT_ERROR
+        until_ns: int | None = None
+        if args.until is not None:
+            try:
+                until_ns = parse_until(args.until)
+            except ValueError:
+                print("agent-soc: invalid --until value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
+                return EXIT_ERROR
         latest = discover_latest(
             source=source,
             claude_dir=args.claude_dir,
@@ -197,12 +208,14 @@ def _cmd_replay(args: argparse.Namespace) -> int:
             copilot_dir=args.copilot_dir,
             opencode_db=args.opencode_db,
             since_ns=since_ns,
+            until_ns=until_ns,
         )
         if not latest:
-            if since_ns is not None:
+            if since_ns is not None or until_ns is not None:
+                hint = "Try a longer --since value." if since_ns is not None and until_ns is None else "Try a different --since/--until value."
                 message = (
                     f"no {_SOURCE_LABEL[source]} transcripts modified in that period. "
-                    "Try a longer --since value."
+                    + hint
                 )
             else:
                 message = (
@@ -243,6 +256,13 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         except ValueError:
             print("agent-soc: invalid --since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
             return EXIT_ERROR
+    until_ns: int | None = None
+    if args.until is not None:
+        try:
+            until_ns = parse_until(args.until)
+        except ValueError:
+            print("agent-soc: invalid --until value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
+            return EXIT_ERROR
     args.source = normalize_source(args.source)
     claude_dir = Path(os.path.expanduser(args.claude_dir or str(default_claude_dir())))
     records = list_sessions(
@@ -255,6 +275,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         search=args.search,
         limit=args.limit,
         since_ns=since_ns,
+        until_ns=until_ns,
     )
     if args.json:
         data: dict = {"sessions": records}
@@ -283,19 +304,21 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
                 )
             )
         print(json.dumps(data, indent=2))
-        if not records and since_ns is not None:
+        if not records and (since_ns is not None or until_ns is not None):
+            hint = "Try a longer --since value." if since_ns is not None and until_ns is None else "Try a different --since/--until value."
             print(
                 f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts modified in that period. "
-                "Try a longer --since value.",
+                + hint,
                 file=sys.stderr,
             )
             return EXIT_ERROR
         return EXIT_OK
     if not records:
-        if since_ns is not None:
+        if since_ns is not None or until_ns is not None:
+            hint = "Try a longer --since value." if since_ns is not None and until_ns is None else "Try a different --since/--until value."
             print(
                 f"agent-soc: no {_SOURCE_LABEL[args.source]} transcripts modified in that period. "
-                "Try a longer --since value.",
+                + hint,
                 file=sys.stderr,
             )
             return EXIT_ERROR
@@ -370,8 +393,18 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         if input_paths:
             print("agent-soc: --since cannot be used with explicit transcript paths", file=sys.stderr)
             return EXIT_ERROR
+    until_ns: int | None = None
+    if args.until is not None:
+        try:
+            until_ns = parse_until(args.until)
+        except ValueError:
+            print("agent-soc: invalid --until value; use a duration like 24h, 7d, 2w or a date like 2026-12-20", file=sys.stderr)
+            return EXIT_ERROR
+        if input_paths:
+            print("agent-soc: --until cannot be used with explicit transcript paths", file=sys.stderr)
+            return EXIT_ERROR
 
-    if args.latest is not None or since_ns is not None:
+    if args.latest is not None or since_ns is not None or until_ns is not None:
         source = normalize_source(args.source)
         args.source = source
         if args.latest is not None:
@@ -389,14 +422,16 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             copilot_dir=args.copilot_dir,
             opencode_db=args.opencode_db,
             since_ns=since_ns,
+            until_ns=until_ns,
         )
         if count is not None:
             latest = latest[:count]
         if not latest:
-            if since_ns is not None:
+            if since_ns is not None or until_ns is not None:
+                hint = "Try a longer --since value." if since_ns is not None and until_ns is None else "Try a different --since/--until value."
                 message = (
                     f"no {_SOURCE_LABEL[source]} transcripts modified in that period. "
-                    "Try a longer --since value."
+                    + hint
                 )
             else:
                 message = (
@@ -676,6 +711,17 @@ def build_parser() -> argparse.ArgumentParser:
             "database is replayed whole."
         ),
     )
+    player.add_argument(
+        "--until",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "with --latest, only consider transcripts whose file modification time is "
+            "on or before this cutoff (e.g. 24h, 7d, 2w) or on/before a local calendar "
+            "date (YYYY-MM-DD). An OpenCode database is one file, so a recently changed "
+            "database is replayed whole."
+        ),
+    )
     player.add_argument("--config", default=None,
                         help="policy TOML file whose custom rules are applied "
                              "(default: discovered global/project policy)")
@@ -717,6 +763,16 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "only scan sessions whose file modification time is within this period "
             "(e.g. 24h, 7d, 2w) or on/after a local calendar date (YYYY-MM-DD). "
+            "An OpenCode database is one file, so a recently changed database is scanned whole."
+        ),
+    )
+    scan.add_argument(
+        "--until",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "only scan sessions whose file modification time is on or before this cutoff "
+            "(e.g. 24h, 7d, 2w) or on/before a local calendar date (YYYY-MM-DD). "
             "An OpenCode database is one file, so a recently changed database is scanned whole."
         ),
     )
@@ -796,6 +852,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "only list sessions whose file modification time is within this period "
             "(e.g. 24h, 7d, 2w) or on/after a local calendar date (YYYY-MM-DD)"
+        ),
+    )
+    sessions.add_argument(
+        "--until",
+        default=None,
+        metavar="WHEN",
+        help=(
+            "only list sessions whose file modification time is on or before this cutoff "
+            "(e.g. 24h, 7d, 2w) or on/before a local calendar date (YYYY-MM-DD)"
         ),
     )
     sessions.add_argument("--json", action="store_true", help="JSON output")

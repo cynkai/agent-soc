@@ -111,9 +111,9 @@ pytest runs only check the links offline.
 After installation: `agent-soc replay session.jsonl -o incident.html`, or
 `agent-soc replay --latest -o incident.html` for the newest session.
 `agent-soc replay --latest --since 7d -o incident.html` picks the newest session
-whose file modification time is within that period. `--since` accepts a duration
-like `24h`, `7d` or `2w`, or a local date like `2026-12-20`; it is only valid
-with `--latest`.
+whose file modification time is within that period. `--since` and `--until`
+accept a duration like `24h`, `7d` or `2w`, or a local date like `2026-12-20`;
+they are only valid with `--latest`.
 Use a new output path. The player groups sessions in parser order, advances
 after 1 second (6.5 seconds on flagged calls) and uses default rules.
 Seeking pauses playback. File numbers reset per
@@ -324,10 +324,11 @@ only) exposing four read-only tools: `scan_transcript`, `scan_latest`,
 `list_sessions`, and `list_rules`. `scan_transcript` and `scan_latest` accept
 the same format, workspace, severity and optional `baseline` inputs (a path to
 a baseline JSON file); relative `baseline` paths resolve against the server's
-working directory. `scan_latest` and `list_sessions` also accept an optional
-`since` string (a duration like `24h`, `7d`, `2w`, or a local calendar date
-like `2026-12-20`) to include only transcripts modified at or after that
-cutoff; an OpenCode database is treated as one file and scanned whole.
+working directory. `scan_latest` and `list_sessions` also accept optional
+`since` and `until` strings (a duration like `24h`, `7d`, `2w`, or a local
+calendar date like `2026-12-20`) to include only transcripts modified at or
+after / on or before that cutoff; an OpenCode database is treated as one file
+and scanned whole.
 `scan_transcript` and `scan_latest` also accept optional `config` (a path to
 an explicit policy TOML file) and `policy_preset` (`default`, `relaxed`,
 `strict`) inputs, matching `scan --config FILE` and `--policy-preset`.
@@ -543,9 +544,9 @@ Read these before relying on a report:
   directory of `*.db`/`*.sqlite`/`*.sqlite3` backups). Search matches displayed
   paths without regard to case before the newest-first limit. MCP
   `list_sessions` accepts `source`, `claude_dir`, `codex_dir`, `opencode_db`,
-  and `search` too. MCP `scan_latest` and `list_sessions` also accept an
-  optional `since` string (a duration like `24h`, `7d`, `2w` or a local date
-  like `2026-12-20`), matched inclusively against file modification time;
+  and `search` too. MCP `scan_latest` and `list_sessions` also accept optional
+  `since` and `until` strings (a duration like `24h`, `7d`, `2w` or a local
+  date like `2026-12-20`), matched inclusively against file modification time;
   OpenCode databases are matched as one file. For OpenCode, live SQLite databases with `-wal`/`-journal`
   sidecars are opened read-only (`mode=ro`) with a single warning because a
   concurrent writer can race the snapshot; clean backups without sidecars are
@@ -645,8 +646,8 @@ agent-soc config-audit mcp < .mcp.json  # 명시적으로 넘긴 설정만 검�
   `scan_latest`, `list_sessions`, `list_rules` 도구를 에이전트가 호출할 수
   있습니다. `scan_transcript`와 `scan_latest`는 선택적 `baseline` 입력(기준선
   JSON 파일 경로)도 받으며, 상대 경로는 서버 작업 디렉터리를 기준으로 해석합니다.
-  `scan_latest`와 `list_sessions`는 선택적 `since` 입력(`24h`, `7d`, `2w` 같은
-  기간 또는 `2026-12-20` 같은 로컬 날짜)을 받아 수정 시각이 기준 이상인 세션만
+  `scan_latest`와 `list_sessions`는 선택적 `since`/`until` 입력(`24h`, `7d`, `2w` 같은
+  기간 또는 `2026-12-20` 같은 로컬 날짜)을 받아 수정 시각이 기준 이상/이하인 세션만
   선택하며, OpenCode 데이터베이스는 하나의 파일로 간주해 전체를 검사합니다.
   `scan_transcript`와 `scan_latest`는 선택적 `config`(정의된 정책 TOML 파일 경로)과
   `policy_preset`(`default`, `relaxed`, `strict`) 입력도 받습니다. MCP 서버는

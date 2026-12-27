@@ -11,7 +11,7 @@ agent-soc scan ./session-example.jsonl
 The default source remains Claude Code. Use `--source all` to include Gemini
 alongside Claude Code, Codex and OpenCode. Use `--gemini-dir PATH` for a
 different root, project directory or chats directory. MCP `list_sessions`
-and `scan_latest` accept `source="gemini"`, `gemini_dir` and `since`.
+and `scan_latest` accept `source="gemini"`, `gemini_dir`, `since` and `until`.
 Discovery uses file modification times and reads only metadata. It looks
 under `~/.gemini/tmp/<project>/chats/` for `session-*.json` and
 `session-*.jsonl`, including nested subagent JSONL recordings under a

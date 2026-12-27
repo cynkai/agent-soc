@@ -12,7 +12,7 @@ alongside the other agents. Discovery reads only metadata. It looks under
 `~/.copilot/session-state/<session id>/` for `events.jsonl` and for the
 numbered archives of a rotated log. Use `--copilot-dir PATH` for a different
 root, for example `"$COPILOT_HOME/session-state"`. MCP `list_sessions` and
-`scan_latest` accept `source="copilot"`, `copilot_dir` and `since`.
+`scan_latest` accept `source="copilot"`, `copilot_dir`, `since` and `until`.
 
 ## Recording format and limits
 

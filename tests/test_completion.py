@@ -26,10 +26,10 @@ def test_completion_scripts_cover_parser_surface() -> None:
     command_names = [c.name for c in commands]
     # Options that matter for user-facing completion.
     expected_flags = {
-        "scan": ["--latest", "--source", "--format", "--fail-on", "--min-severity", "--json", "--md", "--sarif", "--junit", "--baseline", "--write-baseline", "--strict-coverage", "--summary", "--config", "--no-config", "--policy-preset", "--workspace"],
-        "sessions": ["--source", "--search", "--limit", "--json", "--claude-dir", "--codex-dir", "--opencode-db"],
+        "scan": ["--latest", "--source", "--format", "--fail-on", "--min-severity", "--json", "--md", "--sarif", "--junit", "--baseline", "--write-baseline", "--strict-coverage", "--summary", "--config", "--no-config", "--policy-preset", "--workspace", "--since", "--until"],
+        "sessions": ["--source", "--search", "--limit", "--json", "--claude-dir", "--codex-dir", "--opencode-db", "--since", "--until"],
         "rules": ["--json"],
-        "replay": ["--demo", "--latest", "--since", "--source", "--output"],
+        "replay": ["--demo", "--latest", "--since", "--until", "--source", "--output"],
         "demo": ["--output"],
         "config-audit": ["--example"],
         "hook": ["--min-severity", "--baseline", "--policy-preset", "--config", "--no-config"],
@@ -67,7 +67,7 @@ def test_replay_completion_exposes_latest_and_since() -> None:
     _, commands = extract_commands(parser)
     replay = next(c for c in commands if c.name == "replay")
     flags = {flag for opt in replay.options for flag in opt.flags}
-    assert {"--latest", "--since", "--source", "--demo", "--output"} <= flags
+    assert {"--latest", "--since", "--until", "--source", "--demo", "--output"} <= flags
 
 
 def test_completion_is_deterministic() -> None:

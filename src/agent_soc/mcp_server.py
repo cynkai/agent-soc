@@ -2,8 +2,8 @@
 
 Exposes read-only audit tools:
   * scan_transcript(path, format?, policy_preset?, config?, workspace?, min_severity?, baseline?)
-  * scan_latest(count?, source?, format?, policy_preset?, config?, workspace?, min_severity?, ..., baseline?, since?)
-  * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, gemini_dir?, copilot_dir?, opencode_db?, since?)
+  * scan_latest(count?, source?, format?, policy_preset?, config?, workspace?, min_severity?, ..., baseline?, since?, until?)
+  * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, gemini_dir?, copilot_dir?, opencode_db?, since?, until?)
   * list_rules()
 
 Only Python's standard library is used. No network access is performed.
@@ -27,6 +27,7 @@ from .catalog import (
     list_sessions,
     normalize_source,
     parse_since,
+    parse_until,
 )
 from .engine import (
     InputDiscoveryError,
@@ -147,6 +148,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                         "matched as one file and scanned whole."
                     ),
                 },
+                "until": {
+                    "type": "string",
+                    "description": (
+                        "Only include transcripts modified on or before this cutoff: a duration "
+                        "like 24h, 7d, 2w, or a local date YYYY-MM-DD. An OpenCode database is "
+                        "matched as one file and scanned whole."
+                    ),
+                },
                 "claude_dir": {"type": "string"},
                 "codex_dir": {"type": "string"},
                 "gemini_dir": {"type": "string"},
@@ -175,6 +184,14 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "type": "string",
                     "description": (
                         "Only include transcripts modified at or after this cutoff: a duration "
+                        "like 24h, 7d, 2w, or a local date YYYY-MM-DD. An OpenCode database is "
+                        "matched as one file and scanned whole."
+                    ),
+                },
+                "until": {
+                    "type": "string",
+                    "description": (
+                        "Only include transcripts modified on or before this cutoff: a duration "
                         "like 24h, 7d, 2w, or a local date YYYY-MM-DD. An OpenCode database is "
                         "matched as one file and scanned whole."
                     ),
@@ -243,6 +260,22 @@ def _parse_since_arg(args: dict[str, Any]) -> int | None:
     except ValueError:
         raise ValueError(
             "invalid since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20"
+        ) from None
+
+
+def _parse_until_arg(args: dict[str, Any]) -> int | None:
+    if "until" not in args:
+        return None
+    raw = args["until"]
+    if not isinstance(raw, str):
+        raise ValueError(
+            "invalid until value; use a duration like 24h, 7d, 2w or a date like 2026-12-20"
+        )
+    try:
+        return parse_until(raw)
+    except ValueError:
+        raise ValueError(
+            "invalid until value; use a duration like 24h, 7d, 2w or a date like 2026-12-20"
         ) from None
 
 
@@ -367,6 +400,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             if not claude_dir:
                 claude_dir = claude_dir_default
             since_ns = _parse_since_arg(args)
+            until_ns = _parse_until_arg(args)
             policy = _load_scan_policy(args)
             baseline = _load_baseline_arg(args)
             sessions = discover_latest(
@@ -377,12 +411,14 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 copilot_dir=copilot_dir,
                 opencode_db=opencode_db,
                 since_ns=since_ns,
+                until_ns=until_ns,
             )[:count]
             if not sessions:
-                if since_ns is not None:
+                if since_ns is not None or until_ns is not None:
+                    hint = "Try a longer since value." if since_ns is not None and until_ns is None else "Try a different since/until value."
                     raise ValueError(
                         f"no {source} transcripts modified in that period. "
-                        "Try a longer since value."
+                        + hint
                     )
                 raise ValueError(f"no {source} transcripts found")
             return _text_result(_scan_paths([str(p) for p in sessions], args, policy, baseline))
@@ -430,6 +466,7 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 raise ValueError("invalid session source")
             source = normalize_source(source)
             since_ns = _parse_since_arg(args)
+            until_ns = _parse_until_arg(args)
             records = list_sessions(
                 claude_dir,
                 source=source,
@@ -440,11 +477,13 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                 search=search,
                 limit=limit,
                 since_ns=since_ns,
+                until_ns=until_ns,
             )
-            if not records and since_ns is not None:
+            if not records and (since_ns is not None or until_ns is not None):
+                hint = "Try a longer since value." if since_ns is not None and until_ns is None else "Try a different since/until value."
                 raise ValueError(
                     f"no {source} transcripts modified in that period. "
-                    "Try a longer since value."
+                    + hint
                 )
             return _text_result(json.dumps({"sessions": records}, indent=2))
         if name == "list_rules":

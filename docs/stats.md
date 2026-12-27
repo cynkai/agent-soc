@@ -2,7 +2,8 @@
 
 Run `agent-soc stats` for Claude Code sessions modified in the last seven
 days. Use `agent-soc stats --source all --since 2w` to include all supported
-agents, or `agent-soc stats --source all --json` for automation. The same
+agents, or `agent-soc stats --source all --json` for automation. Add `--until`
+to set an upper modification cutoff (same syntax as `--since`). The same
 source roots as `scan --latest` apply, including `--claude-dir`, `--codex-dir`
 and `--opencode-db`. Use `--policy-preset`, `--config`, `--no-config` and
 `--baseline` as with `scan`. Findings count only after policy and baseline
@@ -33,7 +34,8 @@ All sessions
 ```
 
 Durations use elapsed time. A date like `--since 2026-01-08` starts at local
-midnight, inclusive. Discovery checks file modification time and reads whole
+midnight, inclusive. A date like `--until 2026-01-08` ends at the end of that
+local day, inclusive. Discovery checks file modification time and reads whole
 files, including all sessions in a selected OpenCode database. The chart
 uses local finding timestamps, so older days can appear. Timestamps without
 an offset are local. Missing or invalid timestamps count under `unknown`.
@@ -71,10 +73,10 @@ exit status is 1. Skipped files still cause exit 1 after the page is saved.
 
 ## JSON version 1
 
-One object contains `schema_version` (1), `since` (duration or date),
-`start_date` and `end_date` (local YYYY-MM-DD), `skipped_files` (integer)
-and `by_agent` (agent name to counts). The following counts appear both
-at the top level and in each agent entry.
+One object contains `schema_version` (1), `since` (duration or date), `until`
+(duration, date, or null), `start_date` and `end_date` (local YYYY-MM-DD),
+`skipped_files` (integer) and `by_agent` (agent name to counts). The following
+counts appear both at the top level and in each agent entry.
 
 | Field | Meaning |
 | --- | --- |

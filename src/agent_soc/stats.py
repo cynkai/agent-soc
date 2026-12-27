@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .baseline import apply_baseline, load_baseline
-from .catalog import SOURCES, discover_latest, normalize_source, parse_since
+from .catalog import SOURCES, discover_latest, normalize_source, parse_since, parse_until
 from .engine import ScanDiagnostics, expand_inputs, iter_sessions
 from .models import Severity
 from .custom_rules import run_policy_rules
@@ -29,6 +29,9 @@ def add_options(parser):
     parser.set_defaults(source_roots=roots)
     parser.add_argument(
         "--since", default="7d", help="Modification cutoff (default 7d, or YYYY-MM-DD)"
+    )
+    parser.add_argument(
+        "--until", default=None, help="Upper modification cutoff (duration or YYYY-MM-DD)"
     )
     parser.add_argument("--config", help="Use this policy file")
     parser.add_argument(
@@ -86,15 +89,23 @@ def _record(groups, findings, already_high=False):
 def collect(args, policy):
     baseline = load_baseline(args.baseline) if args.baseline is not None else None
     cutoff = parse_since(args.since)
+    until_ns = parse_until(args.until) if args.until is not None else None
     roots = {key: getattr(args, key) for key in args.source_roots}
     # Render only canonical dates or durations, including for Unicode decimal input.
-    period = (
+    since_period = (
         str(int(args.since[:-1])) + args.since[-1]
         if args.since[-1] in "hdw"
         else datetime.fromtimestamp(cutoff // 10**9).date().isoformat()
     )
+    until_period = None
+    if args.until is not None:
+        until_period = (
+            str(int(args.until[:-1])) + args.until[-1]
+            if args.until[-1] in "hdw"
+            else datetime.fromtimestamp(until_ns // 10**9).date().isoformat()
+        )
     paths = discover_latest(
-        source=normalize_source(args.source), since_ns=cutoff, **roots
+        source=normalize_source(args.source), since_ns=cutoff, until_ns=until_ns, **roots
     )
     diagnostics = ScanDiagnostics()
     total = _counts()
@@ -155,11 +166,15 @@ def collect(args, policy):
         _record(
             groups, (item for parent, item in copies if parent not in originals), high
         )
+    end_date = datetime.now().date().isoformat()
+    if until_ns is not None:
+        end_date = datetime.fromtimestamp(until_ns // 10**9).date().isoformat()
     return dict(
         schema_version=1,
-        since=period,
+        since=since_period,
+        until=until_period,
         start_date=datetime.fromtimestamp(cutoff // 10**9).date().isoformat(),
-        end_date=datetime.now().date().isoformat(),
+        end_date=end_date,
         skipped_files=diagnostics.skipped_files,
         by_agent=agents,
         **total,
@@ -182,7 +197,10 @@ def _save(args, data):
 
 
 def _lines(data):
-    yield f"Period: {data['since']}  ({data['start_date']} to {data['end_date']}, local)"
+    period = data["since"]
+    if data.get("until") is not None:
+        period = f"{period} to {data['until']}"
+    yield f"Period: {period}  ({data['start_date']} to {data['end_date']}, local)"
     yield f"Skipped files: {data['skipped_files']}"
     if not data["sessions_scanned"]:
         yield "No readable sessions in this period."

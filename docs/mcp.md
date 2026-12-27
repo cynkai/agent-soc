@@ -11,6 +11,7 @@ For example, pass these arguments to `scan_latest` to scan up to three sessions 
 {
   "count": 3,
   "since": "24h",
+  "until": "1h",
   "policy_preset": "strict",
   "config": "/project/reviewed.toml",
   "min_severity": "medium",
@@ -31,6 +32,6 @@ when `config` is given, and the preset is the lowest-precedence layer when a
 preset is given. Relative config paths resolve from the MCP server's working
 directory.
 
-Explicit `workspace` and `min_severity` override policy settings. For `scan_latest`, `since` filters sessions before the count limit. A `baseline` suppresses matching findings after policy evaluation. Each call starts fresh, including calls in a JSON-RPC batch.
+Explicit `workspace` and `min_severity` override policy settings. For `scan_latest`, `since` and `until` filter sessions before the count limit. A `baseline` suppresses matching findings after policy evaluation. Each call starts fresh, including calls in a JSON-RPC batch.
 
 MCP accepts regular UTF-8 policy files up to 1 MiB each. Invalid preset or config arguments and policy read or parse failures return `agent-soc error: Invalid policy preset or configuration.` The error omits paths, values, and parser details.
