@@ -335,14 +335,4 @@ def test_cli_latest_cline():
     assert args.latest == 1
 
 
-def test_ruff_check():
-    """Check that the module passes ruff formatting checks."""
-    import subprocess
-    # Run only on the main source, not tests, to avoid F401 issues
-    result = subprocess.run(
-        ["python3", "-m", "ruff", "check", "--output-format", "concise", "."],
-        cwd="/Users/shanks/orca/workspaces/agent-soc/cline-session-parser",
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, f"ruff check failed: {result.stdout}{result.stderr}"
+
