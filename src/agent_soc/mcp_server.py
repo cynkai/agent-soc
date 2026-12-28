@@ -5,6 +5,7 @@ Exposes read-only audit tools:
   * scan_latest(count?, source?, format?, policy_preset?, config?, workspace?, min_severity?, ..., baseline?, since?, until?)
   * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, gemini_dir?, copilot_dir?, opencode_db?, since?, until?)
   * list_rules()
+  * get_rule(id)
   * server_info()
   * check_command(command, workspace?, policy_preset?, config?, min_severity?)
   * scan_text(text, label?, source?, workspace?, policy_preset?, config?, no_config?, min_severity?, baseline?)
@@ -299,6 +300,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     "description": "Only include the rule with this exact id (case-insensitive).",
                 },
             },
+        },
+    },
+    {
+        "name": "get_rule",
+        "description": (
+            "Get full details for one rule by id (case-insensitive). Returns "
+            "id, title, category, default_severity, description, remediation, "
+            "and limitations. Returns a not-found error for unknown ids."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Rule id to look up (case-insensitive).",
+                },
+            },
+            "required": ["id"],
         },
     },
     {
@@ -818,6 +838,17 @@ def _filter_rule_dicts(
     return out
 
 
+def _get_rule(args: dict[str, Any]) -> dict[str, Any]:
+    rule_id = args.get("id")
+    if not isinstance(rule_id, str) or not rule_id.strip():
+        raise ValueError("id is required and must be a non-empty string")
+    needle = rule_id.strip().casefold()
+    for rule in rules_as_dicts():
+        if rule["id"].casefold() == needle:
+            return _text_result(json.dumps(rule, indent=2, ensure_ascii=False))
+    raise ValueError(f"rule not found: {rule_id.strip()}")
+
+
 def _parse_since_arg(args: dict[str, Any]) -> int | None:
     if "since" not in args:
         return None
@@ -1156,6 +1187,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                     indent=2,
                 )
             )
+        if name == "get_rule":
+            return _get_rule(args)
         if name == "list_rules":
             category = args.get("category")
             if category is not None:
