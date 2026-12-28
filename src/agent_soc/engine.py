@@ -28,6 +28,7 @@ from .models import Finding, Session
 from .parsers import ClaudeCodeParser, ParseError, detect_claude_code
 from .parsers.agents import codex, opencode
 from .parsers.bounded import LIMIT_WARNING
+from .parsers.cline import cline, detect_cline
 from .parsers.copilot_cli import copilot, detect_copilot
 from .parsers.gemini_cli import detect_gemini, gemini, maybe_gemini_document
 from .policy import Policy
@@ -61,11 +62,17 @@ class InputDiscoveryError(FileNotFoundError):
 
 
 def _supported_name(path: Path) -> bool:
-    return path.name.endswith((".jsonl", ".jsonl.zst")) or path.suffix.lower() in (".db", ".sqlite", ".sqlite3")
+    return (
+        path.name.endswith((".jsonl", ".jsonl.zst"))
+        or path.name == "api_conversation_history.json"
+        or path.suffix.lower() in (".db", ".sqlite", ".sqlite3")
+    )
 
 
 def _unrelated_json(path: Path) -> bool:
     """Whether a .json file found in a folder is clearly not a recording."""
+    if path.name == "api_conversation_history.json":
+        return False
     try:
         return path.suffix == ".json" and not maybe_gemini_document(path)
     except OSError:
@@ -95,6 +102,7 @@ def expand_inputs(paths: list[str]) -> list[Path]:
                 dirnames[:] = sorted(dirnames)
                 for name in sorted(filenames):
                     if (name.endswith((".jsonl", ".jsonl.zst")) or name == "opencode.db"
+                            or name == "api_conversation_history.json"
                             or (name.startswith("session-") and name.endswith(".json"))):
                         candidates.append(Path(dirpath) / name)
             candidates.sort()
@@ -170,6 +178,8 @@ def iter_sessions(
                 parsed = [copilot(p)]
             elif detect_claude_code(p):
                 parsed = [parser.parse(p)]
+            elif detect_cline(p):
+                parsed = [cline(p)]
             elif p.name.endswith((".jsonl", ".jsonl.zst")):
                 parsed = [codex(p)]
             else:

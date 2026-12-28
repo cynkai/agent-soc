@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .redact import compact_path, mask_credentials
 
-SOURCES = ("claude-code", "codex", "opencode", "gemini", "copilot", "all")
+SOURCES = ("claude-code", "codex", "opencode", "gemini", "copilot", "cline", "all")
 SOURCE_ALIASES = {
     "claude": "claude-code",
     "claude_code": "claude-code",
@@ -23,12 +23,14 @@ SOURCE_ALIASES = {
     "open-code": "opencode",
     "open_code": "opencode",
     "all": "all",
+    "cline": "cline",
 }
 DEFAULT_CLAUDE_DIR = "~/.claude/projects"
 DEFAULT_GEMINI_DIR = "~/.gemini/tmp"
 DEFAULT_COPILOT_DIR = "~/.copilot/session-state"
 DEFAULT_CODEX_DIR = "~/.codex/sessions"
 DEFAULT_OPENCODE_DB = "~/.local/share/opencode/opencode.db"
+DEFAULT_CLINE_DIR = "~/Library/Application Support/Code/User/globalStorage"
 
 
 def default_claude_dir() -> Path:
@@ -37,6 +39,10 @@ def default_claude_dir() -> Path:
 
 def default_codex_dir() -> Path:
     return Path(os.path.expanduser(DEFAULT_CODEX_DIR))
+
+
+def default_cline_dir() -> Path:
+    return Path(os.path.expanduser(DEFAULT_CLINE_DIR))
 
 
 def default_opencode_db() -> Path:
@@ -189,6 +195,37 @@ OPENCODE_DB_SUFFIXES = (".db", ".sqlite", ".sqlite3")
 _SINCE_RE = re.compile(r"\A(\d+)([hdw])\Z")
 _SINCE_DATE_RE = re.compile(r"\A(\d{4})-(\d{2})-(\d{2})\Z")
 _SINCE_MAX = {"h": 24 * 366 * 200, "d": 366 * 200, "w": 53 * 200}
+
+
+def discover_cline_sessions(
+    cline_dir: str | Path | None = None,
+    *,
+    since_ns: int | None = None,
+    until_ns: int | None = None,
+) -> list[Path]:
+    """Return Cline/Roo api_conversation_history.json paths, newest first.
+
+    Searches under the Code globalStorage directory for
+    ``api_conversation_history.json`` files nested under ``tasks/`` folders.
+    """
+    root = Path(os.path.expanduser(str(cline_dir or DEFAULT_CLINE_DIR)))
+    candidates: list[Path] = []
+    # Walk the globalStorage tree and find api_conversation_history.json files
+    # that are inside a tasks/ subdirectory.
+    try:
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames[:] = sorted(dirnames)
+            for name in sorted(filenames):
+                if name == "api_conversation_history.json":
+                    path = Path(dirpath) / name
+                    # Check that this file is inside a tasks/ directory
+                    parts = path.relative_to(root).parts
+                    if len(parts) >= 3 and parts[1] == "tasks":
+                        candidates.append(path)
+    except OSError:
+        return []
+    candidates.sort(key=lambda p: (_mtime_ns(p), str(p)), reverse=True)
+    return _filter_by_time(candidates, since_ns=since_ns, until_ns=until_ns)
 _SINCE_SECONDS = {"h": 3600, "d": 86400, "w": 604800}
 
 
@@ -294,6 +331,7 @@ def discover_latest(
     codex_dir: str | Path | None = None,
     gemini_dir: str | Path | None = None,
     copilot_dir: str | Path | None = None,
+    cline_dir: str | Path | None = None,
     opencode_db: str | Path | None = None,
     since_ns: int | None = None,
     until_ns: int | None = None,
@@ -309,6 +347,9 @@ def discover_latest(
         found.extend(discover_gemini_sessions(gemini_dir))
     if source in ("copilot", "all"):
         found.extend(discover_copilot_sessions(copilot_dir))
+    if source in ("cline", "all"):
+        root = Path(os.path.expanduser(str(cline_dir or DEFAULT_CLINE_DIR)))
+        found.extend(discover_cline_sessions(root))
     if source in ("opencode", "all"):
         found.extend(discover_opencode_dbs(opencode_db))
     # Deduplicate while preserving newest-first order.
@@ -341,12 +382,16 @@ def list_sessions(
     gemini_dir: str = DEFAULT_GEMINI_DIR,
     copilot_dir: str = DEFAULT_COPILOT_DIR,
     opencode_db: str | None = None,
+    cline_dir: str | None = None,
     search: str = "",
     limit: int = 20,
     since_ns: int | None = None,
     until_ns: int | None = None,
 ) -> list[dict]:
     source = normalize_source(source)
+    if source in ("cline",) and not isinstance(cline_dir, (str, Path)):
+        raise ValueError("expected cline_dir path")
+    _cline_dir = cline_dir
     if not isinstance(search, str):
         raise ValueError("expected string search")
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
@@ -365,6 +410,8 @@ def list_sessions(
     if source in ("opencode", "all"):
         if opencode_db is not None and (not isinstance(opencode_db, str) or not opencode_db.strip()):
             raise ValueError("expected nonempty opencode_db string when provided")
+    if source in ("cline",) and not isinstance(cline_dir, (str, Path)):
+        raise ValueError("expected cline_dir path")
 
     needle = search.casefold()
     best: dict[tuple[int, int] | str, tuple[int, str, str, int]] = {}
@@ -413,6 +460,10 @@ def list_sessions(
     if source in ("opencode", "all"):
         for path in resolve_opencode_db_paths(opencode_db):
             _add_file(path, "opencode")
+    if source in ("cline", "all"):
+        root = Path(os.path.expanduser(str(cline_dir or DEFAULT_CLINE_DIR)))
+        for path in discover_cline_sessions(root):
+            _add_file(path, "cline")
 
     matches = sorted(best.values(), key=lambda row: row[:3])
     return [

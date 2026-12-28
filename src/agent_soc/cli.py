@@ -17,6 +17,7 @@ from . import TOOL_NAME, __version__
 from .baseline import apply_baseline, load_baseline, render_baseline
 from .catalog import (
     DEFAULT_CODEX_DIR,
+    DEFAULT_CLINE_DIR,
     DEFAULT_COPILOT_DIR,
     DEFAULT_GEMINI_DIR,
     DEFAULT_OPENCODE_DB,
@@ -271,6 +272,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
             codex_dir=args.codex_dir,
             gemini_dir=args.gemini_dir,
             copilot_dir=args.copilot_dir,
+            cline_dir=args.cline_dir,
             opencode_db=args.opencode_db,
             since_ns=since_ns,
             until_ns=until_ns,
@@ -303,7 +305,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
 
 def _source_hint(source: str) -> str:
     flags = {"claude-code": "--claude-dir", "codex": "--codex-dir", "opencode": "--opencode-db",
-             "gemini": "--gemini-dir", "copilot": "--copilot-dir"}
+             "gemini": "--gemini-dir", "copilot": "--copilot-dir", "cline": "--cline-dir"}
     options = ", ".join(flags.values()) if source == "all" else flags[source]
     return f"Check {options} and read permissions, or try --source all." if source != "all" else (
         f"Check {options} and read permissions."
@@ -336,6 +338,7 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         codex_dir=str(args.codex_dir),
         gemini_dir=str(args.gemini_dir),
         copilot_dir=str(args.copilot_dir),
+        cline_dir=str(args.cline_dir) if args.cline_dir is not None else None,
         opencode_db=str(args.opencode_db) if args.opencode_db is not None else None,
         search=args.search,
         limit=args.limit,
@@ -485,6 +488,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             codex_dir=args.codex_dir,
             gemini_dir=args.gemini_dir,
             copilot_dir=args.copilot_dir,
+            cline_dir=args.cline_dir,
             opencode_db=args.opencode_db,
             since_ns=since_ns,
             until_ns=until_ns,
@@ -719,6 +723,15 @@ def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
         default=DEFAULT_COPILOT_DIR,
         type=Path,
         help=f"Copilot CLI sessions directory (default: {DEFAULT_COPILOT_DIR})",
+    )
+    parser.add_argument(
+        "--cline-dir",
+        default=None,
+        type=Path,
+        help=(
+            "Code globalStorage directory for Cline/Roo transcripts (default: "
+            f"{DEFAULT_CLINE_DIR}, or $XDG_DATA_HOME/Code/globalStorage when present)"
+        ),
     )
     parser.add_argument(
         "--opencode-db",
