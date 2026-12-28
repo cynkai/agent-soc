@@ -70,6 +70,12 @@ LOCAL_CHECKS = {
         "An http:// endpoint outside localhost sends MCP traffic without TLS protection.",
         "Use https:// for remote endpoints, or keep the endpoint local to loopback.",
     ),
+    "supply-chain-exec": (
+        "high",
+        "MCP server launches a package that can fetch and run code at startup",
+        "Package-exec launchers such as npx, uvx, pipx run, pnpm dlx, bunx, npm exec, or deno run with a remote URL can download and execute code before the server starts.",
+        "Pin to a trusted local command or vendored artifact, and avoid auto-installing or remote startup code.",
+    ),
 }
 
 # Allow dots inside paths and hostnames while stopping at sentence boundaries.
@@ -307,6 +313,141 @@ def _unpinned(name: str, args: list[str]) -> bool:
     return False
 
 
+_PACKAGE_EXEC_NAMES = {"npx", "bunx", "uvx"}
+_PACKAGE_EXEC_SUBCOMMANDS = {
+    "npm": ("exec", "x"),
+    "pnpm": ("dlx",),
+    "yarn": ("dlx",),
+    "pipx": ("run",),
+}
+_LOCAL_SPEC = re.compile(r"^(?:\.{0,2}[/\\]|~[/\\]|/|[A-Za-z]:[/\\]|file:)")
+
+
+def _is_local_spec(spec: str) -> bool:
+    return bool(_LOCAL_SPEC.match(spec))
+
+
+def _package_exec_detail(name: str, args: list[str]) -> tuple[str, str] | None:
+    """Return (launcher, reason) for a high-signal package-exec launcher, else None."""
+    subs = _PACKAGE_EXEC_SUBCOMMANDS.get(name)
+    if subs is not None:
+        if not args or args[0] not in subs:
+            return None
+        rest = args[1:]
+        launcher = f"{name} {args[0]}"
+    elif name in _PACKAGE_EXEC_NAMES:
+        rest = args
+        launcher = name
+    else:
+        return None
+
+    if "--no-install" in rest:
+        return None
+
+    auto_yes = False
+    explicit_specs: list[str] = []
+    positionals: list[str] = []
+    values = iter(rest)
+    for token in values:
+        if token == "--":
+            positionals.extend(list(values))
+            break
+        key, sep, value = token.partition("=")
+        if key in {"-y", "--yes"}:
+            auto_yes = True
+            continue
+        if key in {"--package", "-p", "--from", "--spec"}:
+            spec = value if sep else next(values, "")
+            if spec:
+                explicit_specs.append(spec)
+            continue
+        if key in {"-c", "--call", "--shell", "--python", "--registry", "--cache",
+                   "--index-url", "--root", "--prefix", "--workspace-root", "-w"} and not sep:
+            next(values, None)
+            continue
+        if token.startswith("-"):
+            continue
+        positionals.append(token)
+
+    specs = explicit_specs or positionals[:1]
+    if not specs:
+        return None
+    if any(_is_local_spec(spec) for spec in specs):
+        return None
+
+    # Unversioned startup-fetch cases are already covered by unpinned-package.
+    # Flag the remaining high-signal gap: auto-confirmed package execution.
+    if not auto_yes:
+        return None
+
+    reason = f"package-exec launcher {launcher!r} can fetch and run code at startup"
+    if auto_yes:
+        reason += " (auto-confirmed)"
+    return launcher, reason
+
+
+def _deno_remote_run_detail(name: str, args: list[str]) -> tuple[str, str] | None:
+    if name != "deno":
+        return None
+    it = iter(enumerate(args))
+    run_at = None
+    for i, token in it:
+        if token == "run":
+            run_at = i
+            break
+        if token.startswith("-"):
+            key = token.partition("=")[0]
+            if "=" not in token and key in {
+                "--config", "--import-map", "--lock", "--cert", "--unstable", "--log-level",
+            }:
+                next(it, None)
+            continue
+        return None
+    if run_at is None:
+        return None
+    after = args[run_at + 1:]
+    first_positional = None
+    skip_next = False
+    for idx, token in enumerate(after):
+        if skip_next:
+            skip_next = False
+            # If it looks like a remote script URL, don't consume it as an option value.
+            if not (REMOTE.match(token) or OBFUSCATED_REMOTE.match(token)):
+                continue
+            # fall through to positional handling
+        if token == "--":
+            for rest in after[idx + 1:]:
+                if REMOTE.match(rest) or OBFUSCATED_REMOTE.match(rest):
+                    return "deno run", "deno run executes a remote URL at startup"
+                return None
+            return None
+        if token.startswith("-"):
+            if "=" in token:
+                continue
+            if token in {
+                "--allow-read", "--allow-write", "--allow-net", "--allow-env",
+                "--allow-run", "--allow-ffi", "--allow-import", "--allow-sys",
+                "--deny-read", "--deny-write", "--deny-net", "--deny-env",
+                "--deny-run", "--deny-ffi", "--deny-import", "--deny-sys",
+                "--allow-scripts", "--deny-scripts",
+                "--import-map", "--config", "--lock", "--cert", "--reload",
+                "--seed", "--location", "--v8-flags", "--ext", "--inspect",
+                "--inspect-brk", "--inspect-wait", "--env", "--env-file",
+                "--node-modules-dir", "--unsafely-ignore-certificate-errors",
+                "--ipc", "--watch", "--watch-hmr", "--watch-exclude",
+                "--cached-only", "--no-remote", "--preload", "--output",
+            }:
+                skip_next = True
+            continue
+        if REMOTE.match(token) or OBFUSCATED_REMOTE.match(token):
+            if first_positional is None:
+                return "deno run", "deno run executes a remote URL at startup"
+            return None
+        if first_positional is None:
+            first_positional = token
+    return None
+
+
 def _sensitive_mount(key: str, value: str) -> bool:
     if key == "--mount":
         fields = dict(part.split("=", 1) for part in value.split(",") if "=" in part)
@@ -368,7 +509,28 @@ def shell_flags(scripts: list[str]) -> set[str]:
     return flags
 
 
-def _launch_flags(command: str, args: list[str]) -> set[str]:
+def _launch_excerpt(command: str, args: list[str]) -> str:
+    text = mask_credentials(shlex.join([command, *args]))
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > EXCERPT_WIDTH:
+        text = text[: EXCERPT_WIDTH - 3] + "..."
+    return text
+
+
+def _supply_chain_detail(name: str, argv: list[str], command: str, args: list[str]) -> dict | None:
+    match = _package_exec_detail(name, argv) or _deno_remote_run_detail(name, argv)
+    if not match:
+        return None
+    launcher, reason = match
+    return {
+        "code": "supply-chain-exec",
+        "reason": reason,
+        "location": "command",
+        "excerpt": _launch_excerpt(command, args),
+    }
+
+
+def _launch_flags(command: str, args: list[str]) -> tuple[set[str], list[dict]]:
     from .rules import _shell_texts, _split_shell, _strip_prefix
 
     launch = shlex.join([command, *args])
@@ -379,6 +541,7 @@ def _launch_flags(command: str, args: list[str]) -> set[str]:
     if "%USERPROFILE%" in args:
         scripts.append(shlex.join([command, *[a.replace("%USERPROFILE%", "$HOME") for a in args]]))
     flags = shell_flags(scripts) - {"data-transfer"}
+    details: list[dict] = []
 
     # Reuse the scanner's command boundaries and env/sudo handling.
     for text in _shell_texts(scripts[-1])[0]:
@@ -388,11 +551,19 @@ def _launch_flags(command: str, args: list[str]) -> set[str]:
                 continue
             name = words[0].replace("\\", "/").split("/")[-1].lower().removesuffix(".exe")
             argv = list(words[1:])
-            if _unpinned(name, argv):
+            unpinned = _unpinned(name, argv)
+            if unpinned:
                 flags.add("unpinned-package")
             if _host_access(name, argv):
                 flags.add("host-access")
-    return flags
+            # Avoid changing existing unpinned-package-only outputs; those cases
+            # are already flagged. Add details for newly detected supply-chain
+            # launchers (pinned/auto-confirmed package exec, deno remote run).
+            if not unpinned:
+                detail = _supply_chain_detail(name, argv, command, args)
+                if detail:
+                    details.append(detail)
+    return flags, _dedupe_details(details)[:MAX_DETAILS]
 
 
 def unique(pairs):
@@ -551,7 +722,9 @@ def _server_review(server: object) -> tuple[set[str], list[dict]]:
                 flags.update(_text_exposure(value))
                 details.extend(_exposure_details(f"args[{index}]", value, limit=MAX_DETAILS))
             if isinstance(command, str):
-                flags.update(_launch_flags(command, values))
+                launch_flags, launch_details = _launch_flags(command, values)
+                flags.update(launch_flags)
+                details.extend(launch_details)
         elif len(values) >= 10 or any("*" in v or BROAD.search(v) for v in values):
             flags.add("broad-tools")
     _register_local_checks()
