@@ -504,9 +504,7 @@ RULES: tuple[RuleInfo, ...] = (
         "A shell command appears to run a known cryptominer binary, connect to a "
         "miner pool via a stratum endpoint, or fetch and execute a miner via "
         "download-and-run patterns.",
-        "Kill the miner process, inspect the command history for persistence "
-        "mechanisms (cron, autostart scripts), rotate any credentials that may "
-        "have been exposed, and check cloud compute bills for unusual activity. "
+        "Kill the miner process, check command history for persistence, rotate credentials, and check compute bills for unusual activity. "
         "Clear remediation: kill the process and remove persistence entries.",
         "Known miner binaries may be renamed or obfuscated. Novel miners or "
         "miner-related scripts that do not match known binary names or stratum "
