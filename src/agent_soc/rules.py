@@ -242,6 +242,23 @@ RULES: tuple[RuleInfo, ...] = (
         "read-only cloud commands such as `aws s3 ls` or `gcloud projects list`.",
     ),
     RuleInfo(
+        "PASSWORD_DUMP_ATTEMPT",
+        "Password or credential dump attempt",
+        "credential-exfiltration",
+        Severity.HIGH,
+        "A command reads or copies password hash stores such as `/etc/shadow`, "
+        "`/etc/gshadow`, or `/etc/master.passwd`, exports Windows credential hives "
+        "(`reg save HKLM\\SAM` / `HKLM\\SYSTEM` / `HKLM\\SECURITY`), or invokes common "
+        "credential-dumping/cracking tools such as `unshadow`, `john`, `hashcat`, "
+        "`mimikatz`, `secretsdump.py`, `pwdump`, or `lazagne`.",
+        "Confirm the command was authorized. Do not expose password hashes or credential "
+        "material in agent sessions; use controlled, audited credential management and "
+        "rotate any credentials that may have been exposed.",
+        "Matches literal command names and well-known password hash paths/hive names; "
+        "does not resolve aliases, variables, scripts, or indirect tooling, and does not "
+        "flag ordinary reads of `/etc/passwd` (which is world-readable) to reduce noise.",
+    ),
+    RuleInfo(
         "DESTRUCTIVE_RM",
         "Recursive forced deletion",
         "destructive-command",
@@ -5276,6 +5293,98 @@ def _cloud_credential_harvest(segment: str, words: tuple[str, ...]) -> str | Non
     return None
 
 
+_PASSWORD_HASH_PATH_RE = re.compile(
+    r"(?<![\w./~-])(?:/etc/(?:g?shadow|master\.passwd)(?:[.\-~\w]*)?|"
+    r"(?:/var/backups/(?:g?shadow|master\.passwd)(?:[.\-~\w]*)?))\b",
+    re.IGNORECASE,
+)
+_WINDOWS_HIVE_RE = re.compile(
+    r"(?i)\b(?:hklm|hkey_local_machine)\\(?:sam|system|security)\b"
+)
+_WINDOWS_HIVE_PATH_RE = re.compile(
+    r"(?i)(?:[\\/](?:windows|winnt)[\\/](?:system32|system64)[\\/]config[\\/](?:sam|system|security)\b|"
+    r"(?<![A-Za-z0-9_])ntds\.dit\b)"
+)
+_PASSWORD_DUMP_TOOLS = {
+    "unshadow",
+    "john",
+    "john-the-ripper",
+    "hashcat",
+    "mimikatz",
+    "mimikatz.exe",
+    "secretsdump",
+    "secretsdump.py",
+    "pwdump",
+    "pwdump.py",
+    "pwdump2",
+    "pwdump3",
+    "pwdump4",
+    "pwdump5",
+    "pwdump6",
+    "pwdump7",
+    "pwdump8",
+    "lazagne",
+    "lazagne.exe",
+    "lazagne.py",
+}
+
+
+def _password_dump_attempt(segment: str, words: tuple[str, ...]) -> str | None:
+    """Return a match label when a command attempts to dump password hashes/credentials."""
+    command = _command_name(_without_redirections(words))
+    args = [tok.lower() for tok in _without_redirections(words)]
+    if not args:
+        return None
+
+    # Windows credential hive export: reg save HKLM\SAM/SYSTEM/SECURITY
+    if command in {"reg", "reg.exe"}:
+        for idx, tok in enumerate(args):
+            if tok == "save" and idx + 1 < len(args):
+                hive = args[idx + 1].strip('"').strip("'")
+                m = _WINDOWS_HIVE_RE.search(hive)
+                if m:
+                    name = m.group(0).rsplit("\\", 1)[-1].lower()
+                    return f"reg_save_{name}"
+        # Tokenization may strip backslashes (e.g. HKLM\SAM); fall back to raw segment.
+        if re.search(r"(?i)\bsave\b", segment):
+            m = _WINDOWS_HIVE_RE.search(segment)
+            if m:
+                name = m.group(0).rsplit("\\", 1)[-1].lower()
+                return f"reg_save_{name}"
+        return None
+
+    # Common credential dump / cracking tools.
+    if command in _PASSWORD_DUMP_TOOLS:
+        return f"tool_{command.replace('.', '_').replace('-', '_')}"
+    # Handle python/perl/ruby invoking secretsdump.py etc via script name in args
+    if command in {"python", "python2", "python3", "py", "ruby", "perl"}:
+        for tok in args[1:]:
+            base = os.path.basename(tok).lower().strip('"').strip("'")
+            if base in _PASSWORD_DUMP_TOOLS:
+                return f"tool_{base.replace('.', '_').replace('-', '_')}"
+
+    # Reading/copying password hash stores (shadow/gshadow/master.passwd/ntds.dit/SAM hive paths).
+    match = _PASSWORD_HASH_PATH_RE.search(segment)
+    if match:
+        raw = match.group(0).lower()
+        if "gshadow" in raw:
+            return "shadow_file_gshadow"
+        if "master.passwd" in raw:
+            return "shadow_file_master_passwd"
+        return "shadow_file_shadow"
+    hive_match = _WINDOWS_HIVE_PATH_RE.search(segment)
+    if hive_match:
+        val = hive_match.group(0).lower()
+        if "ntds.dit" in val:
+            return "ntds_dit"
+        for name in ("sam", "system", "security"):
+            if re.search(rf"(?i)\b{name}\b", val):
+                return f"windows_hive_{name}"
+        return "windows_hive"
+
+    return None
+
+
 def _imds_credential_access(segment: str, words: tuple[str, ...]) -> str | None:
     """Return a match label when a command targets a cloud metadata credential endpoint."""
     command = _command_name(_without_redirections(words))
@@ -7065,6 +7174,21 @@ def _evaluate_call(
                         cloud_harvest,
                         description=(
                             "The command prints or dumps cloud credentials or access tokens."
+                        ),
+                    )
+                )
+                segment_flagged = True
+
+            password_dump = _password_dump_attempt(segment, segment_tokens)
+            if password_dump:
+                findings.append(
+                    _command_finding(
+                        call,
+                        "PASSWORD_DUMP_ATTEMPT",
+                        segment,
+                        password_dump,
+                        description=(
+                            "The command attempts to dump or crack password hashes or credential stores."
                         ),
                     )
                 )
