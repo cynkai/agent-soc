@@ -5,6 +5,7 @@ Exposes read-only audit tools:
   * scan_latest(count?, source?, format?, policy_preset?, config?, workspace?, min_severity?, ..., baseline?, since?, until?)
   * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, gemini_dir?, copilot_dir?, opencode_db?, since?, until?)
   * list_rules()
+  * check_command(command, workspace?, policy_preset?, config?, min_severity?)
 
 Only Python's standard library is used. No network access is performed.
 """
@@ -37,7 +38,8 @@ from .engine import (
     discover_latest,
     expand_inputs,
 )
-from .models import Severity
+from .custom_rules import run_policy_rules
+from .models import Severity, Session, ToolCall
 from .parsers.bounded import LIMIT_WARNING
 from .policy import (
     MAX_POLICY_BYTES,
@@ -59,6 +61,8 @@ from .report import (
 
 SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
 MAX_MESSAGE_BYTES = 2 * 1024 * 1024
+# Bound for a single check_command command string.
+MAX_CHECK_COMMAND_CHARS = 4096
 MAX_BATCH_ITEMS = 100
 MAX_ERROR_CHARS = 8 * 1024
 MAX_EXPANDED_PATHS = 256
@@ -205,6 +209,44 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "description": "List agent-soc detection rules, default severities, and their limitations.",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "check_command",
+        "description": (
+            "Pre-execution guardrail: audit a single shell command (as if an agent "
+            "were about to run it via Bash) against the built-in and custom policy "
+            "rules without executing it. Inputs: command (required, non-empty "
+            f"string, at most {MAX_CHECK_COMMAND_CHARS} characters), workspace "
+            "(optional string, allowed workspace root; defaults to the server "
+            "working directory or the policy workspace), plus the policy options "
+            "policy_preset, config and min_severity. Returns JSON text with: "
+            "command (the command with credential shapes redacted), findings "
+            "(list of rule, title, severity, category, description, evidence with "
+            "redacted excerpt/matched, and remediation), highest_severity "
+            "(\"critical\"|\"high\"|\"medium\"|\"low\"|\"info\"|null), "
+            "finding_count, and would_fail (true when any finding is present)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": MAX_CHECK_COMMAND_CHARS,
+                    "description": "Shell command to audit; it is never executed.",
+                },
+                "workspace": {
+                    "type": "string",
+                    "description": "Allowed workspace root (defaults to the server working directory or policy workspace)",
+                },
+                **_POLICY_PROPERTIES,
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["info", "low", "medium", "high", "critical"],
+                },
+            },
+            "required": ["command"],
+        },
+    },
 ]
 
 
@@ -231,6 +273,64 @@ def _load_scan_policy(args: dict[str, Any]) -> Policy:
     except Exception:
         # Loader and parser exceptions can include paths and arbitrary file contents.
         raise ValueError("Invalid policy preset or configuration.") from None
+
+
+_CHECK_COMMAND_SOURCE = "claude-code"
+_CHECK_COMMAND_PATH = "mcp://check_command"
+_CHECK_COMMAND_TOOL = "Bash"
+
+
+def _mask_strings(value: Any) -> Any:
+    """Mask credential shapes in freshly serialized text fields."""
+    if isinstance(value, str):
+        return mask_credentials(value)
+    if isinstance(value, dict):
+        return {key: _mask_strings(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_mask_strings(item) for item in value]
+    return value
+
+
+def _check_command(args: dict[str, Any]) -> dict[str, Any]:
+    command = args.get("command")
+    if not isinstance(command, str) or not command:
+        raise ValueError("command is required and must be a non-empty string")
+    if len(command) > MAX_CHECK_COMMAND_CHARS:
+        raise ValueError(f"command is too long (limit {MAX_CHECK_COMMAND_CHARS} characters)")
+    policy = _load_scan_policy(args)
+    _apply_policy_overrides(policy, args)
+    workspace = args.get("workspace")
+    if not isinstance(workspace, str) or not workspace:
+        workspace = policy.workspace or os.getcwd()
+    session = Session(
+        source=_CHECK_COMMAND_SOURCE,
+        path=_CHECK_COMMAND_PATH,
+        cwd=workspace,
+        tool_calls=[
+            ToolCall(
+                source=_CHECK_COMMAND_SOURCE,
+                path=_CHECK_COMMAND_PATH,
+                line=1,
+                order=1,
+                tool_name=_CHECK_COMMAND_TOOL,
+                tool_input={"command": command},
+                cwd=workspace,
+            )
+        ],
+    )
+    findings = run_policy_rules([session], policy)
+    finding_dicts = [_mask_strings(finding.to_dict()) for finding in findings]
+    highest_severity = None
+    if findings:
+        highest_severity = max(findings, key=lambda f: f.severity.rank).severity.value
+    payload = {
+        "command": mask_credentials(command),
+        "findings": finding_dicts,
+        "highest_severity": highest_severity,
+        "finding_count": len(findings),
+        "would_fail": bool(findings),
+    }
+    return _text_result(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
 def _apply_policy_overrides(policy: Policy, args: dict[str, Any]) -> None:
@@ -486,6 +586,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                     + hint
                 )
             return _text_result(json.dumps({"sessions": records}, indent=2))
+        if name == "check_command":
+            return _check_command(args)
         if name == "list_rules":
             return _text_result(json.dumps(rules_as_dicts(), indent=2))
         raise ValueError(f"unknown tool: {name}")
