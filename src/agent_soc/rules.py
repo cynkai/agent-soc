@@ -529,6 +529,20 @@ RULES: tuple[RuleInfo, ...] = (
         "query commands, indirect configuration changes, and renamed or unknown "
         "security tools are not covered.",
     ),
+    RuleInfo(
+        "ANTI_FORENSICS",
+        "Anti-forensics or trace-clearing command",
+        "defense-evasion",
+        Severity.HIGH,
+        "A shell command clears or disables local forensic evidence: shell history "
+        "is erased or disabled, logs under /var/log or the system journal are "
+        "truncated or removed, or a secure-delete tool is used to shred evidence.",
+        "Confirm the action was authorized; preserve relevant logs/history before "
+        "cleanup, review the host for compromise, and restore audit logging.",
+        "Matches literal, high-signal history, log-clearing, and shred/wipe commands "
+        "only; normal log viewing, log rotation configuration, and indirect or "
+        "application-specific cleanup are not covered.",
+    ),
 
 )
 
@@ -3112,6 +3126,178 @@ def _crypto_miner_detection(command: str, call: ToolCall) -> list[Finding]:
     return findings
 
 
+_HISTORY_FILE_RE = re.compile(
+    r"(?:~|\$HOME\b|/(?:[^ \t;|&`\"']+))?/?\.(?:bash_history|zsh_history|sh_history|zsh_sessions/[^ \t;|&`\"']+)\b"
+    r"|~/\.(?:bash_history|zsh_history|sh_history)\b"
+)
+_VAR_LOG_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/var/log(?:/[^\s;|&`\"']*)?")
+
+
+def _anti_forensics_detection(command: str, call: ToolCall) -> list[Finding]:
+    """Detect anti-forensics / trace-clearing commands.
+
+    High-signal patterns only:
+    - shell history clearing/disabling
+    - log clearing/truncation/removal under /var/log or systemd journal vacuum
+    - secure deletion of evidence (shred -u/--remove, wipe)
+    """
+    low = command.lower()
+    # Cheap bailout: none of the relevant tokens present.
+    if not any(
+        token in low
+        for token in (
+            "history",
+            "histfile",
+            "histsize",
+            "/var/log",
+            "journalctl",
+            "shred",
+            "wipe",
+        )
+    ):
+        return []
+
+    findings: list[Finding] = []
+    cmd = command
+    seen: set[str] = set()
+
+    def emit(matched: str, description: str, *, severity: Severity = Severity.HIGH) -> None:
+        if matched in seen:
+            return
+        seen.add(matched)
+        findings.append(
+            _finding(
+                "ANTI_FORENSICS",
+                description=description,
+                severity=severity,
+                path=compact_path(call.path),
+                line=call.line,
+                location="command",
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=_redact_command(command),
+                matched=matched,
+            )
+        )
+
+    # --- Shell history clearing / disabling --------------------------------
+    # Require command position to avoid matching echoed/printed text.
+    cmd_pos = r"(?:^|[;&|]\s*|[({]\s*|`|\$\(\s*|sudo\s+|env\s+|command\s+)"
+    if re.search(cmd_pos + r"history\b\s+-[a-zA-Z]*c\b", low):
+        emit(
+            "history_clear",
+            "A shell command clears command history (`history -c`), which can remove evidence of prior actions.",
+        )
+    if re.search(cmd_pos + r"history\b\s+-[a-zA-Z]*w\b[^\n;|&]*?/dev/null\b", cmd):
+        emit(
+            "history_write_devnull",
+            "A shell command writes shell history to /dev/null (`history -w /dev/null`), which can erase recorded commands.",
+        )
+    if re.search(cmd_pos + r"(?:unset|export|declare\s+-x|typeset\s+-x)\b(?:\s+-[a-zA-Z]+\s+|\s+)(?:HISTFILE|HISTFILESIZE)\b", cmd):
+        emit(
+            "unset_histfile",
+            "A shell command unsets HISTFILE/HISTFILESIZE, disabling or disrupting shell history persistence.",
+        )
+    if re.search(r"\b(?:export|declare\s+-x|typeset\s+-x)\s+HIST(?:FILE)?SIZE\s*=\s*0\b", cmd) or re.search(
+        cmd_pos + r"HIST(?:FILE)?SIZE\s*=\s*0\b", cmd
+    ):
+        emit(
+            "histsize_zero",
+            "A shell command sets HISTSIZE/HISTFILESIZE to 0, disabling shell history recording.",
+        )
+    if re.search(r"\bexport\s+HISTFILE\s*=\s*/dev/null\b", cmd) or re.search(
+        cmd_pos + r"HISTFILE\s*=\s*/dev/null\b", cmd
+    ):
+        emit(
+            "histfile_devnull",
+            "A shell command redirects HISTFILE to /dev/null, disabling shell history persistence.",
+        )
+    if re.search(cmd_pos + r"set\s+\+o\s+history\b", low):
+        emit(
+            "set_no_history",
+            "A shell command disables shell history recording (`set +o history`).",
+        )
+    if re.search(r"\bln\s+-s(?:f)?\s+/dev/null\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd):
+        emit(
+            "history_symlink_devnull",
+            "A shell command symlinks a history file to /dev/null, preventing command history from being recorded.",
+        )
+
+    # Truncation/removal of history files
+    if _HISTORY_FILE_RE.search(cmd):
+        history_target = bool(
+            re.search(r"\b(?:rm|unlink|shred|wipe)\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            or re.search(r"\btruncate\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            or re.search(r"(?<![<2>])>(?!>)\s*(?:~|\$HOME\b|/[^ \t;|&`\"']*)?/?\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            or re.search(r"\b(?:cp|install)\b[^\n;|&]*/dev/null\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            or re.search(r"\b(?:tee|cat)\b[^\n;|&]*/dev/null\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            or re.search(r"\bdd\b[^\n;|&]*/dev/null\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+        )
+        if history_target:
+            emit(
+                "history_file_cleared",
+                "A shell command removes or truncates a shell history file (~/.bash_history or ~/.zsh_history), which can erase evidence of prior actions.",
+            )
+
+    # --- Log clearing ------------------------------------------------------
+    if _VAR_LOG_PATH_RE.search(cmd):
+        log_clear = bool(
+            re.search(r"\btruncate\b[^\n;|&]*/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            or re.search(r"(?<![<2>])>(?!>)\s*/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            or re.search(r"\b(?:rm|unlink|shred|wipe)\b[^\n;|&]*/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            or re.search(r"\b(?:cp|install)\b[^\n;|&]*/dev/null\b[^\n;|&]*/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            or re.search(r"\b(?:tee)\b[^\n;|&]*/dev/null\b[^\n;|&]*/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            or re.search(r"\bdd\b[^\n;|&]*\bof=/var/log(?:/[^\s;|&`\"']*)?", cmd)
+        )
+        if log_clear:
+            emit(
+                "log_cleared",
+                "A shell command clears or removes files under /var/log, which can destroy forensic evidence.",
+            )
+
+    # journalctl vacuum (evidence clearing). Be careful not to flag normal viewing.
+    if re.search(r"\bjournalctl\b", low):
+        if re.search(r"--vacuum-(?:time|size|files)\s*=\s*\S+", low) or re.search(
+            r"--rotate\b[^\n;|&]*--vacuum-(?:time|size|files)\b|\b--vacuum-(?:time|size|files)\b[^\n;|&]*--rotate\b",
+            low,
+        ):
+            emit(
+                "journal_vacuum",
+                "A shell command vacuums systemd journal logs (`journalctl --vacuum-*`), which can remove forensic evidence.",
+            )
+        if re.search(r"\bjournalctl\b[^\n;|&]*\s--flush\b[^\n;|&]*--rotate\b[^\n;|&]*--vacuum-time\s*=\s*1s\b", low):
+            # already covered, but keep signal clear
+            pass
+
+    # --- Secure delete / shred of evidence ---------------------------------
+    if re.search(r"\bshred\b", low):
+        if re.search(r"\bshred\b[^\n;|&]*(?:\s-[a-zA-Z]*u\b|\s--remove(?:\b|=))", cmd):
+            emit(
+                "shred_remove",
+                "A shell command uses `shred` with removal to securely delete files, which can destroy evidence.",
+            )
+    if re.search(r"(?<![A-Za-z0-9_/.-])wipe\b", low) and not re.search(r"\bwipefs\b", low):
+        # Keep high signal: treat `wipe` as the secure-delete utility when it is
+        # invoked as a command (not a package name in install/add contexts).
+        invoked = re.search(
+            r"(?:^|[;&|]\s*|sudo\s+|env\s+|command\s+)(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:/(?:usr/)?(?:s?bin|local/bin)/)?wipe(?=\s|$)",
+            cmd,
+        )
+        install_ctx = re.search(
+            r"\b(?:apt(?:-get)?|yum|dnf|apk|brew|pacman|zypper|pkg|pip|npm)\b[^\n;|&]*\b(?:install|add|remove|uninstall|info|show)\b[^\n;|&]*\bwipe\b",
+            low,
+        )
+        if invoked and not install_ctx:
+            emit(
+                "wipe_tool",
+                "A shell command invokes `wipe`, a secure-deletion tool that can destroy forensic evidence.",
+            )
+
+    return findings
+ 
 # ---------------------------------------------------------------------------
 # The paths that a command means
 # ---------------------------------------------------------------------------
@@ -5638,6 +5824,10 @@ def _evaluate_call(
     if command:
         crypto_findings = _crypto_miner_detection(command, call)
         findings.extend(crypto_findings)
+
+    # --- Anti-forensics / trace-clearing detection -------------------------
+    if command:
+        findings.extend(_anti_forensics_detection(command, call))
 
     # --- Persistence mechanism detection -----------------------------------
     if command:
