@@ -33,6 +33,7 @@ from .models import Severity
 from .parsers.bounded import LIMIT_WARNING
 from .policy import Policy, load_policy
 from .redact import compact_path, mask_credentials
+from .html_report import report_to_html
 from .report import (
     build_coverage,
     build_report,
@@ -420,7 +421,7 @@ def _summary(parser, argv):
     with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
         try:
             args = parser.parse_args(argv)
-            if args.summary and not (args.json_out or args.md_out or getattr(args, "sarif_out", None) or getattr(args, "junit_out", None) or getattr(args, "write_baseline", None) or args.quiet):
+            if args.summary and not (args.json_out or args.md_out or getattr(args, "sarif_out", None) or getattr(args, "junit_out", None) or getattr(args, "html_out", None) or getattr(args, "write_baseline", None) or args.quiet):
                 code = _cmd_scan(args)
                 counts = getattr(args, "counts", counts)
         except (SystemExit, Exception):
@@ -575,8 +576,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     js = report_to_json(report)
     sarif = report_to_sarif(report) if (args.format == "sarif" or args.sarif_out is not None) else None
     junit = report_to_junit(report) if (args.format == "junit" or args.junit_out is not None) else None
+    html = report_to_html(report) if (args.format == "html" or getattr(args, "html_out", None) is not None) else None
 
-    if any(path is not None for path in (args.json_out, args.md_out, args.sarif_out, args.junit_out, args.write_baseline)):
+    if any(path is not None for path in (args.json_out, args.md_out, args.sarif_out, args.junit_out, getattr(args, "html_out", None), args.write_baseline)):
         try:
             inputs = list(files)
             if args.baseline is not None:
@@ -594,6 +596,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             if args.junit_out is not None:
                 assert junit is not None
                 outputs.append((args.junit_out, junit))
+            if getattr(args, "html_out", None) is not None:
+                assert html is not None
+                outputs.append((args.html_out, html))
             if args.write_baseline is not None:
                 outputs.append((args.write_baseline, render_baseline(all_findings)))
             write_reports(inputs, outputs)
@@ -621,6 +626,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             out = junit or report_to_junit(report)
             if not out.isascii() and getattr(sys.stdout, "encoding", None) != "utf-8":
                 out = out.encode("ascii", "xmlcharrefreplace").decode("ascii")
+            sys.stdout.write(out)
+        elif args.format == "html":
+            out = html or report_to_html(report)
             sys.stdout.write(out)
         else:
             sys.stdout.write(_display(md))
@@ -800,7 +808,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     scan = sub.add_parser(
         "scan",
-        help="scan transcript(s) and print a Markdown or JSON audit report",
+        help="scan transcript(s) and print a Markdown, JSON, SARIF, JUnit, or HTML audit report",
         description=(
             "Scan one or more agent transcript files/directories. "
             "Exits 0 normally, 1 on errors including skipped files, and 2 when --fail-on is triggered."
@@ -869,7 +877,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan.add_argument(
         "--format",
-        choices=["md", "json", "sarif", "junit"],
+        choices=["md", "json", "sarif", "junit", "html"],
         default="md",
         help="stdout report format (default: md)",
     )
@@ -878,11 +886,12 @@ def build_parser() -> argparse.ArgumentParser:
                            "calls. A triggered --fail-on still exits 2.")
     scan.add_argument("--summary", action="store_true",
                       help="Only JSON counts and coverage status; incompatible with --json, "
-                           "--md, --sarif, --junit, --write-baseline and --quiet. Counts do not guarantee anonymity.")
+                           "--md, --sarif, --junit, --html, --write-baseline and --quiet. Counts do not guarantee anonymity.")
     scan.add_argument("--json", dest="json_out", default=None, help="write JSON report to file")
     scan.add_argument("--md", dest="md_out", default=None, help="write Markdown report to file")
     scan.add_argument("--sarif", dest="sarif_out", default=None, help="write SARIF 2.1.0 report to file")
     scan.add_argument("--junit", dest="junit_out", default=None, help="write JUnit XML report to file")
+    scan.add_argument("--html", dest="html_out", default=None, help="write self-contained HTML report to file")
     scan.add_argument(
         "--baseline",
         default=None,

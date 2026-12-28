@@ -1,0 +1,385 @@
+"""Self-contained HTML rendering for agent-soc reports."""
+
+from __future__ import annotations
+
+import html
+from typing import Any
+
+from .report import RULES, _findings_by_rule_rows
+
+_SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
+
+
+def _esc(value: object) -> str:
+    return html.escape("" if value is None else str(value), quote=True)
+
+
+def _text(value: object) -> str:
+    return _esc(value)
+
+
+def _severity_badge(severity: str) -> str:
+    sev = str(severity).lower()
+    cls = sev if sev in _SEVERITY_ORDER else "unknown"
+    return f'<span class="badge badge-{_esc(cls)}">{_esc(sev.upper())}</span>'
+
+
+def _meta_row(label: str, value: object) -> str:
+    return f"<tr><th>{_esc(label)}</th><td>{_esc(value)}</td></tr>"
+
+
+def _render_summary(report: dict[str, Any]) -> str:
+    summary = report.get("summary") or {}
+    by_severity = summary.get("by_severity") or {}
+    coverage = report.get("coverage") or {}
+    status = "incomplete" if coverage.get("incomplete") else "complete"
+    parts = [
+        '<section class="card" id="summary">',
+        "<h2>Summary</h2>",
+        '<div class="summary-grid">',
+        f'<div class="stat"><div class="stat-value">{_esc(summary.get("findings", 0))}</div><div class="stat-label">Findings</div></div>',
+        f'<div class="stat"><div class="stat-value">{_esc(summary.get("sessions_scanned", 0))}</div><div class="stat-label">Sessions scanned</div></div>',
+        f'<div class="stat"><div class="stat-value">{_esc(summary.get("tool_calls_analyzed", 0))}</div><div class="stat-label">Tool calls analyzed</div></div>',
+        f'<div class="stat"><div class="stat-value">{_esc(status)}</div><div class="stat-label">Coverage</div></div>',
+        "</div>",
+        '<table class="kv"><tbody>',
+        _meta_row("Audit coverage", status),
+        _meta_row("Skipped files", coverage.get("skipped_files", 0)),
+        _meta_row("Sessions without tool calls", coverage.get("sessions_without_tool_calls", 0)),
+        _meta_row("Partial records", "yes" if coverage.get("partial_records") else "no"),
+    ]
+    if "baseline_suppressed" in summary:
+        parts.append(_meta_row("Findings suppressed by baseline", summary.get("baseline_suppressed")))
+    parts.extend(["</tbody></table>", '<h3>Severity counts</h3>', '<table class="data" id="severity-counts"><thead><tr><th>Severity</th><th>Count</th></tr></thead><tbody>'])
+    for sev in _SEVERITY_ORDER:
+        parts.append(f"<tr><td>{_severity_badge(sev)}</td><td>{_esc(by_severity.get(sev, 0))}</td></tr>")
+    parts.extend(["</tbody></table>", "</section>"])
+    return "\n".join(parts)
+
+
+def _render_warnings(report: dict[str, Any]) -> str:
+    warnings = report.get("warnings") or []
+    if not warnings:
+        return ""
+    items = "".join(f"<li>{_esc(w)}</li>" for w in warnings)
+    return (
+        '<section class="card" id="warnings"><h2>Warnings</h2>'
+        f'<ul class="warnings">{items}</ul></section>'
+    )
+
+
+def _render_sessions(report: dict[str, Any]) -> str:
+    sessions = report.get("sessions") or []
+    parts = ['<section class="card" id="sessions">', "<h2>Sessions</h2>"]
+    if not sessions:
+        parts.append("<p class='muted'>No sessions were parsed.</p></section>")
+        return "\n".join(parts)
+    parts.append('<div class="table-wrap"><table class="data"><thead><tr>'
+                 "<th>Transcript</th><th>Source</th><th>Session</th><th>Events</th><th>Tool calls</th>"
+                 "</tr></thead><tbody>")
+    for s in sessions:
+        parts.append(
+            "<tr>"
+            f"<td class='mono'>{_esc(s.get('transcript'))}</td>"
+            f"<td>{_esc(s.get('source'))}</td>"
+            f"<td class='mono'>{_esc(s.get('session_id') or '-')}</td>"
+            f"<td>{_esc(s.get('events'))}</td>"
+            f"<td>{_esc(s.get('tool_calls'))}</td>"
+            "</tr>"
+        )
+    parts.extend(["</tbody></table></div>", "</section>"])
+    return "\n".join(parts)
+
+
+def _render_findings_by_rule(report: dict[str, Any]) -> str:
+    findings = report.get("findings") or []
+    if not findings:
+        return ""
+    rows = _findings_by_rule_rows(findings)
+    parts = ['<section class="card" id="findings-by-rule">', "<h2>Findings by rule</h2>",
+             '<div class="table-wrap"><table class="data"><thead><tr>'
+             "<th>Severity</th><th>Rule</th><th>Title</th><th>Count</th><th>First evidence</th>"
+             "</tr></thead><tbody>"]
+    for row in rows:
+        parts.append(
+            "<tr>"
+            f"<td>{_severity_badge(str(row.get('severity', '')))}</td>"
+            f"<td class='mono'>{_esc(row.get('rule'))}</td>"
+            f"<td>{_esc(row.get('title'))}</td>"
+            f"<td>{_esc(row.get('count'))}</td>"
+            f"<td class='mono'>{_esc(row.get('first_evidence'))}</td>"
+            "</tr>"
+        )
+    parts.extend(["</tbody></table></div>", "</section>"])
+    return "\n".join(parts)
+
+
+def _evidence_location(ev: dict[str, Any]) -> str:
+    loc = f"{ev.get('transcript', '')}:{ev.get('line', '')}"
+    detail = ev.get("location") or ""
+    tool = ev.get("tool")
+    extra = detail
+    if tool:
+        extra = f"{detail}, tool {tool}" if detail else f"tool {tool}"
+    if extra:
+        return f"{loc} ({extra})"
+    return loc
+
+
+def _render_findings(report: dict[str, Any]) -> str:
+    findings = report.get("findings") or []
+    parts = ['<section class="card" id="findings">', "<h2>Findings</h2>"]
+    parts.append(
+        '<div class="filters" aria-label="Finding filters">'
+        '<label>Filter <input id="finding-filter" type="search" placeholder="Filter by text" '
+        'autocomplete="off"></label>'
+        '<label>Severity <select id="severity-filter">'
+        '<option value="">All severities</option>'
+        + "".join(f'<option value="{s}">{s.upper()}</option>' for s in _SEVERITY_ORDER)
+        + "</select></label>"
+        '<span class="muted" id="filter-status" aria-live="polite"></span>'
+        "</div>"
+    )
+    if not findings:
+        parts.append("<p class='muted'>No findings matched the current rule set. This does not prove the session was safe; see Limitations.</p>")
+        parts.append("</section>")
+        return "\n".join(parts)
+
+    parts.append('<div id="findings-list">')
+    for f in findings:
+        ev = f.get("evidence") or {}
+        severity = str(f.get("severity", ""))
+        rule = str(f.get("rule", ""))
+        title = str(f.get("title", ""))
+        fid = str(f.get("id", ""))
+        category = str(f.get("category", ""))
+        confidence = str(f.get("confidence", ""))
+        location = _evidence_location(ev)
+        matched = ev.get("matched")
+        excerpt = ev.get("excerpt")
+        timestamp = ev.get("timestamp")
+        session_id = ev.get("session_id")
+        description = str(f.get("description", ""))
+        remediation = f.get("remediation")
+        related = f.get("related_evidence") or []
+        # data attributes for JS filter; values are escaped.
+        search_blob = " ".join(
+            str(x) for x in [fid, severity, rule, title, category, confidence, location, matched or "", excerpt or "", description, remediation or "", session_id or ""]
+        ).lower()
+        parts.append(
+            f'<article class="finding" data-severity="{_esc(severity.lower())}" data-search="{_esc(search_blob)}">'
+        )
+        parts.append('<div class="finding-header">')
+        parts.append(_severity_badge(severity))
+        parts.append(f'<span class="finding-id mono">{_esc(fid)}</span>')
+        parts.append(f'<span class="finding-rule mono">{_esc(rule)}</span>')
+        parts.append(f'<span class="finding-title">{_esc(title)}</span>')
+        parts.append("</div>")
+        parts.append('<table class="kv"><tbody>')
+        parts.append(_meta_row("Category", category))
+        parts.append(_meta_row("Confidence", confidence))
+        parts.append(_meta_row("Evidence location", location))
+        if timestamp:
+            parts.append(_meta_row("Transcript timestamp", timestamp))
+        if session_id:
+            parts.append(_meta_row("Session ID", session_id))
+        if matched:
+            parts.append(_meta_row("Match", matched))
+        parts.append("</tbody></table>")
+        parts.append(f"<p class='description'>{_esc(description)}</p>")
+        if excerpt:
+            parts.append(f"<pre class='excerpt'><code>{_esc(excerpt)}</code></pre>")
+        if related:
+            parts.append("<details class='related'><summary>Related evidence</summary><ul>")
+            for rel in related:
+                rel_loc = f"{rel.get('transcript', '')}:{rel.get('line', '')} ({rel.get('location', '')})"
+                rel_matched = rel.get("matched", "-")
+                rel_excerpt = rel.get("excerpt", "")
+                parts.append(
+                    "<li>"
+                    f"<div class='mono'>{_esc(rel_loc)}</div>"
+                    f"<div>Matched: <span class='mono'>{_esc(rel_matched)}</span></div>"
+                    f"<pre class='excerpt'><code>{_esc(rel_excerpt)}</code></pre>"
+                    "</li>"
+                )
+            parts.append("</ul></details>")
+        if remediation:
+            parts.append(f"<div class='remediation'><strong>Remediation:</strong> {_esc(remediation)}</div>")
+        parts.append("</article>")
+    parts.append("</div>")
+    parts.append('<p id="no-filter-matches" class="muted" hidden>No findings match the current filter.</p>')
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
+def _render_limitations(report: dict[str, Any]) -> str:
+    limitations = report.get("limitations") or []
+    items = "".join(f"<li>{_esc(item)}</li>" for item in limitations)
+    return (
+        '<section class="card" id="limitations"><h2>Limitations</h2>'
+        f"<ul>{items}</ul></section>"
+    )
+
+
+def _render_rule_catalog() -> str:
+    parts = ['<section class="card" id="rule-catalog">', "<h2>Rule catalog</h2>",
+             '<div class="table-wrap"><table class="data"><thead><tr>'
+             "<th>Rule</th><th>Category</th><th>Default severity</th><th>What it detects</th>"
+             "</tr></thead><tbody>"]
+    for rule in RULES:
+        parts.append(
+            "<tr>"
+            f"<td class='mono'>{_esc(rule.id)}</td>"
+            f"<td>{_esc(rule.category)}</td>"
+            f"<td>{_severity_badge(rule.default_severity.value)}</td>"
+            f"<td>{_esc(rule.description)}</td>"
+            "</tr>"
+        )
+    parts.extend(["</tbody></table></div>", "</section>"])
+    return "\n".join(parts)
+
+
+_CSS = """
+:root {
+  color-scheme: light dark;
+  --bg: #f6f8fa; --fg: #1f2328; --muted: #656d76; --card: #ffffff; --border: #d0d7de;
+  --code-bg: #f6f8fa; --link: #0969da; --accent: #8250df;
+  --critical: #cf222e; --high: #bc4c00; --medium: #9a6700; --low: #0969da; --info: #656d76;
+  --badge-fg: #ffffff;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d1117; --fg: #e6edf3; --muted: #8b949e; --card: #161b22; --border: #30363d;
+    --code-bg: #0d1117; --link: #58a6ff; --accent: #a371f7;
+    --critical: #f85149; --high: #db6d28; --medium: #d29922; --low: #58a6ff; --info: #8b949e;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; line-height: 1.5; background: var(--bg); color: var(--fg); }
+main { max-width: 1200px; margin: 0 auto; padding: 24px 16px 48px; }
+h1, h2, h3 { line-height: 1.25; }
+h1 { margin: 0 0 8px; font-size: 1.8rem; }
+h2 { margin: 0 0 12px; font-size: 1.25rem; }
+h3 { margin: 16px 0 8px; font-size: 1rem; }
+p { margin: 8px 0; }
+.muted { color: var(--muted); }
+.mono { font-family: ui-monospace, SFMono-Regular, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; word-break: break-word; }
+header { margin-bottom: 20px; }
+.meta { color: var(--muted); margin: 4px 0; }
+.notice { border-left: 4px solid var(--accent); padding: 8px 12px; background: var(--card); border-radius: 4px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 16px; margin: 16px 0; }
+.summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin: 12px 0 16px; }
+.stat { border: 1px solid var(--border); border-radius: 8px; padding: 12px; text-align: center; }
+.stat-value { font-size: 1.5rem; font-weight: 700; }
+.stat-label { color: var(--muted); font-size: 0.9rem; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { border: 1px solid var(--border); padding: 8px 10px; vertical-align: top; text-align: left; }
+th { background: var(--bg); }
+.kv th { width: 220px; }
+.data th, .data td { font-size: 0.94rem; }
+.badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; color: var(--badge-fg); background: var(--info); }
+.badge-critical { background: var(--critical); }
+.badge-high { background: var(--high); }
+.badge-medium { background: var(--medium); color: #1f2328; }
+.badge-low { background: var(--low); }
+.badge-info { background: var(--info); }
+.badge-unknown { background: var(--info); }
+.filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin: 8px 0 16px; }
+.filters label { display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: var(--muted); }
+.filters input, .filters select { padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--fg); min-width: 220px; }
+.finding { border-top: 1px solid var(--border); padding: 16px 0; }
+.finding:first-of-type { border-top: 0; padding-top: 0; }
+.finding-header { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+.finding-id, .finding-rule { color: var(--muted); }
+.finding-title { font-weight: 600; }
+.excerpt { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px; overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
+pre { margin: 8px 0; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.remediation { margin-top: 8px; padding: 10px 12px; border-left: 4px solid var(--link); background: var(--bg); border-radius: 4px; }
+.warnings li { margin: 6px 0; }
+.related ul { margin: 8px 0; padding-left: 20px; }
+.related li { margin: 10px 0; }
+#no-filter-matches { margin-top: 12px; }
+@media (max-width: 700px) {
+  .kv th { width: 120px; }
+  .filters input, .filters select { min-width: 0; width: 100%; }
+  .filters label { width: 100%; }
+}
+@media print {
+  body { background: #ffffff; color: #000000; }
+  .card { break-inside: avoid; }
+  .filters { display: none !important; }
+  a { color: #000000; }
+}
+"""
+
+_JS = """
+(function () {
+  var input = document.getElementById('finding-filter');
+  var sev = document.getElementById('severity-filter');
+  var list = document.getElementById('findings-list');
+  if (!input || !sev || !list) return;
+  var items = Array.prototype.slice.call(list.querySelectorAll('.finding'));
+  var status = document.getElementById('filter-status');
+  var empty = document.getElementById('no-filter-matches');
+  function apply() {
+    var q = (input.value || '').toLowerCase().trim();
+    var s = (sev.value || '').toLowerCase();
+    var shown = 0;
+    items.forEach(function (el) {
+      var hay = el.getAttribute('data-search') || '';
+      var itemSev = (el.getAttribute('data-severity') || '').toLowerCase();
+      var ok = (!q || hay.indexOf(q) !== -1) && (!s || itemSev === s);
+      el.hidden = !ok;
+      if (ok) shown += 1;
+    });
+    if (status) status.textContent = items.length ? ('Showing ' + shown + ' of ' + items.length + ' findings') : '';
+    if (empty) empty.hidden = !(items.length && shown === 0);
+  }
+  input.addEventListener('input', apply);
+  sev.addEventListener('change', apply);
+  apply();
+}());
+"""
+
+
+def report_to_html(report: dict[str, Any]) -> str:
+    """Render a report dict as a self-contained HTML document."""
+    tool = report.get("tool") or {}
+    name = str(tool.get("name") or "agent-soc")
+    version = str(tool.get("version") or "")
+    generated_at = str(report.get("generated_at") or "")
+    schema_version = str(report.get("schema_version") or "")
+    title = f"{name} scan report"
+
+    parts = [
+        "<!doctype html>",
+        '<html lang="en">',
+        "<head>",
+        '<meta charset="utf-8">',
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        f"<title>{_esc(title)}</title>",
+        f"<style>{_CSS}</style>",
+        "</head>",
+        "<body>",
+        "<main>",
+        "<header>",
+        f"<h1>{_esc(name)} session audit report</h1>",
+        f"<p class='meta'>Generated {_esc(generated_at)} &middot; {_esc(name)} {_esc(version)} &middot; schema {_esc(schema_version)}</p>",
+        "<p class='notice'>Local-only audit of recorded agent transcripts. Excerpts are masked; findings are evidence indicators, not proof of compromise.</p>",
+        "</header>",
+        _render_summary(report),
+        _render_warnings(report),
+        _render_findings_by_rule(report),
+        _render_findings(report),
+        _render_sessions(report),
+        _render_limitations(report),
+        _render_rule_catalog(),
+        "</main>",
+        f"<script>{_JS}</script>",
+        "</body>",
+        "</html>",
+    ]
+    # Deterministic join; no timestamps added.
+    return "\n".join(part for part in parts if part) + "\n"
