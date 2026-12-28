@@ -69,6 +69,8 @@ MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 MAX_CHECK_COMMAND_CHARS = 4096
 # Bound for scan_text input size.
 MAX_SCAN_TEXT_BYTES = 256 * 1024
+# Bound for redact_text input size.
+MAX_REDACT_TEXT_BYTES = 256 * 1024
 MAX_BATCH_ITEMS = 100
 MAX_ERROR_CHARS = 8 * 1024
 MAX_EXPANDED_PATHS = 256
@@ -465,6 +467,25 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["text"],
         },
     },
+    {
+        "name": "redact_text",
+        "description": (
+            "Redact credential-shaped secrets in arbitrary text. "
+            "Returns deterministic JSON with the masked text and whether anything changed. "
+            "Local-only: no data leaves the machine."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Text to redact (required).",
+                },
+            },
+            "required": ["text"],
+        },
+    },
 ]
 
 
@@ -682,6 +703,17 @@ def _scan_text(args: dict[str, Any]) -> dict[str, Any]:
     }
     if baseline is not None:
         payload["baseline_suppressed"] = baseline_suppressed
+    return _text_result(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def _redact_text(args: dict[str, Any]) -> dict[str, Any]:
+    text = args.get("text")
+    if not isinstance(text, str) or not text:
+        raise ValueError("text is required and must be a non-empty string")
+    if len(text.encode("utf-8")) > MAX_REDACT_TEXT_BYTES:
+        raise ValueError(f"text is too large (limit {MAX_REDACT_TEXT_BYTES} bytes)")
+    redacted = mask_credentials(text)
+    payload = {"redacted": redacted, "changed": redacted != text}
     return _text_result(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
@@ -1095,6 +1127,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             return _check_tool_call(args)
         if name == "scan_text":
             return _scan_text(args)
+        if name == "redact_text":
+            return _redact_text(args)
         if name == "config_audit":
             return _config_audit(args)
         if name == "list_rules":
