@@ -240,3 +240,70 @@ def test_html_report_uses_masked_report_data_not_raw_secrets(suspicious_fixture:
     assert "sk-proj-AbCdEf1234567890XyZ9876543210" not in html
     assert "AKIAIOSFODNN7EXAMPLE" not in html
     assert "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" not in html
+
+
+def test_html_report_includes_copy_summary_button_and_markdown() -> None:
+    report = _minimal_report()
+    html = report_to_html(report)
+    assert 'id="copy-summary-btn"' in html
+    assert "Copy summary" in html
+    assert 'id="copy-summary-source"' in html
+    assert "Target: agent-soc" in html
+    assert "Timestamp: 2026-01-01T00:00:00Z" in html
+    assert "## Severity counts" in html
+    assert "- critical: 0" in html
+    assert "## Top findings" in html
+    # clipboard JS is inline (allowed) with a fallback
+    assert "navigator.clipboard" in html
+    assert "execCommand" in html
+
+
+def test_html_report_copy_summary_markdown_has_top_findings() -> None:
+    report = _minimal_report()
+    report["findings"] = [
+        {
+            "id": "ASOC-0001",
+            "rule": "ASOC-CUSTOM-1",
+            "title": "Bad thing",
+            "severity": "high",
+            "remediation": "Do the thing",
+        },
+        {
+            "id": "ASOC-0002",
+            "rule": "ASOC-CUSTOM-2",
+            "title": "Worse thing",
+            "severity": "critical",
+            "remediation": "",
+        },
+    ]
+    html = report_to_html(report)
+    assert "- ASOC-CUSTOM-1 | Bad thing | high | Do the thing" in html
+    assert "- ASOC-CUSTOM-2 | Worse thing | critical | -" in html
+
+
+def test_html_report_copy_summary_escapes_finding_content() -> None:
+    report = _minimal_report()
+    report["findings"] = [
+        {
+            "id": "ASOC-0001",
+            "rule": "ASOC-CUSTOM-1",
+            "title": '<script>alert(1)</script>',
+            "severity": "high",
+            "remediation": "Fix <b>now</b> & don't",
+        }
+    ]
+    html = report_to_html(report)
+    assert "- ASOC-CUSTOM-1 | &lt;script&gt;alert(1)&lt;/script&gt; | high | Fix &lt;b&gt;now&lt;/b&gt; &amp; don&#x27;t" in html
+    assert "<script>alert(1)</script>" not in html
+
+
+def test_html_report_copy_summary_limits_top_findings_to_ten() -> None:
+    report = _minimal_report()
+    report["findings"] = [
+        {"id": f"ASOC-{i:04d}", "rule": f"R{i}", "title": f"T{i}", "severity": "low", "remediation": ""}
+        for i in range(15)
+    ]
+    html = report_to_html(report)
+    for i in range(10):
+        assert f"- R{i} | T{i} | low | -" in html
+    assert "R10 |" not in html

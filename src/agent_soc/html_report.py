@@ -244,6 +244,38 @@ def _render_rule_catalog() -> str:
     return "\n".join(parts)
 
 
+_SUMMARY_TOP_FINDINGS = 10
+
+
+def _summary_markdown(report: dict[str, Any]) -> str:
+    """Build a Markdown summary of the scan (target, timestamp, severity counts, top findings)."""
+    tool = report.get("tool") or {}
+    target = str(tool.get("name") or "agent-soc")
+    stamp = str(report.get("generated_at") or "")
+    summary = report.get("summary") or {}
+    by_severity = summary.get("by_severity") or {}
+    lines = [f"# {target} scan summary", "", f"Target: {target}", f"Timestamp: {stamp}"]
+    lines.extend(["", "## Severity counts"])
+    for sev in _SEVERITY_ORDER:
+        lines.append(f"- {sev}: {by_severity.get(sev, 0)}")
+    lines.extend(["", "## Top findings"])
+    for f in (report.get("findings") or [])[:_SUMMARY_TOP_FINDINGS]:
+        rule = str(f.get("rule") or "-")
+        title = str(f.get("title") or "-")
+        severity = str(f.get("severity") or "-")
+        recommendation = str(f.get("remediation") or "-")
+        lines.append(f"- {rule} | {title} | {severity} | {recommendation}")
+    return "\n".join(lines)
+
+
+def _render_copy_summary(report: dict[str, Any]) -> str:
+    """Render the inline copy-summary button plus the hidden Markdown source."""
+    markdown = _summary_markdown(report)
+    button = '<div class="copy-bar"><button id="copy-summary-btn" type="button" class="copy-btn">Copy summary</button></div>'
+    source = f'<pre id="copy-summary-source" class="muted" hidden>{_esc(markdown)}</pre>'
+    return "\n".join([button, source])
+
+
 _CSS = """
 :root {
   color-scheme: light dark;
@@ -306,6 +338,10 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .related ul { margin: 8px 0; padding-left: 20px; }
 .related li { margin: 10px 0; }
 #no-filter-matches { margin-top: 12px; }
+.copy-bar { margin: 0 0 16px; }
+.copy-btn { padding: 6px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; font: inherit; }
+.copy-btn:hover { border-color: var(--link); }
+.copy-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
 @media (max-width: 700px) {
   .kv th { width: 120px; }
   .filters input, .filters select { min-width: 0; width: 100%; }
@@ -366,6 +402,44 @@ _JS = """
   });
   apply();
 }());
+
+(function () {
+  var btn = document.getElementById('copy-summary-btn');
+  var source = document.getElementById('copy-summary-source');
+  if (!btn || !source) return;
+  var defaultLabel = 'Copy summary';
+  function show(label) {
+    btn.textContent = label;
+    window.setTimeout(function () { btn.textContent = defaultLabel; }, 1500);
+  }
+  function copyViaExec() {
+    var text = source.textContent || '';
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(area);
+    show(ok ? 'Copied!' : 'Copy failed');
+  }
+  function copy() {
+    var text = source.textContent || '';
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        show('Copied!');
+      }).catch(function () {
+        copyViaExec();
+      });
+    } else {
+      copyViaExec();
+    }
+  }
+  btn.addEventListener('click', copy);
+}());
 """
 
 
@@ -394,6 +468,7 @@ def report_to_html(report: dict[str, Any]) -> str:
         f"<p class='meta'>Generated {_esc(generated_at)} &middot; {_esc(name)} {_esc(version)} &middot; schema {_esc(schema_version)}</p>",
         "<p class='notice'>Local-only audit of recorded agent transcripts. Excerpts are masked; findings are evidence indicators, not proof of compromise.</p>",
         "</header>",
+        _render_copy_summary(report),
         _render_summary(report),
         _render_warnings(report),
         _render_findings_by_rule(report),
