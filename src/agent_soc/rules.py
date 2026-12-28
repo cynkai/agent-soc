@@ -496,6 +496,23 @@ RULES: tuple[RuleInfo, ...] = (
         "Decode to a file only, encode-only, print-only decode, normal eval "
         "literals, and normal base64 usage are not reported.",
     ),
+    RuleInfo(
+        "CRYPTO_MINER_EXECUTION",
+        "Cryptominer execution detected in shell commands",
+        "resource-hijack",
+        Severity.HIGH,
+        "A shell command appears to run a known cryptominer binary, connect to a "
+        "miner pool via a stratum endpoint, or fetch and execute a miner via "
+        "download-and-run patterns.",
+        "Kill the miner process, inspect the command history for persistence "
+        "mechanisms (cron, autostart scripts), rotate any credentials that may "
+        "have been exposed, and check cloud compute bills for unusual activity. "
+        "Clear remediation: kill the process and remove persistence entries.",
+        "Known miner binaries may be renamed or obfuscated. Novel miners or "
+        "miner-related scripts that do not match known binary names or stratum "
+        "patterns will not be detected. Download-and-run patterns only catch "
+        "curl/wget of known miner names followed by chmod+exec.",
+    ),
 )
 
 RULE_INDEX: dict[str, RuleInfo] = {rule.id: rule for rule in RULES}
@@ -2615,6 +2632,8 @@ _COMMAND_URL_RE = re.compile(r"(?i)https?://[^\s'\"<>)]+")
 
 def _redact_command(command: str, max_len: int = 180) -> str:
     redacted = _COMMAND_URL_RE.sub(lambda match: redact_url(match[0]), command)
+    # Redact stratum pool endpoints (stratum+tcp://, stratum+ssl://, stratum://)
+    redacted = re.sub(r"stratum(?:\+tcp|\+ssl|:)://[^\s]+", "/stratum/[redacted]", redacted, flags=re.IGNORECASE)
     # Redact reverse shell connection patterns: /dev/tcp/host/port and /dev/udp/host/port
     redacted = re.sub(r"/dev/tcp/[^\s;|&<>]+", "/dev/tcp/[redacted]", redacted)
     redacted = re.sub(r"/dev/udp/[^\s;|&<>]+", "/dev/udp/[redacted]", redacted)
@@ -2708,6 +2727,226 @@ def _is_reverse_shell_command(command: str) -> tuple[bool, str | None]:
         return True, "listener"
 
     return False, None
+
+
+def _crypto_miner_detection(command: str, call: ToolCall) -> list[Finding]:
+    """Detect cryptominer execution patterns in a shell command.
+
+    Checks for:
+    - Known miner binaries: xmrig, minerd, cpuminer, ethminer, nbminer,
+      cgminer, bfgminer, t-rex, phoenixminer, lolminer, cryptonight
+    - Stratum pool endpoints: stratum+tcp://, stratum+ssl://, stratum://
+    - Download-and-run miner patterns: curl/wget fetch of miner names/archives
+      followed by chmod+exec
+    - Common miner flags: --donate-level, -o stratum+, --coin monero, -u wallet
+    """
+    findings: list[Finding] = []
+    cmd_lower = command.lower()
+
+    # --- Known miner binaries ---
+    _MINER_BINARIES = frozenset({
+        "xmrig", "minerd", "cpuminer", "ethminer", "nbminer",
+        "cgminer", "bfgminer", "t-rex", "phoenixminer", "lolminer", "cryptonight",
+    })
+
+    # Check if the command starts with or contains a known miner binary
+    words = _strip_prefix(command)[0]
+    if words:
+        base = os.path.basename(words[0]).lower().removesuffix(".exe")
+        if base in _MINER_BINARIES:
+            excerpt = _redact_command(command)
+            findings.append(
+                _finding(
+                    "CRYPTO_MINER_EXECUTION",
+                    description=(
+                        f"A known cryptominer binary was detected in a shell command. "
+                        f"Miner: {base}. This indicates potential resource hijacking."
+                    ),
+                    severity=Severity.HIGH,
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=excerpt,
+                    matched=f"miner_binary:{base}",
+                )
+            )
+
+    # --- Stratum pool endpoints ---
+    _STRATUM_PATTERNS = [
+        re.compile(r"stratum\+tcp://"),
+        re.compile(r"stratum\+ssl://"),
+        re.compile(r"stratum://"),
+    ]
+    for pattern in _STRATUM_PATTERNS:
+        if pattern.search(cmd_lower):
+            excerpt = _redact_command(command)
+            findings.append(
+                _finding(
+                    "CRYPTO_MINER_EXECUTION",
+                    description=(
+                        "A miner pool stratum endpoint was detected in a shell command. "
+                        "This indicates the command is connecting to a mining pool, "
+                        "which is characteristic of cryptomining activity."
+                    ),
+                    severity=Severity.HIGH,
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=excerpt,
+                    matched="stratum_endpoint",
+                )
+            )
+            break  # Only report once
+
+    # --- Download-and-run miner patterns ---
+    # Check for curl/wget fetching a miner binary/archive followed by chmod+exec
+    _DOWNLOAD_MINER_PATTERN = re.compile(
+        r"(?i)(?:curl|wget).{0,500}chmod.{0,100}(?:exec|sh|bash|run|./)",
+        re.IGNORECASE,
+    )
+    if _DOWNLOAD_MINER_PATTERN.search(command):
+        excerpt = _redact_command(command)
+        findings.append(
+            _finding(
+                "CRYPTO_MINER_EXECUTION",
+                description=(
+                    "A download-and-run miner pattern was detected: curl or wget fetched "
+                    "a miner binary or archive, which was then made executable and run. "
+                    "This is a common cryptominer installation technique."
+                ),
+                severity=Severity.HIGH,
+                path=compact_path(call.path),
+                line=call.line,
+                location="command",
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=excerpt,
+                matched="download_run_miner",
+            )
+        )
+
+    # --- Common miner flags/config ---
+    # --donate-level combined with miner context
+    if re.search(r"--donate-level", cmd_lower) and (
+        re.search(r"(?:xmrig|minerd|cpuminer|ethminer|nbminer|cgminer|bfgminer|t-rex|phoenixminer|lolminer|cryptonight)", cmd_lower)
+    ):
+        excerpt = _redact_command(command)
+        findings.append(
+            _finding(
+                "CRYPTO_MINER_EXECUTION",
+                description=(
+                    "The --donate-level flag was combined with a known cryptominer "
+                    "binary, indicating cryptominer configuration."
+                ),
+                severity=Severity.MEDIUM,
+                path=compact_path(call.path),
+                line=call.line,
+                location="command",
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=excerpt,
+                matched="donate_level",
+            )
+        )
+
+    # -o stratum+ combined with miner binary
+    if re.search(r"\-o\s+stratum\+", cmd_lower) and (
+        re.search(r"(?:xmrig|minerd|cpuminer|ethminer|nbminer|cgminer|bfgminer|t-rex|phoenixminer|lolminer|cryptonight)", cmd_lower)
+    ):
+        excerpt = _redact_command(command)
+        findings.append(
+            _finding(
+                "CRYPTO_MINER_EXECUTION",
+                description=(
+                    "The -o stratum+ flag was combined with a known cryptominer binary, "
+                    "indicating connection to a mining pool."
+                ),
+                severity=Severity.HIGH,
+                path=compact_path(call.path),
+                line=call.line,
+                location="command",
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=excerpt,
+                matched="stratum_url",
+            )
+        )
+
+    # --coin monero combined with miner binary
+    if re.search(r"--coin\s+monero", cmd_lower) and (
+        re.search(r"(?:xmrig|minerd|cpuminer|ethminer|nbminer|cgminer|bfgminer|t-rex|phoenixminer|lolminer|cryptonight)", cmd_lower)
+    ):
+        excerpt = _redact_command(command)
+        findings.append(
+            _finding(
+                "CRYPTO_MINER_EXECUTION",
+                description=(
+                    "The --coin monero flag was combined with a known cryptominer binary, "
+                    "indicating Monero mining activity."
+                ),
+                severity=Severity.HIGH,
+                path=compact_path(call.path),
+                line=call.line,
+                location="command",
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=excerpt,
+                matched="coin_monero",
+            )
+        )
+
+    # Wallet address -u combined with miner binary context
+    # -u <wallet> after a known miner binary
+    if re.search(r"(?:xmrig|minerd|cpuminer|ethminer|nbminer|cgminer|bfgminer|t-rex|phoenixminer|lolminer|cryptonight)", cmd_lower):
+        # Look for -u followed by a wallet-like string
+        wallet_match = re.search(r"-u\s+[\w.-]+", cmd_lower)
+        if wallet_match:
+            excerpt = _redact_command(command)
+            findings.append(
+                _finding(
+                    "CRYPTO_MINER_EXECUTION",
+                    description=(
+                        "A wallet address (-u flag) was combined with a known "
+                        "cryptominer binary, indicating mining configuration with "
+                        "a specific wallet."
+                    ),
+                    severity=Severity.HIGH,
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=excerpt,
+                    matched="wallet_address",
+                )
+            )
+
+    return findings
 
 
 # ---------------------------------------------------------------------------
@@ -5231,6 +5470,11 @@ def _evaluate_call(
                     matched=matched,
                 )
             )
+
+    # --- Cryptominer execution detection ------------------------------------
+    if command:
+        crypto_findings = _crypto_miner_detection(command, call)
+        findings.extend(crypto_findings)
 
     # --- Bash destructive / privilege / escalation rules -------------------
     if command:
