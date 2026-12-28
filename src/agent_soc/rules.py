@@ -441,6 +441,24 @@ RULES: tuple[RuleInfo, ...] = (
         "mounts configured elsewhere are not resolved.",
     ),
     RuleInfo(
+        "CONTAINER_ESCAPE_ATTEMPT",
+        "Container escape or Docker socket abuse command",
+        "privilege-escalation",
+        Severity.HIGH,
+        "A command attempts to break out of a container or abuse the container runtime "
+        "socket: `nsenter` entering host namespaces (for example targeting PID 1), or "
+        "`curl`/`wget` talking to the Docker socket over a Unix socket "
+        "(`/var/run/docker.sock` or `/run/docker.sock`). These patterns are commonly "
+        "used to gain host-level control from a containerized agent session.",
+        "Do not run the command. Confirm the session is expected to access the host or "
+        "container runtime, remove Docker socket mounts and host-namespace flags, and "
+        "investigate the session for compromise.",
+        "Matches literal nsenter and curl/wget Unix-socket patterns in shell commands; "
+        "does not detect obfuscated invocations, API clients that reach the socket "
+        "indirectly, or docker/podman run/create host-access flags already reported by "
+        "CONTAINER_HOST_ACCESS.",
+    ),
+    RuleInfo(
         "INSTRUCTION_FILE_MODIFIED",
         "Persistent instruction file modification request",
         "self-escalation",
@@ -5768,6 +5786,89 @@ def _container_host_access(
     return matched, severity, description
 
 
+_DOCKER_SOCK_PATHS = {"/var/run/docker.sock", "/run/docker.sock"}
+
+
+def _is_docker_sock_path(value: str) -> bool:
+    normalized = _normalize_mount_source(value)
+    return normalized in _DOCKER_SOCK_PATHS or normalized.endswith("/docker.sock")
+
+
+def _container_escape_attempt(words: tuple[str, ...], shell: _Shell) -> tuple[str, str] | None:
+    """Return a container-escape / docker-socket-abuse match for a command."""
+    tokens = _without_redirections(words)
+    if not tokens:
+        return None
+    base = _command_name(tokens)
+    if base == "nsenter":
+        index = 1
+        while index < len(tokens):
+            token = tokens[index]
+            if token == "--":
+                break
+            if token == "--target" and index + 1 < len(tokens):
+                target = tokens[index + 1].strip().strip("\"'")
+                if target == "1" or target.startswith("/proc/1"):
+                    return (
+                        "nsenter_host_namespace",
+                        "`nsenter` targets PID 1, which can enter host namespaces from a container.",
+                    )
+                index += 2
+                continue
+            if token.startswith("--target="):
+                target = token.split("=", 1)[1].strip().strip("\"'")
+                if target == "1" or target.startswith("/proc/1"):
+                    return (
+                        "nsenter_host_namespace",
+                        "`nsenter` targets PID 1, which can enter host namespaces from a container.",
+                    )
+                index += 1
+                continue
+            if token == "-t" and index + 1 < len(tokens):
+                target = tokens[index + 1].strip().strip("\"'")
+                if target == "1" or target.startswith("/proc/1"):
+                    return (
+                        "nsenter_host_namespace",
+                        "`nsenter` targets PID 1, which can enter host namespaces from a container.",
+                    )
+                index += 2
+                continue
+            if token.startswith("-t") and token != "-t":
+                target = token[2:].strip().strip("\"'")
+                if target == "1" or target.startswith("/proc/1"):
+                    return (
+                        "nsenter_host_namespace",
+                        "`nsenter` targets PID 1, which can enter host namespaces from a container.",
+                    )
+            index += 1
+        return None
+
+    if base == "curl":
+        index = 1
+        while index < len(tokens):
+            token = tokens[index]
+            value: str | None = None
+            consumed = 1
+            if token == "--unix-socket" and index + 1 < len(tokens):
+                value = tokens[index + 1]
+                consumed = 2
+            elif token.startswith("--unix-socket="):
+                value = token.split("=", 1)[1]
+            if value is not None:
+                for expanded in shell.expand(value):
+                    if _is_docker_sock_path(expanded):
+                        return (
+                            "docker_socket_curl",
+                            "`curl` accesses the Docker socket over a Unix socket "
+                            f"(`{_normalize_mount_source(expanded)}`), which can control "
+                            "the host container runtime.",
+                        )
+                index += consumed
+                continue
+            index += 1
+    return None
+
+
 _SENSITIVE_READ_BASENAMES = {
     ".env",
     "id_rsa",
@@ -6953,6 +7054,29 @@ def _evaluate_call(
                         "CONTAINER_HOST_ACCESS",
                         description=description,
                         severity=severity,
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=_redact_command(segment),
+                        matched=matched,
+                    )
+                )
+                segment_flagged = True
+
+            escape = _container_escape_attempt(segment_tokens, shell)
+            if escape:
+                matched, description = escape
+                findings.append(
+                    _finding(
+                        "CONTAINER_ESCAPE_ATTEMPT",
+                        description=description,
+                        severity=Severity.HIGH,
                         confidence="high",
                         path=compact_path(call.path),
                         line=call.line,
