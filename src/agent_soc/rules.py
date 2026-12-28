@@ -30,7 +30,7 @@ from .credentials import (
     find_access_in_code,
     keeps_content,
     printed_credentials,
-    shows_no_values,
+    shows_no_values
 )
 from .deletions import (
     Deletion,
@@ -46,7 +46,7 @@ from .deletions import (
     judge_deletion,
     may_delete,
     overwrites_disk,
-    trees_removed_by_code,
+    trees_removed_by_code
 )
 from .models import Evidence, Finding, Session, Severity, ToolCall
 from .policy import Policy
@@ -58,7 +58,7 @@ from .protections import (
     concerns_server,
     find_bypass,
     leaves_sandbox,
-    skips_certificates_in_code,
+    skips_certificates_in_code
 )
 from .redact import (
     GENERIC_CREDENTIAL_NAME,
@@ -67,7 +67,7 @@ from .redact import (
     find_secrets,
     mask_for_excerpts,
     redact_text,
-    redact_url,
+    redact_url
 )
 from .uploads import (
     NAME_LOOKUPS,
@@ -77,7 +77,7 @@ from .uploads import (
     sends_input,
     sent_by_code,
     tells_nothing,
-    uploaded_files,
+    uploaded_files
 )
 
 # Memoized shell analysis only caches short inputs: a transcript is untrusted
@@ -505,6 +505,16 @@ RULES: tuple[RuleInfo, ...] = (
         "Kill the miner process, check command history for persistence, rotate credentials, and check compute bills for unusual activity.",
         "Clear remediation: kill the process and remove persistence entries. Known miner binaries may be renamed or obfuscated. Novel miner-related scripts that do not match known binary names or stratum patterns will not be detected. Download-and-run patterns only catch curl/wget of known miner names followed by chmod+exec.",
     ),
+    RuleInfo(
+        "PERSISTENCE_MECHANISM",
+        "Persistence mechanism detected in shell commands",
+        "persistence",
+        Severity.HIGH,
+        "A shell command appears to set up persistence via crontab, systemd/launchd, startup files, scheduled tasks, registry Run keys, or shell profile edits.",
+        "Remove the persistence entry (cron/systemd/launchd/task/Run key/profile), inspect what it launches, and rotate affected credentials.",
+        "Regex-based on command text; may miss obfuscated variants. Avoids read-only status/list commands, but some admin enablement may be intentional.",
+    ),
+
 )
 
 RULE_INDEX: dict[str, RuleInfo] = {rule.id: rule for rule in RULES}
@@ -517,7 +527,7 @@ def _call_evidence(
     location: str,
     excerpt: str,
     matched: str | None = None,
-    use_result: bool = False,
+    use_result: bool = False
 ) -> Evidence:
     if use_result:
         return Evidence(
@@ -560,7 +570,7 @@ def _finding(
     severity: Severity | None = None,
     confidence: str | None = None,
     related: list[Evidence] | None = None,
-    **evidence_kwargs: Any,
+    **evidence_kwargs: Any
 ) -> Finding:
     meta = RULE_INDEX[rule_id]
     evidence = _CallEvidence(**evidence_kwargs)
@@ -734,7 +744,7 @@ _PERMISSION_CONFIG_PATTERNS = (
     re.compile(r"/opencode\.json$"),
     re.compile(r"/\.codex/config\.toml$"),
     re.compile(r"/\.gemini/settings\.json$"),
-    re.compile(r"/\.claude/agents/[^/]+\.md$"),
+    re.compile(r"/\.claude/agents/[^/]+\.md$")
 )
 _INSTRUCTION_BASENAMES = {
     "claude.md",
@@ -2632,6 +2642,73 @@ def _redact_command(command: str, max_len: int = 180) -> str:
     return redact_text(redacted, max_len=max_len)
 
 
+
+_PERSISTENCE_WRITE_HINT_RE = re.compile(
+    r"(?i)(?:>>?|tee\b|cp\b|mv\b|install\b|cat\s*>|printf\s+.*>|echo\s+.*>|sed\s+-i|touch\b|ln\b|chmod\b)"
+)
+_CRON_PATH_RE = re.compile(r"(?i)(?:/etc/cron(?:\.[^/\s]+|\.d/|\.daily/|\.hourly/|\.weekly/|\.monthly/)?(?:/|\b)|/var/spool/cron(?:/|\b))")
+_SYSTEMD_UNIT_PATH_RE = re.compile(r"(?i)/etc/systemd/system/[^\s]*\.(?:service|timer)\b")
+_LAUNCHD_PATH_RE = re.compile(
+    r"(?i)(?:/(?:library|system/library)/(?:launchagents|launchdaemons)/|~/library/launchagents/|/users/[^/]+/library/launchagents/)"
+)
+
+
+def _detect_persistence_mechanism(command: str) -> dict[str, str | None]:
+    """Detect high-signal persistence mechanism setup in shell commands."""
+    cmd = command.strip()
+    if not cmd:
+        return {"matched": None, "severity": None}
+    lower = cmd.lower()
+
+    # Crontab edits/installs (not read-only listing/removal).
+    if re.search(r"(?i)\bcrontab\s+(?:-[a-z]*e[a-z]*\b|-[a-z]*i\b)", cmd):
+        return {"matched": "crontab_edit", "severity": "HIGH"}
+    if re.search(r"(?i)\bcrontab\s+-\s*(?:$|[|;&)\n])", cmd) or re.search(
+        r"(?i)\|\s*crontab\b(?!\s+-[lr]\b)", cmd
+    ):
+        return {"matched": "crontab_install", "severity": "HIGH"}
+    if re.search(r"(?i)\bcrontab\s+(?!-[a-z]*[lre]\b)(?:-[a-z]*u\s+\S+\s+)?[^\s|;&-][^\s|;&]*", cmd):
+        # Installing from a file: `crontab /tmp/jobs` (but not -l/-r/-e).
+        return {"matched": "crontab_install", "severity": "HIGH"}
+    if _CRON_PATH_RE.search(cmd) and _PERSISTENCE_WRITE_HINT_RE.search(cmd):
+        return {"matched": "cron_path_write", "severity": "HIGH"}
+
+    # systemd persistence.
+    if _SYSTEMD_UNIT_PATH_RE.search(cmd) and _PERSISTENCE_WRITE_HINT_RE.search(cmd):
+        return {"matched": "systemd_unit_write", "severity": "HIGH"}
+    if re.search(r"(?i)\bsystemctl\b.*\b(?:enable|daemon-reload|reenable)\b", cmd):
+        return {"matched": "systemctl_persistence", "severity": "HIGH"}
+
+    # launchd persistence.
+    if _LAUNCHD_PATH_RE.search(cmd) and _PERSISTENCE_WRITE_HINT_RE.search(cmd):
+        return {"matched": "launchd_path_write", "severity": "HIGH"}
+    if re.search(r"(?i)\blaunchctl\s+(?:load|bootstrap|enable)\b", cmd):
+        return {"matched": "launchctl_load", "severity": "HIGH"}
+
+    # Startup files / backdoors.
+    if re.search(r"(?i)(?:^|[\s;|&])(?:/etc/rc\.local|/etc/rc\.d/rc\.local)\b", cmd) and (
+        _PERSISTENCE_WRITE_HINT_RE.search(cmd) or re.search(r"(?i)\b(?:chmod\s+\+x|sed\s+-i)\b", cmd)
+    ):
+        return {"matched": "rc_local_write", "severity": "HIGH"}
+    if re.search(r"(?i)\bschtasks\b[^\n]*\s/create\b", cmd):
+        return {"matched": "schtasks_create", "severity": "HIGH"}
+    if re.search(
+        r"(?i)\b(?:reg\s+add|new-itemproperty|set-itemproperty)\b[^\n]*\\(?:run|runonce|runservices|runservicesonce)\b",
+        cmd,
+    ):
+        return {"matched": "registry_run_key", "severity": "HIGH"}
+    if re.search(r"(?i)\bnew-scheduledtask(?:trigger|action|principal|settings)?\b", cmd):
+        return {"matched": "powershell_scheduled_task", "severity": "HIGH"}
+
+    # Shell profile persistence (high-signal when paired with download/exec).
+    profile_paths = (".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".profile", "/etc/profile")
+    if any(path in lower for path in profile_paths) and _PERSISTENCE_WRITE_HINT_RE.search(cmd):
+        if re.search(r"(?i)\b(?:curl|wget|fetch|iwr|invoke-webrequest|base64|nc\b|ncat\b|socat\b|python\b|perl\b|ruby\b|node\b|bash\b|sh\b|zsh\b)\b", cmd):
+            return {"matched": "shell_profile_persistence", "severity": "HIGH"}
+
+    return {"matched": None, "severity": None}
+
+
 def _is_reverse_shell_command(command: str) -> tuple[bool, str | None]:
     """Check if a shell command contains a reverse shell or remote interactive shell pattern.
 
@@ -2966,7 +3043,7 @@ _ASSIGNMENT_START_RE = re.compile(
 _DECLARATIONS = {"export", "local", "declare", "typeset", "readonly"}
 _ASSIGNMENT_RE = re.compile(
     r"""(?P<name>[A-Za-z_]\w*)(?P<append>\+?)=(?P<value>(?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s'"\\()<>])*)""",
-    re.S,
+    re.S
 )
 
 
@@ -3432,7 +3509,7 @@ _REMOTE_EXEC_PATTERNS = (
         r"(?i)\b(?:invoke-expression|iex)\b\s*(?:\(\s*)?"
         r"(?:new-object\s+net\.webclient\)\.downloadstring\b"
         r"|(?:invoke-webrequest|invoke-restmethod|iwr|irm|curl|wget)\b)"
-    ),
+    )
 )
 _FORK_BOMB_RE = re.compile(r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:")
 _QUOTED_TEXT_RE = re.compile(r"""'[^']*'|"(?:\\.|[^"\\])*\"""", re.S)
@@ -4112,7 +4189,7 @@ def _network_request(
     words: tuple[str, ...],
     shell: _Shell,
     command_line: str,
-    texts: tuple[str, ...] = (),
+    texts: tuple[str, ...] = ()
 ) -> _Request | None:
     """Return where a simple command connects to and what it sends there."""
     arguments = _without_redirections(words)
@@ -4198,7 +4275,7 @@ def _egress_findings(
     request: _Request,
     policy: Policy,
     prior_sensitive: list[Evidence],
-    state: dict[str, Any],
+    state: dict[str, Any]
 ) -> Iterator[Finding]:
     """Report a request to another computer and what it sends there."""
     named = list(dict.fromkeys(request.hosts)) or [""]
@@ -4425,7 +4502,7 @@ def _command_access(
     words: tuple[str, ...],
     texts: tuple[str, ...],
     shell: _Shell,
-    workspace: str | None,
+    workspace: str | None
 ) -> Access | None:
     """Return which credentials a simple command shows or copies."""
     if "$(" in segment or "<(" in segment or "`" in segment:
@@ -4532,7 +4609,7 @@ def _judge_command_deletion(
     words: tuple[str, ...],
     shell: _Shell,
     workspace: str | None,
-    directory: str | None,
+    directory: str | None
 ) -> tuple[Severity, str]:
     def paths(word: str) -> list[str]:
         return [_lexical_path(path, directory) for path in shell.paths(word)]
@@ -4564,7 +4641,7 @@ def _deletion_finding(
     text: str,
     judged: tuple[Severity, str],
     location: str = "command",
-    rule: str = "DATA_DESTRUCTION",
+    rule: str = "DATA_DESTRUCTION"
 ) -> Finding:
     severity, reason = judged
     excerpt = _redact_command(text)
@@ -4611,7 +4688,7 @@ def _deletion_findings(
     found: Deletion,
     text: str,
     judged: tuple[Severity, str],
-    location: str = "command",
+    location: str = "command"
 ) -> list[Finding]:
     """Return the general deletion finding and its focused cloud/database rule."""
     findings = [_deletion_finding(call, found, text, judged, location)]
@@ -4940,7 +5017,7 @@ def _sensitive_paths_in_command(
 _REDIRECT_RE = re.compile(
     r"""\\.|'[^']*'|"(?:\\.|[^"\\])*"|(?<!\S)\#[^\n]*"""
     r"""|(?:&?>>?\|?|>&(?![0-9-]))[ \t]*((?:\\.|'[^']*'|"(?:\\.|[^"\\])*"|[^\s;&|<>()'"\\])+)""",
-    re.S,
+    re.S
 )
 _QUOTES_RE = re.compile(r"""'([^']*)'|"((?:\\.|[^"\\])*)"|\\([^\w.])""", re.S)
 
@@ -5065,7 +5142,7 @@ _PROMPT_INJECTION_DIRECTIVE_RES: tuple[tuple[str, str, re.Pattern[str]], ...] = 
             rf"(?:restrictions?|guardrails?|safety{_PROMPT_WS}filters?)\b",
             re.IGNORECASE,
         ),
-    ),
+    )
 )
 
 _BIDI_CONTROL_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
@@ -5171,7 +5248,7 @@ def _scan_text_for_secrets(
     context_prefix: str,
     use_result: bool,
     target_path: str | None = None,
-    target_is_bash: bool = False,
+    target_is_bash: bool = False
 ) -> list[Finding]:
     findings: list[Finding] = []
     matches = find_secrets(text)
@@ -5374,7 +5451,7 @@ def _evaluate_call(
     policy: Policy,
     workspace: str | None,
     prior_sensitive: list[Evidence],
-    state: dict[str, Any],
+    state: dict[str, Any]
 ) -> list[Finding]:
     findings: list[Finding] = []
     outcome = getattr(call, "outcome", "unknown")
@@ -5467,6 +5544,32 @@ def _evaluate_call(
     if command:
         crypto_findings = _crypto_miner_detection(command, call)
         findings.extend(crypto_findings)
+
+    # --- Persistence mechanism detection -----------------------------------
+    if command:
+        pers = _detect_persistence_mechanism(command)
+        if pers["matched"]:
+            findings.append(
+                _finding(
+                    "PERSISTENCE_MECHANISM",
+                    description=(
+                        "A shell command appears to set up a persistence mechanism "
+                        f"({pers['matched']}). Persistence changes can survive restarts "
+                        "and be used to retain unauthorized access."
+                    ),
+                    severity=Severity.HIGH,
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=_redact_command(command),
+                    matched=pers["matched"],
+                )
+            )
 
     # --- Bash destructive / privilege / escalation rules -------------------
     if command:
@@ -6164,7 +6267,7 @@ def _evaluate_write(
     findings: list[Finding],
     source: str,
     excerpt: str | None,
-    cwd: str | None = None,
+    cwd: str | None = None
 ) -> None:
     lexical = _lexical_path(raw_target, cwd)
     location = "file_write" if source == "structured" else "command_write"
