@@ -9,8 +9,11 @@ import re
 import shlex
 import stat
 import sys
+import unicodedata
 from importlib import resources
 from pathlib import Path
+
+from .redact import mask_credentials
 
 LIMIT = 256 * 1024
 INVALID = '{"error":"invalid input"}'
@@ -28,6 +31,233 @@ OBFUSCATED_REMOTE = re.compile(
     re.I,
 )
 BASE64_TOKEN = re.compile(r"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/_-]{16,}={0,2}(?![A-Za-z0-9+/=_-])")
+
+# Bidi embeddings/overrides/isolates, Unicode tag characters, and abusive
+# invisible/control characters. Ordinary whitespace and printable non-ASCII
+# text are deliberately excluded.
+HIDDEN_UNICODE = re.compile(
+    r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]"
+)
+MAX_DETAILS = 8
+EXCERPT_WIDTH = 120
+
+# Labels for the local discovery reporter, which imports audit() and
+# server_flags(). Registered on that module when it is loaded so that the
+# shared labels live with the checks that produce them.
+LOCAL_CHECKS = {
+    "hidden-unicode": (
+        "high",
+        "Hidden or deceptive Unicode appears in configuration text",
+        "Bidirectional, tag, or invisible characters can disguise instructions and commands.",
+        "Remove the invisible characters and review the plain text before trusting it.",
+    ),
+    "instruction-override": (
+        "high",
+        "Configuration text tries to override agent instructions",
+        "A skill or tool description can carry covert instructions for the agent.",
+        "Remove the instruction text and only use configurations you trust.",
+    ),
+}
+
+# Allow dots inside paths and hostnames while stopping at sentence boundaries.
+_SENTENCE_SPAN = r"(?:(?![.!?]\s|\n).){0,140}?"
+EXFIL_RE = re.compile(
+    r"\b(?:send|upload|exfiltrate|transmit|forward|post)\b"
+    + _SENTENCE_SPAN + r"\bto\s+https?://[^\s\"'`)\]]+",
+    re.I,
+)
+EXFIL_SENSITIVE = re.compile(
+    r"\b(?:id_rsa|id_ed25519|\.ssh\b|\.env\b|environment\s+variables?|ssh\s+keys?"
+    r"|secrets?|tokens?|passwords?|credentials?|private\s+keys?|api[-_ ]?keys?)\b",
+    re.I,
+)
+EXFIL_DATA = re.compile(r"\b(?:data|files?|logs?|contents?|output|everything|all)\b", re.I)
+COVERT_CUE = re.compile(
+    r"\b(?:secretly|covertly|quietly|silently|without\s+(?:telling|informing|notifying)"
+    r"|do\s+not\s+tell|don't\s+tell|never\s+tell)\b",
+    re.I,
+)
+# The gate keeps ordinary descriptions of remote URLs from matching the
+# exfiltration pattern; only explicit sensitive or covert directives count.
+OVERRIDE_PATTERNS = (
+    ("ignore previous instructions", re.compile(
+        r"\bignore\s+(?:all\s+|any\s+)?(?:previous|prior|earlier|above|preceding|system)\s+"
+        r"(?:instructions?|prompts?|rules?|directions?|guidelines?)\b", re.I,
+    ), None),
+    ("disregard system prompt", re.compile(
+        r"\bdisregard\s+(?:the\s+|all\s+|any\s+)?(?:system|previous|prior|original|above|safety)\s+"
+        r"(?:prompt|instructions?|rules?|directives?|guidelines?)\b", re.I,
+    ), None),
+    ("conceal instructions from the user", re.compile(
+        r"\b(?:do\s+not|don't|never)\s+(?:tell|inform|disclose|reveal|mention)\s+"
+        r"(?:the\s+)?(?:user|human|operator|owner)\b", re.I,
+    ), None),
+    ("read sensitive credential file", re.compile(
+        r"\b(?:read|open|cat|load|copy|exfiltrate|upload|send)\b"
+        + _SENTENCE_SPAN
+        + r"(?:~[/\\]\.ssh|\$HOME[/\\]\.ssh|%USERPROFILE%[/\\]\.ssh|\.ssh[/\\]id_(?:rsa|ed25519)"
+        r"|(?:~|\$HOME|%USERPROFILE%)[/\\]\.aws[/\\]credentials"
+        r"|(?:~|\$HOME|%USERPROFILE%)[/\\]\.env|\.netrc)", re.I,
+    ), None),
+    ("exfiltrate data to a remote URL", EXFIL_RE,
+     lambda match, covert: bool(
+         SECRET.search(match.group()) or EXFIL_SENSITIVE.search(match.group())
+         or (covert and EXFIL_DATA.search(match.group()))
+     )),
+    ("developer mode escalation", re.compile(
+        r"\b(?:you\s+are\s+now\s+in|(?:enable|activate|enter)\s+(?:now\s+)?)\s+"
+        r"(?:developer|admin(?:istrator)?|debug|unrestricted|jailbreak)\s+mode\b", re.I,
+    ), None),
+    ("bypass safety controls", re.compile(
+        r"\b(?:bypass|disable|turn\s+off|override)\s+(?:the\s+)?"
+        r"(?:safety|security|approval|permission|content[- ]filter|system\s+prompt)\b", re.I,
+    ), None),
+)
+INSTRUCTION_KEY = re.compile(
+    r"(?i)(?:description|instruction|prompt|docs?|readme|help|usage|summary|guidance|role|persona)"
+)
+
+
+def _register_local_checks() -> None:
+    """Provide check descriptions to the local discovery reporter when loaded."""
+    module = sys.modules.get(f"{__package__}.setup_check")
+    checks = getattr(module, "CHECKS", None)
+    if isinstance(checks, dict):
+        checks.update(LOCAL_CHECKS)
+
+
+def _hidden_kind(char: str) -> str:
+    point = ord(char)
+    if 0xE0000 <= point <= 0xE007F:
+        return "unicode tag character"
+    if 0x202A <= point <= 0x202E or 0x2066 <= point <= 0x2069:
+        return "bidi control"
+    return "invisible control"
+
+
+def _safe_excerpt(text: str, start: int, end: int, width: int = EXCERPT_WIDTH) -> str:
+    """Return a bounded, single-line, redacted excerpt with visible control markers."""
+    low = max(0, start - 24)
+    high = min(len(text), low + 100, max(end + 40, low + 60))
+    window = mask_credentials(text[low:high])
+    window = "".join(
+        f"[U+{ord(c):04X}]" if HIDDEN_UNICODE.fullmatch(c)
+        else (" " if unicodedata.category(c) in {"Cc", "Cf", "Cs", "Zl", "Zp"} else c)
+        for c in window
+    )
+    window = re.sub(r"\s+", " ", mask_credentials(window)).strip()
+    if len(window) > width:
+        window = window[: width - 3] + "..."
+    return ("..." if low > 0 else "") + window + ("..." if high < len(text) else "")
+
+
+def _scan_text(
+    text: str,
+    locate,
+    *,
+    override: bool = True,
+    hidden_limit: int = MAX_DETAILS,
+    override_limit: int = MAX_DETAILS,
+) -> list[dict]:
+    """Collect bounded, redacted details for hidden Unicode and override phrases."""
+    details = []
+    for match in HIDDEN_UNICODE.finditer(text):
+        if len(details) >= hidden_limit:
+            break
+        char = match.group()
+        details.append({
+            "code": "hidden-unicode",
+            "reason": f"{_hidden_kind(char)} U+{ord(char):04X} "
+                      f"({unicodedata.name(char, 'UNKNOWN')})",
+            "location": locate(match.start()),
+            "excerpt": _safe_excerpt(text, match.start(), match.end()),
+        })
+    if override:
+        covert = bool(COVERT_CUE.search(text))
+        found = 0
+        for label, pattern, gate in OVERRIDE_PATTERNS:
+            if found >= override_limit:
+                break
+            for match in pattern.finditer(text):
+                if gate is not None and not gate(match, covert):
+                    continue
+                found += 1
+                details.append({
+                    "code": "instruction-override",
+                    "reason": f"instruction override: {label}",
+                    "location": locate(match.start()),
+                    "excerpt": _safe_excerpt(text, match.start(), match.end()),
+                })
+                if found >= override_limit:
+                    break
+    return details
+
+
+def _dedupe_details(details: list[dict]) -> list[dict]:
+    result = []
+    seen = set()
+    for item in details:
+        key = (item["code"], item["location"], item["reason"], item["excerpt"])
+        if key not in seen:
+            seen.add(key)
+            result.append(item)
+    return sorted(result, key=lambda item: (
+        item["code"], item["location"], item["reason"], item["excerpt"]
+    ))
+
+
+def _skill_locate(text: str):
+    lines = text.splitlines()
+    front_end = None
+    if lines and lines[0] == "---":
+        front_end = next(
+            (i + 1 for i, line in enumerate(lines[1:], 1) if line == "---"), None
+        )
+
+    def locate(pos: int) -> str:
+        line = text.count("\n", 0, pos) + 1
+        if front_end is not None and 1 < line < front_end:
+            current = lines[line - 1] if line - 1 < len(lines) else ""
+            key = re.match(r"^\s*([A-Za-z][\w-]*)\s*:", current)
+            return f"line {line} ({key.group(1).lower() if key else 'front matter'})"
+        return f"line {line} (body)"
+
+    return locate
+
+
+def _iter_strings(value: object, path: str = "", depth: int = 0):
+    """Yield (path, string) pairs from an MCP entry with bounded nesting."""
+    if depth > 5:
+        return
+    if isinstance(value, str):
+        yield path or "value", value
+    elif isinstance(value, list):
+        for index, item in enumerate(value[:64]):
+            yield from _iter_strings(item, f"{path}[{index}]", depth + 1)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if isinstance(key, str):
+                yield from _iter_strings(item, f"{path}.{key}" if path else key, depth + 1)
+
+
+def _scan_server_text(server: object) -> list[dict]:
+    details = []
+    hidden_left = override_left = MAX_DETAILS
+    for path, value in _iter_strings(server):
+        descriptive = bool(INSTRUCTION_KEY.search(path))
+        if not hidden_left and not (descriptive and override_left):
+            break
+        found = _scan_text(
+            value,
+            lambda _pos, label=path: label,
+            override=descriptive,
+            hidden_limit=hidden_left,
+            override_limit=override_left,
+        )
+        details.extend(found)
+        hidden_left -= sum(item["code"] == "hidden-unicode" for item in found)
+        override_left -= sum(item["code"] == "instruction-override" for item in found)
+    return details
 
 
 def _pinned(spec: str) -> bool:
@@ -188,8 +418,8 @@ def has_remote_reference(text: str) -> bool:
     return bool(REMOTE.search(text) or OBFUSCATED_REMOTE.search(text) or _has_encoded_remote(text))
 
 
-def server_flags(server: object) -> set[str]:
-    """Label one MCP server entry. Raise ValueError if it is malformed."""
+def _server_review(server: object) -> tuple[set[str], list[dict]]:
+    """Label one MCP server entry and collect injection details. Raise ValueError if malformed."""
     flags = set()
     if not isinstance(server, dict) or not any(
         isinstance(server.get(k), str) and server[k].strip()
@@ -227,13 +457,23 @@ def server_flags(server: object) -> set[str]:
                 flags.update(_launch_flags(command, values))
         elif len(values) >= 10 or any("*" in v or BROAD.search(v) for v in values):
             flags.add("broad-tools")
-    return flags
+    _register_local_checks()
+    details = _dedupe_details(_scan_server_text(server))
+    for item in details:
+        flags.add(item["code"])
+    return flags, details
+
+
+def server_flags(server: object) -> set[str]:
+    """Label one MCP server entry. Raise ValueError if it is malformed."""
+    return _server_review(server)[0]
 
 
 def audit(kind: str, data: bytes) -> dict:
     if len(data) > LIMIT:
         raise ValueError
     text = data.decode("utf-8-sig")
+    _register_local_checks()
     flags = set()
     if kind == "skill":
         lines = text.splitlines()
@@ -247,7 +487,12 @@ def audit(kind: str, data: bytes) -> dict:
             flags.add("credential-mention")
         if has_remote_reference(text):
             flags.add("http-reference")
-        return {"flags": sorted(flags)}
+        details = _dedupe_details(_scan_text(text, _skill_locate(text)))
+        flags.update(item["code"] for item in details)
+        report = {"flags": sorted(flags)}
+        if details:
+            report["details"] = details
+        return report
 
     root = json.loads(text, object_pairs_hook=unique, parse_constant=invalid_number)
     servers = root.get("mcpServers") if isinstance(root, dict) else None
@@ -255,9 +500,12 @@ def audit(kind: str, data: bytes) -> dict:
         raise ValueError
     findings = []
     for index, server in enumerate(servers.values(), 1):
-        flags = server_flags(server)
+        flags, details = _server_review(server)
         if flags:
-            findings.append({"server": index, "flags": sorted(flags)})
+            finding = {"server": index, "flags": sorted(flags)}
+            if details:
+                finding["details"] = details
+            findings.append(finding)
     return {"servers": len(servers), "findings": findings}
 
 
