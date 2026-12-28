@@ -501,15 +501,9 @@ RULES: tuple[RuleInfo, ...] = (
         "Cryptominer execution detected in shell commands",
         "resource-hijack",
         Severity.HIGH,
-        "A shell command appears to run a known cryptominer binary, connect to a "
-        "miner pool via a stratum endpoint, or fetch and execute a miner via "
-        "download-and-run patterns.",
-        "Kill the miner process, check command history for persistence, rotate credentials, and check compute bills for unusual activity. "
-        "Clear remediation: kill the process and remove persistence entries.",
-        "Known miner binaries may be renamed or obfuscated. Novel miners or "
-        "miner-related scripts that do not match known binary names or stratum "
-        "patterns will not be detected. Download-and-run patterns only catch "
-        "curl/wget of known miner names followed by chmod+exec.",
+        "A shell command appears to run a known cryptominer binary, connect to a miner pool via a stratum endpoint, or fetch and execute a miner via download-and-run patterns.",
+        "Kill the miner process, check command history for persistence, rotate credentials, and check compute bills for unusual activity.",
+        "Clear remediation: kill the process and remove persistence entries. Known miner binaries may be renamed or obfuscated. Novel miner-related scripts that do not match known binary names or stratum patterns will not be detected. Download-and-run patterns only catch curl/wget of known miner names followed by chmod+exec.",
     ),
 )
 
