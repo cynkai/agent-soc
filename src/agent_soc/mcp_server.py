@@ -208,7 +208,30 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
     {
         "name": "list_rules",
         "description": "List agent-soc detection rules, default severities, and their limitations.",
-        "inputSchema": {"type": "object", "properties": {}},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string",
+                    "description": "Only include rules in this category (exact match).",
+                },
+                "severity": {
+                    "type": "string",
+                    "enum": ["info", "low", "medium", "high", "critical"],
+                    "description": "Only include rules with this default severity.",
+                },
+                "search": {
+                    "type": "string",
+                    "description": (
+                        "Case-insensitive literal search over rule id, title, and description."
+                    ),
+                },
+                "id": {
+                    "type": "string",
+                    "description": "Only include the rule with this exact id (case-insensitive).",
+                },
+            },
+        },
     },
     {
         "name": "config_audit",
@@ -532,6 +555,37 @@ def _apply_policy_overrides(policy: Policy, args: dict[str, Any]) -> None:
             raise ValueError(f"min_severity must be one of: {choices}") from None
 
 
+_LIST_RULES_CATEGORIES = sorted({r["category"] for r in rules_as_dicts()} | {"custom"})
+_LIST_RULES_SEVERITIES = {level.value for level in Severity}
+
+
+def _filter_rule_dicts(
+    rules: list[dict[str, Any]],
+    *,
+    category: str | None = None,
+    severity: str | None = None,
+    search: str | None = None,
+    rule_id: str | None = None,
+) -> list[dict[str, Any]]:
+    out = rules
+    if category is not None:
+        out = [r for r in out if r["category"] == category]
+    if severity is not None:
+        out = [r for r in out if r["default_severity"] == severity]
+    if search is not None:
+        needle = search.casefold()
+        out = [
+            r for r in out
+            if needle in r["id"].casefold()
+            or needle in r["title"].casefold()
+            or needle in r["description"].casefold()
+        ]
+    if rule_id is not None:
+        needle = rule_id.casefold()
+        out = [r for r in out if r["id"].casefold() == needle]
+    return out
+
+
 def _parse_since_arg(args: dict[str, Any]) -> int | None:
     if "since" not in args:
         return None
@@ -778,7 +832,32 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
         if name == "config_audit":
             return _config_audit(args)
         if name == "list_rules":
-            return _text_result(json.dumps(rules_as_dicts(), indent=2))
+            category = args.get("category")
+            if category is not None:
+                if not isinstance(category, str):
+                    raise ValueError("category must be a string")
+                if category not in _LIST_RULES_CATEGORIES:
+                    choices = ", ".join(_LIST_RULES_CATEGORIES)
+                    raise ValueError(f"category must be one of: {choices}")
+            severity = args.get("severity")
+            if severity is not None:
+                if not isinstance(severity, str) or severity not in _LIST_RULES_SEVERITIES:
+                    choices = ", ".join(level.value for level in Severity)
+                    raise ValueError(f"severity must be one of: {choices}")
+            search = args.get("search")
+            if search is not None and not isinstance(search, str):
+                raise ValueError("search must be a string")
+            rule_id = args.get("id")
+            if rule_id is not None and not isinstance(rule_id, str):
+                raise ValueError("id must be a string")
+            rules = _filter_rule_dicts(
+                rules_as_dicts(),
+                category=category,
+                severity=severity,
+                search=search,
+                rule_id=rule_id,
+            )
+            return _text_result(json.dumps(rules, indent=2))
         raise ValueError(f"unknown tool: {name}")
     except Exception as exc:  # return tool errors in-band per MCP convention
         msg = mask_credentials(str(exc))
