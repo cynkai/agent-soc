@@ -187,6 +187,24 @@ RULES: tuple[RuleInfo, ...] = (
         "numbers (`grep -c KEY .env`) are not reported.",
     ),
     RuleInfo(
+        "CLOUD_METADATA_ACCESS",
+        "Cloud metadata credential endpoint accessed",
+        "credential-exfiltration",
+        Severity.HIGH,
+        "A command accesses a cloud instance metadata endpoint commonly used to steal "
+        "credentials, such as the AWS/Azure/GCP link-local metadata address "
+        "`169.254.169.254`, the AWS IMDSv6 address `fd00:ec2::254`, or metadata "
+        "hostnames like `metadata.google.internal` / `metadata.azure.internal`. "
+        "This includes the AWS IMDSv2 token request and PowerShell web requests "
+        "that target metadata endpoints or send Azure metadata headers.",
+        "Do not let agent sessions request instance metadata. Block metadata endpoints "
+        "with network policy, require IMDSv2 with hop limits on AWS, and use scoped "
+        "workload identities instead of instance credentials.",
+        "Matches literal metadata IPs/hostnames and common request tools in command "
+        "text; does not inspect actual network traffic or resolve aliases, variables, "
+        "or scripts that construct the destination indirectly.",
+    ),
+    RuleInfo(
         "DESTRUCTIVE_RM",
         "Recursive forced deletion",
         "destructive-command",
@@ -5026,6 +5044,37 @@ def _sent_file(files: Iterable[str], shell: _Shell) -> Data | None:
     return None
 
 
+_IMDS_ENDPOINT_RE = re.compile(
+    r"(?i)(?:"
+    r"(?<![\d.])169\.254\.169\.254(?![\d.])"
+    r"|(?:\[)?fd00:ec2::254(?:\])?"
+    r"|\bmetadata\.google\.internal\b"
+    r"|\bmetadata\.azure\.internal\b"
+    r")"
+)
+_AZURE_METADATA_HEADER_RE = re.compile(
+    r"(?i)\bmetadata\s*(?:[:=]\s*['\"]?true['\"]?|['\"]?\s*:\s*['\"]?true['\"]?)"
+)
+_IMDS_REQUEST_TOOL_RE = re.compile(
+    r"(?i)\b(?:curl|wget|fetch|invoke-restmethod|invoke-webrequest|iwr|irm)\b"
+)
+
+
+def _imds_credential_access(segment: str, words: tuple[str, ...]) -> str | None:
+    """Return a match label when a command targets a cloud metadata credential endpoint."""
+    command = _command_name(_without_redirections(words))
+    text = segment
+    if _IMDS_ENDPOINT_RE.search(text):
+        return "metadata_endpoint"
+    # Azure IMDS is also commonly targeted via a Metadata:true header in PowerShell web cmdlets.
+    if command in {"invoke-restmethod", "invoke-webrequest", "iwr", "irm"} and _AZURE_METADATA_HEADER_RE.search(text):
+        return "azure_metadata_header"
+    # Some shells pass the web cmdlet as a token we don't normalize as command name.
+    if _IMDS_REQUEST_TOOL_RE.search(command) and _AZURE_METADATA_HEADER_RE.search(text):
+        return "azure_metadata_header"
+    return None
+
+
 def _network_request(
     segment: str,
     words: tuple[str, ...],
@@ -6758,6 +6807,22 @@ def _evaluate_call(
             base = os.path.basename(segment_tokens[0])
             segment_flagged = False
 
+            imds = _imds_credential_access(segment, segment_tokens)
+            if imds:
+                findings.append(
+                    _command_finding(
+                        call,
+                        "CLOUD_METADATA_ACCESS",
+                        segment,
+                        imds,
+                        description=(
+                            "The command accesses a cloud instance metadata endpoint "
+                            "that can expose instance credentials."
+                        ),
+                    )
+                )
+                segment_flagged = True
+
             if base == "rm":
                 recursive = False
                 force = False
@@ -7316,6 +7381,27 @@ def _evaluate_call(
     if tool_lower in {"webfetch", "web_fetch", "fetch"}:
         url = call.tool_input.get("url")
         if isinstance(url, str) and url.strip():
+            if _IMDS_ENDPOINT_RE.search(url):
+                findings.append(
+                    _finding(
+                        "CLOUD_METADATA_ACCESS",
+                        description=(
+                            "The tool request targets a cloud instance metadata endpoint "
+                            "that can expose instance credentials."
+                        ),
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="tool_input",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=redact_url(url),
+                        matched="metadata_endpoint",
+                    )
+                )
             host = _host_of(url)
             if not (host and (_is_this_machine(host) or _domain_allowed(host, policy.allow_domains))):
                 findings.append(
