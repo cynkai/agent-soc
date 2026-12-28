@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from agent_soc.cli import EXIT_ERROR, EXIT_OK, main
@@ -295,6 +296,52 @@ def test_html_report_copy_summary_escapes_finding_content() -> None:
     html = report_to_html(report)
     assert "- ASOC-CUSTOM-1 | &lt;script&gt;alert(1)&lt;/script&gt; | high | Fix &lt;b&gt;now&lt;/b&gt; &amp; don&#x27;t" in html
     assert "<script>alert(1)</script>" not in html
+
+
+def _embedded_report_json(html_text: str) -> dict:
+    match = re.search(
+        r'<script type="application/json" id="report-json-data">(.*?)</script>',
+        html_text,
+        re.DOTALL,
+    )
+    assert match is not None
+    return json.loads(match.group(1))
+
+
+def test_html_report_includes_download_json_button_and_payload() -> None:
+    report = _minimal_report()
+    html = report_to_html(report)
+    assert 'id="download-json-btn"' in html
+    assert "Download JSON" in html
+    assert 'id="report-json-data"' in html
+    # client-side Blob download wired up inline
+    assert "new Blob(" in html
+    assert "application/json" in html
+    assert "URL.createObjectURL" in html
+    assert "agent-soc-report.json" in html
+    # embedded payload round-trips to the report data
+    assert _embedded_report_json(html) == report
+
+
+def test_html_report_download_json_payload_escapes_script_breakout() -> None:
+    report = _minimal_report(warnings=["</script><script>alert(1)</script> & <b>"])
+    report["findings"] = [
+        {
+            "id": "ASOC-0001",
+            "rule": "ASOC-CUSTOM-1",
+            "title": "</script><script>alert('xss')</script>",
+            "severity": "high",
+            "evidence": {"excerpt": "</script><script>alert(1)</script>"},
+        }
+    ]
+    html = report_to_html(report)
+    # raw breakout markup must not appear anywhere, including the payload
+    assert "</script><script>alert(1)</script>" not in html
+    assert "</script><script>alert('xss')</script>" not in html
+    assert "<script>alert(1)</script>" not in html
+    # payload is escaped yet still parses back to the original report data
+    assert "\\u003c/script\\u003e" in html
+    assert _embedded_report_json(html) == report
 
 
 def test_html_report_copy_summary_limits_top_findings_to_ten() -> None:

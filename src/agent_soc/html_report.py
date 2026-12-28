@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 from typing import Any
 
 from .report import RULES, _findings_by_rule_rows
@@ -268,12 +269,36 @@ def _summary_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _render_copy_summary(report: dict[str, Any]) -> str:
-    """Render the inline copy-summary button plus the hidden Markdown source."""
+def _report_json_data(report: dict[str, Any]) -> str:
+    """Serialize the report for embedding in a JSON data block.
+
+    Escape ``<``, ``>`` and ``&`` as ``\\uXXXX`` so report content cannot
+    break out of the enclosing ``<script type="application/json">`` element
+    (e.g. via a literal ``</script>`` in a finding). JSON parsers decode
+    these escapes back to the original characters.
+    """
+    payload = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True, default=str)
+    return (
+        payload.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _render_report_actions(report: dict[str, Any]) -> str:
+    """Render the copy/download buttons plus their hidden data sources."""
     markdown = _summary_markdown(report)
-    button = '<div class="copy-bar"><button id="copy-summary-btn" type="button" class="copy-btn">Copy summary</button></div>'
+    buttons = (
+        '<div class="copy-bar">'
+        '<button id="copy-summary-btn" type="button" class="copy-btn">Copy summary</button>'
+        '<button id="download-json-btn" type="button" class="copy-btn">Download JSON</button>'
+        "</div>"
+    )
     source = f'<pre id="copy-summary-source" class="muted" hidden>{_esc(markdown)}</pre>'
-    return "\n".join([button, source])
+    data = f'<script type="application/json" id="report-json-data">{_report_json_data(report)}</script>'
+    return "\n".join([buttons, source, data])
 
 
 _CSS = """
@@ -338,7 +363,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .related ul { margin: 8px 0; padding-left: 20px; }
 .related li { margin: 10px 0; }
 #no-filter-matches { margin-top: 12px; }
-.copy-bar { margin: 0 0 16px; }
+.copy-bar { margin: 0 0 16px; display: flex; flex-wrap: wrap; gap: 8px; }
 .copy-btn { padding: 6px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; font: inherit; }
 .copy-btn:hover { border-color: var(--link); }
 .copy-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
@@ -440,6 +465,23 @@ _JS = """
   }
   btn.addEventListener('click', copy);
 }());
+
+(function () {
+  var btn = document.getElementById('download-json-btn');
+  var source = document.getElementById('report-json-data');
+  if (!btn || !source) return;
+  btn.addEventListener('click', function () {
+    var blob = new Blob([source.textContent || '{}'], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'agent-soc-report.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    window.setTimeout(function () { URL.revokeObjectURL(url); }, 0);
+  });
+}());
 """
 
 
@@ -468,7 +510,7 @@ def report_to_html(report: dict[str, Any]) -> str:
         f"<p class='meta'>Generated {_esc(generated_at)} &middot; {_esc(name)} {_esc(version)} &middot; schema {_esc(schema_version)}</p>",
         "<p class='notice'>Local-only audit of recorded agent transcripts. Excerpts are masked; findings are evidence indicators, not proof of compromise.</p>",
         "</header>",
-        _render_copy_summary(report),
+        _render_report_actions(report),
         _render_summary(report),
         _render_warnings(report),
         _render_findings_by_rule(report),
