@@ -12,6 +12,7 @@ import sys
 import unicodedata
 from importlib import resources
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .redact import mask_credentials
 
@@ -56,6 +57,18 @@ LOCAL_CHECKS = {
         "Configuration text tries to override agent instructions",
         "A skill or tool description can carry covert instructions for the agent.",
         "Remove the instruction text and only use configurations you trust.",
+    ),
+    "public-bind": (
+        "high",
+        "MCP server is exposed on a public network interface",
+        "Binding to 0.0.0.0, ::, or INADDR_ANY can make a local MCP service reachable from other machines.",
+        "Bind to loopback (127.0.0.1 or localhost) unless remote access is intentional and protected.",
+    ),
+    "insecure-endpoint": (
+        "high",
+        "Remote MCP endpoint uses cleartext HTTP",
+        "An http:// endpoint outside localhost sends MCP traffic without TLS protection.",
+        "Use https:// for remote endpoints, or keep the endpoint local to loopback.",
     ),
 }
 
@@ -393,6 +406,82 @@ def invalid_number(_):
     raise ValueError
 
 
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "0:0:0:0:0:0:0:1"}
+BIND_ALL_HOSTS = {"0.0.0.0", "::", "0:0:0:0:0:0:0:0"}
+PUBLIC_BIND_RE = re.compile(
+    r"(?<![0-9.])0\.0\.0\.0(?![0-9.])"
+    r"|(?<![0-9A-Fa-f:])::(?![0-9A-Fa-f])"
+    r"|\bIN6?ADDR_ANY(?:_INIT)?\b"
+)
+
+
+def _url_host_parts(url: str) -> tuple[str, str]:
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "", ""
+    return (parts.scheme or "").lower(), (parts.hostname or "").lower()
+
+
+def _endpoint_exposure(url: str) -> set[str]:
+    flags = set()
+    scheme, host = _url_host_parts(url)
+    if not scheme or not host:
+        if PUBLIC_BIND_RE.search(url):
+            flags.add("public-bind")
+        return flags
+    if host in BIND_ALL_HOSTS:
+        flags.add("public-bind")
+    if scheme == "http" and host not in LOOPBACK_HOSTS:
+        flags.add("insecure-endpoint")
+    return flags
+
+
+def _text_exposure(text: str) -> set[str]:
+    if PUBLIC_BIND_RE.search(text):
+        return {"public-bind"}
+    return set()
+
+
+def _exposure_details(path: str, text: str, *, limit: int = MAX_DETAILS) -> list[dict]:
+    details = []
+    for match in PUBLIC_BIND_RE.finditer(text):
+        if len(details) >= limit:
+            break
+        token = match.group()
+        details.append({
+            "code": "public-bind",
+            "reason": f"public bind indicator {token}",
+            "location": path,
+            "excerpt": _safe_excerpt(text, match.start(), match.end()),
+        })
+    return details
+
+
+def _endpoint_exposure_details(path: str, url: str, *, limit: int = MAX_DETAILS) -> list[dict]:
+    details = []
+    scheme, host = _url_host_parts(url)
+    if scheme == "http" and host and host not in LOOPBACK_HOSTS and len(details) < limit:
+        details.append({
+            "code": "insecure-endpoint",
+            "reason": "cleartext HTTP endpoint outside loopback",
+            "location": path,
+            "excerpt": _safe_excerpt(url, 0, min(len(url), 80)),
+        })
+    if host in BIND_ALL_HOSTS and len(details) < limit:
+        match = PUBLIC_BIND_RE.search(url)
+        start, end = (match.start(), match.end()) if match else (0, min(len(url), len(host)))
+        details.append({
+            "code": "public-bind",
+            "reason": f"public bind indicator {host}",
+            "location": path,
+            "excerpt": _safe_excerpt(url, start, end),
+        })
+    elif not host and PUBLIC_BIND_RE.search(url) and len(details) < limit:
+        details.extend(_exposure_details(path, url, limit=limit - len(details)))
+    return details
+
+
 def _has_encoded_remote(text: str) -> bool:
     # Bounded scan for base64/base64url tokens that decode to an http(s) URL.
     seen = 0
@@ -421,6 +510,7 @@ def has_remote_reference(text: str) -> bool:
 def _server_review(server: object) -> tuple[set[str], list[dict]]:
     """Label one MCP server entry and collect injection details. Raise ValueError if malformed."""
     flags = set()
+    details = []
     if not isinstance(server, dict) or not any(
         isinstance(server.get(k), str) and server[k].strip()
         for k in ("command", "url", "serverUrl")
@@ -430,11 +520,15 @@ def _server_review(server: object) -> tuple[set[str], list[dict]]:
     if isinstance(command, str):
         if has_remote_reference(command):
             flags.add("http-reference")
+        flags.update(_text_exposure(command))
+        details.extend(_exposure_details("command", command, limit=MAX_DETAILS))
     for key in ("url", "serverUrl"):
         if key in server:
             if not isinstance(server[key], str) or not server[key].strip():
                 raise ValueError
             flags.add("endpoint")
+            flags.update(_endpoint_exposure(server[key]))
+            details.extend(_endpoint_exposure_details(key, server[key], limit=MAX_DETAILS))
     for key in ("env", "headers"):
         mapping = server.get(key, {})
         if not isinstance(mapping, dict):
@@ -453,12 +547,16 @@ def _server_review(server: object) -> tuple[set[str], list[dict]]:
                 flags.add("http-reference")
             if any(SECRET.search(v) for v in values):
                 flags.add("credential-argument")
+            for index, value in enumerate(values):
+                flags.update(_text_exposure(value))
+                details.extend(_exposure_details(f"args[{index}]", value, limit=MAX_DETAILS))
             if isinstance(command, str):
                 flags.update(_launch_flags(command, values))
         elif len(values) >= 10 or any("*" in v or BROAD.search(v) for v in values):
             flags.add("broad-tools")
     _register_local_checks()
-    details = _dedupe_details(_scan_server_text(server))
+    details.extend(_scan_server_text(server))
+    details = _dedupe_details(details)[:MAX_DETAILS * 2]
     for item in details:
         flags.add(item["code"])
     return flags, details
