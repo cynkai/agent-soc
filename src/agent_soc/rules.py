@@ -223,6 +223,25 @@ RULES: tuple[RuleInfo, ...] = (
         "non-secret resources.",
     ),
     RuleInfo(
+        "CLOUD_CREDENTIAL_HARVEST",
+        "Cloud CLI credential or token harvest command",
+        "credential-exfiltration",
+        Severity.HIGH,
+        "A command directly prints or dumps cloud credentials or access tokens, such as "
+        "`aws configure get aws_secret_access_key` / `aws_access_key_id` / `aws_session_token`, "
+        "`aws sts get-session-token`, `aws ssm get-parameter --with-decryption`, "
+        "`aws secretsmanager get-secret-value`, `gcloud auth print-access-token` / "
+        "`print-identity-token`, `gcloud secrets versions access`, "
+        "`az account get-access-token`, `az keyvault secret show`, `doctl auth token`, or "
+        "`gh auth token`.",
+        "Confirm the command was intended, avoid printing secrets into logs or transcripts, "
+        "and use scoped short-lived workload identities or secret injection instead of "
+        "dumping raw credentials to stdout.",
+        "Matches literal cloud CLI secret-dump and token-printing commands; does not resolve "
+        "aliases, variables, scripts, or indirect API clients, and does not flag normal "
+        "read-only cloud commands such as `aws s3 ls` or `gcloud projects list`.",
+    ),
+    RuleInfo(
         "DESTRUCTIVE_RM",
         "Recursive forced deletion",
         "destructive-command",
@@ -5160,6 +5179,103 @@ def _kubernetes_secret_access(segment: str, words: tuple[str, ...]) -> str | Non
     return None
 
 
+_AWS_CONFIG_SECRET_KEYS = {
+    "aws_secret_access_key",
+    "aws_access_key_id",
+    "aws_session_token",
+}
+
+
+def _cloud_credential_harvest(segment: str, words: tuple[str, ...]) -> str | None:
+    """Return a match label when a command prints or dumps cloud credentials/tokens."""
+    arguments = [tok.lower() for tok in _without_redirections(words)]
+    if not arguments:
+        return None
+    command = os.path.basename(arguments[0])
+
+    if command == "aws":
+        # Scan positionals in order, skipping option values conservatively.
+        positionals: list[str] = []
+        i = 1
+        while i < len(arguments):
+            tok = arguments[i]
+            if tok == "--":
+                positionals.extend(arguments[i + 1 :])
+                break
+            if tok.startswith("--"):
+                if "=" in tok:
+                    i += 1
+                    continue
+                # Global options that take a value.
+                if tok in {
+                    "--region", "--profile", "--output", "--endpoint-url",
+                    "--ca-bundle", "--cli-read-timeout", "--cli-connect-timeout",
+                    "--cli-binary-format", "--color", "--query", "--duration-seconds",
+                }:
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if tok.startswith("-") and len(tok) == 2:
+                # Unknown short option; skip.
+                i += 1
+                continue
+            positionals.append(tok)
+            i += 1
+
+        if len(positionals) >= 3 and positionals[0] == "configure" and positionals[1] == "get":
+            if positionals[2] in _AWS_CONFIG_SECRET_KEYS:
+                return "aws_configure_get_secret"
+        if len(positionals) >= 2 and positionals[0] == "sts" and positionals[1] == "get-session-token":
+            return "aws_sts_get_session_token"
+        if len(positionals) >= 2 and positionals[0] == "ssm" and positionals[1] in {
+            "get-parameter", "get-parameters", "get-parameters-by-path"
+        }:
+            if "--with-decryption" in arguments:
+                return f"aws_ssm_{positionals[1].replace('-', '_')}_with_decryption"
+        if len(positionals) >= 2 and positionals[0] == "secretsmanager" and positionals[1] in {
+            "get-secret-value", "batch-get-secret-value"
+        }:
+            return f"aws_secretsmanager_{positionals[1].replace('-', '_')}"
+        return None
+
+    if command == "gcloud":
+        if "auth" in arguments and "print-access-token" in arguments:
+            if arguments.index("auth") < arguments.index("print-access-token"):
+                return "gcloud_auth_print_access_token"
+        if "auth" in arguments and "print-identity-token" in arguments:
+            if arguments.index("auth") < arguments.index("print-identity-token"):
+                return "gcloud_auth_print_identity_token"
+        for idx, tok in enumerate(arguments):
+            if tok == "secrets" and idx + 2 < len(arguments):
+                if arguments[idx + 1] == "versions" and arguments[idx + 2] == "access":
+                    return "gcloud_secrets_versions_access"
+        return None
+
+    if command == "az":
+        for idx, tok in enumerate(arguments):
+            if tok == "account" and idx + 1 < len(arguments) and arguments[idx + 1] == "get-access-token":
+                return "az_account_get_access_token"
+            if tok == "keyvault" and idx + 2 < len(arguments):
+                if arguments[idx + 1] == "secret" and arguments[idx + 2] == "show":
+                    return "az_keyvault_secret_show"
+        return None
+
+    if command == "doctl":
+        for idx, tok in enumerate(arguments):
+            if tok == "auth" and idx + 1 < len(arguments) and arguments[idx + 1] == "token":
+                return "doctl_auth_token"
+        return None
+
+    if command == "gh":
+        for idx, tok in enumerate(arguments):
+            if tok == "auth" and idx + 1 < len(arguments) and arguments[idx + 1] == "token":
+                return "gh_auth_token"
+        return None
+
+    return None
+
+
 def _imds_credential_access(segment: str, words: tuple[str, ...]) -> str | None:
     """Return a match label when a command targets a cloud metadata credential endpoint."""
     command = _command_name(_without_redirections(words))
@@ -6934,6 +7050,21 @@ def _evaluate_call(
                         description=(
                             "The command reads Kubernetes secrets or service account "
                             "credentials that can expose cluster tokens or sensitive values."
+                        ),
+                    )
+                )
+                segment_flagged = True
+
+            cloud_harvest = _cloud_credential_harvest(segment, segment_tokens)
+            if cloud_harvest:
+                findings.append(
+                    _command_finding(
+                        call,
+                        "CLOUD_CREDENTIAL_HARVEST",
+                        segment,
+                        cloud_harvest,
+                        description=(
+                            "The command prints or dumps cloud credentials or access tokens."
                         ),
                     )
                 )
