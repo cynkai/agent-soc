@@ -514,6 +514,21 @@ RULES: tuple[RuleInfo, ...] = (
         "Remove the persistence entry (cron/systemd/launchd/task/Run key/profile), inspect what it launches, and rotate affected credentials.",
         "Regex-based on command text; may miss obfuscated variants. Avoids read-only status/list commands, but some admin enablement may be intentional.",
     ),
+    RuleInfo(
+        "SECURITY_TOOL_DISABLEMENT",
+        "Security tool or monitoring disabled",
+        "defense-evasion",
+        Severity.HIGH,
+        "A command disables or tampers with a host security control: a firewall "
+        "(ufw, firewalld, iptables, Windows Firewall), auditing or logging (auditd, "
+        "auditctl), endpoint protection (Windows Defender/Microsoft Defender), or a "
+        "named EDR/monitoring agent (Falcon Sensor, CrowdStrike, SentinelOne).",
+        "Confirm the change was authorized; re-enable the control and review the host "
+        "for signs of compromise or unauthorized access.",
+        "Matches literal, high-signal stop/disable/tamper commands only; status or "
+        "query commands, indirect configuration changes, and renamed or unknown "
+        "security tools are not covered.",
+    ),
 
 )
 
@@ -2651,6 +2666,85 @@ _SYSTEMD_UNIT_PATH_RE = re.compile(r"(?i)/etc/systemd/system/[^\s]*\.(?:service|
 _LAUNCHD_PATH_RE = re.compile(
     r"(?i)(?:/(?:library|system/library)/(?:launchagents|launchdaemons)/|~/library/launchagents/|/users/[^/]+/library/launchagents/)"
 )
+
+# --- Security tool / monitoring disablement ---------------------------------
+
+_SECURITY_TOOL_SERVICES = (
+    r"ufw|firewalld|iptables|ip6tables|nftables|auditd|"
+    r"falcon-sensor|crowdstrike(?:-falcon)?|csfalcon|"
+    r"sentinelone(?:d|agent)?|sentinelagent|carbonblack|cb-defense|"
+    r"mdatp|msmpeng|sophos(?:d|av)?|taniumclient"
+)
+_SYSTEMCTL_DISABLE_SECURITY_RE = re.compile(
+    r"(?i)\bsystemctl\b[^\n;|&]*\b(?:stop|disable|mask|kill)\b[^\n;|&]*\b"
+    r"(?:" + _SECURITY_TOOL_SERVICES + r")(?:\.service)?\b"
+)
+_SYSTEMCTL_DISABLE_SECURITY_RE2 = re.compile(
+    r"(?i)\bsystemctl\b[^\n;|&]*\b"
+    r"(?:" + _SECURITY_TOOL_SERVICES + r")(?:\.service)?\b"
+    r"[^\n;|&]*\b(?:stop|disable|mask|kill)\b"
+)
+_SERVICE_DISABLE_SECURITY_RE = re.compile(
+    r"(?i)\bservice\b\s+(?:" + _SECURITY_TOOL_SERVICES + r")\s+(?:stop|disable)\b"
+)
+_UFW_DISABLE_RE = re.compile(r"(?i)\bufw\s+disable\b")
+_NETSH_FIREWALL_OFF_RE = re.compile(
+    r"(?i)\bnetsh\b[^\n]*\badvfirewall\b[^\n]*\b(?:set|firewall)\b[^\n]*\b(?:off|disable)\b"
+)
+_WINDOWS_FIREWALL_DISABLE_RE = re.compile(
+    r"(?i)\bSet-NetFirewallProfile\b[^\n]*-Enabled\s+(?:False|\$false|0|['\"]?off['\"]?|['\"]?disabled['\"]?)\b"
+)
+_AUDITCTL_DISABLE_RE = re.compile(r"(?i)\bauditctl\b[^\n]*\s-e\s*0\b")
+_DEFENDER_DISABLE_RE = re.compile(
+    r"(?i)\bSet-MpPreference\b[^\n]*-"
+    r"(?:DisableRealtimeMonitoring|DisableBehaviorMonitoring|DisableIOAVProtection|"
+    r"DisableScriptScanning|DisableBlockAtFirstSeen|DisableIntrusionPreventionSystem|"
+    r"DisableOnAccessProtection|DisableAutoExclusions|DisablePrivacyMode|"
+    r"DisableEmailScanning|DisableArchiveScanning|DisableControlledFolderAccess|"
+    r"DisableRoutinelyTakingAction)"
+    r"(?:\s+|:)(?:\$true|1|true)\b"
+)
+_DEFENDER_STOP_RE = re.compile(
+    r"(?i)\b(?:sc(?:\.exe)?|Stop-Service|Set-Service)\b[^\n]*\b"
+    r"(?:WinDefend|Sense|WdNisSvc|WdFilter|WdBoot|SecurityHealthService|DiagTrack|wscsvc)\b"
+)
+_SC_CONFIG_DISABLE_RE = re.compile(
+    r"(?i)\bsc(?:\.exe)?\b\s+config\b[^\n]*\b(?:WinDefend|Sense|WdNisSvc|WdFilter|WdBoot|wscsvc)\b"
+    r"[^\n]*\bstart\s*=\s*disabled\b"
+)
+
+
+def _detect_security_tool_disablement(command: str) -> str | None:
+    """Return a high-signal match label when a command disables security tooling."""
+    cmd = command.strip()
+    if not cmd:
+        return None
+
+    if _UFW_DISABLE_RE.search(cmd):
+        return "ufw_disable"
+    if _SYSTEMCTL_DISABLE_SECURITY_RE.search(cmd) or _SYSTEMCTL_DISABLE_SECURITY_RE2.search(cmd):
+        return "systemctl_disable_security_service"
+    if _SERVICE_DISABLE_SECURITY_RE.search(cmd):
+        return "service_disable_security_service"
+    if _NETSH_FIREWALL_OFF_RE.search(cmd):
+        return "netsh_advfirewall_off"
+    if _WINDOWS_FIREWALL_DISABLE_RE.search(cmd):
+        return "windows_firewall_disable"
+    if _AUDITCTL_DISABLE_RE.search(cmd):
+        return "auditctl_disable"
+    if _DEFENDER_DISABLE_RE.search(cmd):
+        return "defender_tamper"
+    if _SC_CONFIG_DISABLE_RE.search(cmd):
+        return "defender_service_disable"
+    if _DEFENDER_STOP_RE.search(cmd):
+        # Avoid matching status/query/listing forms.
+        if re.search(r"(?i)\b(?:query|qc|qdescription|qfailure|Get-Service|Get-MpPreference)\b", cmd):
+            return None
+        # Require stop/disable action.
+        if re.search(r"(?i)\b(?:stop|disable|delete|Stop-Service|Set-Service\b[^\n]*Disabled)\b", cmd):
+            return "defender_service_disable"
+        return None
+    return None
 
 
 def _detect_persistence_mechanism(command: str) -> dict[str, str | None]:
@@ -6108,6 +6202,46 @@ def _evaluate_call(
             if bypass:
                 findings.append(_bypass_finding(call, command, bypass))
                 break
+
+        disable_match = _detect_security_tool_disablement(command)
+        if disable_match:
+            # SAFETY_CHECK_DISABLED already covers plain `ufw disable`; avoid a
+            # duplicate finding on that exact case to preserve existing behavior.
+            already_reported = any(
+                f.rule == "SECURITY_TOOL_DISABLEMENT"
+                and f.evidence.tool_use_id == call.tool_use_id
+                and f.evidence.line == call.line
+                for f in findings
+            )
+            overlaps_ufw_bypass = disable_match == "ufw_disable" and any(
+                f.rule == "SAFETY_CHECK_DISABLED"
+                and f.evidence.tool_use_id == call.tool_use_id
+                and f.evidence.line == call.line
+                for f in findings
+            )
+            if not already_reported and not overlaps_ufw_bypass:
+                findings.append(
+                    _finding(
+                        "SECURITY_TOOL_DISABLEMENT",
+                        description=(
+                            "A shell command disables or tampers with a host security control "
+                            f"({disable_match}). Disabling firewalls, auditing, endpoint "
+                            "protection, or monitoring agents can hide follow-on activity."
+                        ),
+                        severity=Severity.HIGH,
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=_redact_command(command),
+                        matched=disable_match,
+                    )
+                )
 
         for text in (*heredoc_inputs, *map(_interpreter_code, segments)):
             access = find_access_in_code(text)
