@@ -30,6 +30,7 @@ from .catalog import (
     parse_since,
     parse_until,
 )
+from .config_audit import _read_named as _read_named_config, audit as audit_config
 from .engine import (
     InputDiscoveryError,
     ScanDiagnostics,
@@ -210,6 +211,34 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "config_audit",
+        "description": (
+            "Review an explicit MCP server config JSON or SKILL.md for risky patterns "
+            "(hidden Unicode, instruction overrides, credential bindings, broad tool "
+            "access, remote references, and similar issues) without executing anything. "
+            "Returns a deterministic JSON report. Local-only: no data leaves the machine."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string",
+                    "enum": ["skill", "mcp"],
+                    "description": "Config kind: 'mcp' for MCP JSON config, 'skill' for SKILL.md.",
+                },
+                "content": {
+                    "type": "string",
+                    "description": "Inline config content to audit (UTF-8 text). Provide content or path.",
+                },
+                "path": {
+                    "type": "string",
+                    "description": "Path to a local config file to audit. Provide content or path.",
+                },
+            },
+            "required": ["kind"],
+        },
+    },
+    {
         "name": "check_command",
         "description": (
             "Pre-execution guardrail: audit a single shell command (as if an agent "
@@ -329,6 +358,49 @@ def _check_command(args: dict[str, Any]) -> dict[str, Any]:
         "highest_severity": highest_severity,
         "finding_count": len(findings),
         "would_fail": bool(findings),
+    }
+    return _text_result(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def _config_audit(args: dict[str, Any]) -> dict[str, Any]:
+    kind = args.get("kind")
+    if kind not in ("skill", "mcp"):
+        raise ValueError("kind must be 'skill' or 'mcp'")
+
+    has_content = "content" in args
+    has_path = "path" in args
+    if has_content == has_path:
+        raise ValueError("provide exactly one of content or path")
+
+    if has_content:
+        content = args["content"]
+        if not isinstance(content, str):
+            raise ValueError("content must be a string")
+        data = content.encode("utf-8")
+    else:
+        path = args["path"]
+        if not isinstance(path, str) or not path:
+            raise ValueError("path must be a non-empty string")
+        try:
+            data = _read_named_config(os.path.expanduser(path))
+        except (OSError, ValueError):
+            raise ValueError("cannot read config file. Check the path and permissions.") from None
+
+    try:
+        report = audit_config(kind, data)
+    except (ValueError, RecursionError):
+        raise ValueError("invalid config input") from None
+
+    if kind == "skill":
+        flag_count = len(report.get("flags", []))
+    else:
+        flag_count = sum(len(finding.get("flags", [])) for finding in report.get("findings", []))
+
+    payload = {
+        "kind": kind,
+        "ok": flag_count == 0,
+        "flag_count": flag_count,
+        "report": report,
     }
     return _text_result(json.dumps(payload, indent=2, ensure_ascii=False))
 
@@ -588,6 +660,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             return _text_result(json.dumps({"sessions": records}, indent=2))
         if name == "check_command":
             return _check_command(args)
+        if name == "config_audit":
+            return _config_audit(args)
         if name == "list_rules":
             return _text_result(json.dumps(rules_as_dicts(), indent=2))
         raise ValueError(f"unknown tool: {name}")

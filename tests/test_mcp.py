@@ -29,7 +29,14 @@ def test_initialize_and_tools_list() -> None:
 
     resp = handle_message(_call(2, "tools/list"))
     names = {t["name"] for t in resp["result"]["tools"]}
-    assert names == {"scan_transcript", "scan_latest", "list_sessions", "list_rules", "check_command"}
+    assert names == {
+        "scan_transcript",
+        "scan_latest",
+        "list_sessions",
+        "list_rules",
+        "config_audit",
+        "check_command",
+    }
     for tool in resp["result"]["tools"]:
         assert tool["description"]
         assert tool["inputSchema"]["type"] == "object"
