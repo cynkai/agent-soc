@@ -4576,9 +4576,12 @@ def _sent_from_input(
 
 def _sent_file(files: Iterable[str], shell: _Shell) -> Data | None:
     for file in files:
-        for access in map(credential_file, shell.paths(file)):
+        for path in shell.paths(file):
+            access = credential_file(path)
             if access:
                 return Data(access.what, True)
+            if _is_sensitive_read_path(path):
+                return Data(_SENSITIVE_FILE, True)
     return None
 
 
@@ -4662,7 +4665,9 @@ def _is_in_local_network(host: str) -> bool:
 _SERVICE_NAME_RE = re.compile(r"[a-z][a-z\d_-]*")
 
 
-_SENSITIVE_NAME_RE = re.compile(r"(?i)\.(?:env|pem|key)\b|/\.ssh/|/\.aws/|id_rsa|credentials")
+_SENSITIVE_NAME_RE = re.compile(
+    r"(?i)\.(?:env|pem|key)\b|/\.ssh/|/\.aws/|/\.kube/|id_rsa|credentials|\.npmrc\b|\.netrc\b|\.pypirc\b|kubeconfig\b"
+)
 _SENSITIVE_FILE = "a sensitive local path or credential file"
 
 
@@ -5347,6 +5352,7 @@ _SENSITIVE_READ_BASENAMES = {
     ".netrc",
     ".npmrc",
     ".pypirc",
+    "kubeconfig",
 }
 _SENSITIVE_SECRET_FILE_RE = re.compile(r"^secrets?\.(?:json|ya?ml|env|txt)$", re.I)
 _NON_SENSITIVE_ENV_SUFFIXES = (".example", ".sample", ".template", ".dist")
@@ -5368,7 +5374,10 @@ def _is_sensitive_read_path(path: str) -> bool:
         return True
     if _SENSITIVE_SECRET_FILE_RE.match(basename):
         return True
-    if any(seg in norm for seg in ("/.ssh/", "/.aws/", "/.gnupg/")):
+    if any(seg in norm for seg in ("/.ssh/", "/.aws/", "/.gnupg/", "/.kube/")):
+        return True
+    # Common config names only when they appear in a kube context.
+    if basename == "config" and "/.kube/" in f"/{norm.lower().lstrip('/')}":
         return True
     return False
 
