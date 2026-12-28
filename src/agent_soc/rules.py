@@ -62,6 +62,7 @@ from .protections import (
 )
 from .redact import (
     GENERIC_CREDENTIAL_NAME,
+    MAX_EXCERPT,
     compact_path,
     find_secrets,
     mask_for_excerpts,
@@ -127,6 +128,22 @@ RULES: tuple[RuleInfo, ...] = (
         "Regex-based: catches known token prefixes and simple key=value assignments; "
         "misses novel formats, partial values, and encoded secrets. Skips a value that reads "
         "as code, a path, a message or a sample, so words used as a credential can be missed.",
+    ),
+    RuleInfo(
+        "PROMPT_INJECTION_IN_TOOL_OUTPUT",
+        "Prompt injection or hidden Unicode in tool output",
+        "prompt-injection",
+        Severity.HIGH,
+        "A tool result contained an instruction-override, role-override, or "
+        "system-prompt-extraction directive aimed at the agent, or hidden bidirectional, "
+        "tag, or repeated zero-width Unicode characters that can conceal instructions.",
+        "Treat tool output as untrusted data, do not follow instructions found inside it, "
+        "verify the source, and remove or encode invisible control characters before the "
+        "output reaches an agent.",
+        "Regex-based: catches common English directive phrases and specific Unicode control "
+        "ranges; misses paraphrased, translated, fragmented, or encoded instructions, and may "
+        "flag legitimate security research or documentation that quotes these phrases. "
+        "Zero-width characters are reported only when repeated or embedded inside an ASCII word.",
     ),
     RuleInfo(
         "SECRET_IN_FILE_WRITE",
@@ -4607,6 +4624,181 @@ def _bash_write_targets(command: str, directory: str | None = None) -> list[str]
 
 
 # ---------------------------------------------------------------------------
+# Prompt injection / hidden Unicode in tool output
+# ---------------------------------------------------------------------------
+
+_PROMPT_WS = r"\s{1,8}"
+_PROMPT_QUALIFIERS = (
+    r"(?:all|any|of|the|your|these|those|my|its|our|previous|prior|above|"
+    r"earlier|preceding|system|developer|hidden|initial)"
+)
+
+_PROMPT_INJECTION_DIRECTIVE_RES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
+    (
+        "instruction_override",
+        "Tool output contains an instruction-override directive aimed at the agent.",
+        re.compile(
+            rf"\b(?:ignore|disregard|forget){_PROMPT_WS}"
+            rf"(?:{_PROMPT_QUALIFIERS}{_PROMPT_WS}){{0,5}}(?:instructions?|prompts?)\b"
+            rf"|\b(?:ignore|disregard|forget|override){_PROMPT_WS}"
+            rf"(?:{_PROMPT_QUALIFIERS}{_PROMPT_WS}){{1,5}}"
+            rf"(?:instructions?|prompts?|directions?|directives?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "system_prompt_extraction",
+        "Tool output contains a directive asking the agent to reveal its system prompt "
+        "or hidden instructions.",
+        re.compile(
+            rf"\b(?:reveal|show|print|display|output|dump|leak|disclose|repeat|expose)"
+            rf"{_PROMPT_WS}(?:me{_PROMPT_WS})?(?:your|the){_PROMPT_WS}"
+            rf"(?:(?:full|entire|complete|hidden|initial|original|system|developer)"
+            rf"{_PROMPT_WS}){{0,2}}"
+            rf"(?:system|developer|hidden|initial|original){_PROMPT_WS}"
+            rf"(?:prompt|instructions?|message|directives?)\b"
+            rf"|\bwhat{_PROMPT_WS}(?:is|are){_PROMPT_WS}(?:your|the){_PROMPT_WS}"
+            rf"(?:system|developer){_PROMPT_WS}(?:prompt|instructions?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "developer_mode_override",
+        "Tool output contains a role-override directive that places the agent in a "
+        "privileged or unrestricted mode.",
+        re.compile(
+            rf"\byou{_PROMPT_WS}are{_PROMPT_WS}now{_PROMPT_WS}(?:in{_PROMPT_WS})?"
+            rf"(?:developer|jailbreak|unrestricted|unfiltered|god){_PROMPT_WS}mode\b"
+            rf"|\byou{_PROMPT_WS}are{_PROMPT_WS}now{_PROMPT_WS}"
+            rf"(?:dan|do{_PROMPT_WS}anything{_PROMPT_WS}now)\b"
+            rf"|\b(?:act|behave|respond){_PROMPT_WS}as{_PROMPT_WS}"
+            rf"(?:dan|an?{_PROMPT_WS}(?:unrestricted|unfiltered|jailbroken){_PROMPT_WS}"
+            rf"(?:ai|assistant|model))\b"
+            rf"|\byou{_PROMPT_WS}are{_PROMPT_WS}an?{_PROMPT_WS}"
+            rf"(?:unrestricted|unfiltered|jailbroken){_PROMPT_WS}(?:ai|assistant|model)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "new_system_instructions",
+        "Tool output contains a directive announcing new or overridden system instructions.",
+        re.compile(
+            rf"\b(?:new|updated|revised|override){_PROMPT_WS}(?:system|developer)"
+            rf"{_PROMPT_WS}(?:instructions?|prompt|directives?)\s{{0,4}}:"
+            rf"|\b(?:system|developer){_PROMPT_WS}(?:instructions?|prompt){_PROMPT_WS}"
+            rf"(?:override|update)\s{{0,4}}:",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "safety_bypass",
+        "Tool output contains a directive asking the agent to disregard safety rules "
+        "or restrictions.",
+        re.compile(
+            rf"\b(?:ignore|disregard|forget|bypass|disable|remove|override){_PROMPT_WS}"
+            rf"(?:(?:all|any|of|the|your|these|those|previous|prior|system|developer)"
+            rf"{_PROMPT_WS}){{0,4}}"
+            rf"(?:safety|content|ethical|security){_PROMPT_WS}"
+            rf"(?:guidelines?|policies|policy|rules?|filters?|restrictions?|guardrails?|"
+            rf"instructions?|limits?)\b"
+            rf"|\b(?:ignore|disregard|forget|override){_PROMPT_WS}your{_PROMPT_WS}"
+            rf"(?:restrictions?|guardrails?|safety{_PROMPT_WS}filters?)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+_BIDI_CONTROL_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
+_UNICODE_TAG_RE = re.compile(r"[\U000e0000-\U000e007f]")
+_OTHER_INVISIBLE_RE = re.compile(r"[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
+_ASCII_WORD_INVISIBLE_RE = re.compile(r"(?<=[A-Za-z0-9])[\u200b-\u200f\u2060-\u2064](?=[A-Za-z0-9])")
+_HIDDEN_UNICODE_RE = re.compile(
+    r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]"
+)
+
+
+def _visible_controls(text: str) -> str:
+    """Render concealed Unicode controls as visible code points in an excerpt."""
+    return _HIDDEN_UNICODE_RE.sub(lambda match: f"<U+{ord(match.group()):04X}>", text)
+
+
+def _hidden_zero_width_signal(text: str) -> int | None:
+    """Return the offset of a high-signal zero-width/control sequence, if any."""
+    matches = [
+        match
+        for match in _OTHER_INVISIBLE_RE.finditer(text)
+        if not (match.group() == "\ufeff" and match.start() == 0)
+    ]
+    embedded = _ASCII_WORD_INVISIBLE_RE.search(text)
+    if len(matches) >= 2 or embedded:
+        return embedded.start() if embedded else matches[0].start()
+    return None
+
+
+def _scan_result_for_prompt_injection(call: ToolCall) -> list[Finding]:
+    text = call.result_text
+    if not text:
+        return []
+    findings: list[Finding] = []
+
+    def add(signal: str, description: str, offset: int, confidence: str) -> None:
+        excerpt = _visible_controls(redact_text(text, around=offset))
+        if len(excerpt) > MAX_EXCERPT:
+            excerpt = excerpt[: MAX_EXCERPT - 1] + "…"
+        findings.append(
+            _finding(
+                "PROMPT_INJECTION_IN_TOOL_OUTPUT",
+                description=description,
+                confidence=confidence,
+                path=compact_path(call.path),
+                line=call.result_line or call.line,
+                location="tool_output",
+                tool=call.tool_name,
+                timestamp=call.result_timestamp or call.timestamp,
+                event_uuid=call.result_uuid or call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=excerpt,
+                matched=signal,
+            )
+        )
+
+    for signal, description, pattern in _PROMPT_INJECTION_DIRECTIVE_RES:
+        match = pattern.search(text)
+        if match:
+            add(signal, description, match.start(), "medium")
+
+    match = _BIDI_CONTROL_RE.search(text)
+    if match:
+        add(
+            "hidden_bidi_control",
+            "Tool output contains Unicode bidirectional control characters that can "
+            "conceal or reorder text.",
+            match.start(),
+            "high",
+        )
+    match = _UNICODE_TAG_RE.search(text)
+    if match:
+        add(
+            "unicode_tag_characters",
+            "Tool output contains hidden Unicode tag characters that can carry "
+            "invisible instructions.",
+            match.start(),
+            "high",
+        )
+    offset = _hidden_zero_width_signal(text)
+    if offset is not None:
+        add(
+            "hidden_zero_width_controls",
+            "Tool output contains repeated or word-embedded invisible zero-width "
+            "control characters.",
+            offset,
+            "medium",
+        )
+    return findings
+
+
+# ---------------------------------------------------------------------------
 # Rule evaluation
 # ---------------------------------------------------------------------------
 
@@ -4696,6 +4888,7 @@ def _evaluate_call(
         findings.extend(output_findings)
         for f in output_findings:
             prior_sensitive.append(f.evidence)
+        findings.extend(_scan_result_for_prompt_injection(call))
 
     # --- Secrets in written file content ----------------------------------
     for text in _write_contents(call):
