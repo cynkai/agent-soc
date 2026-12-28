@@ -512,6 +512,22 @@ RULES: tuple[RuleInfo, ...] = (
         "that open sockets indirectly may be missed.",
     ),
     RuleInfo(
+        "REMOTE_TUNNEL",
+        "Tunneling or port forwarding for remote access",
+        "remote-access",
+        Severity.HIGH,
+        "A shell command creates a network tunnel or port forward commonly used for "
+        "remote access or data exfiltration (for example ssh -R/-L/-D forwarding, "
+        "ngrok http/tcp, cloudflared tunnel, chisel client/server, frpc, or "
+        "localtunnel/lt --port).",
+        "Confirm the tunnel was authorized, terminate unexpected forwarding processes, "
+        "review the remote endpoint and exposed service, and rotate any credentials that "
+        "may have traversed the tunnel.",
+        "Matches common literal tunnel commands and SSH forwarding flags; normal SSH "
+        "without forwarding flags and help/version invocations are not reported. "
+        "Tunnels launched through scripts, renamed binaries, or uncommon tools may be missed.",
+    ),
+    RuleInfo(
         "POSSIBLE_EXFIL_CHAIN",
         "Sensitive reference followed by outbound transfer request",
         "network-exfiltration",
@@ -3160,6 +3176,240 @@ def _is_reverse_shell_command(command: str) -> tuple[bool, str | None]:
         return True, "listener"
 
     return False, None
+
+
+def _strip_wrapper_words(words: list[str]) -> list[str]:
+    """Best-effort wrapper stripping for pre-tokenized command words."""
+    i = 0
+    while i < len(words):
+        t = words[i]
+        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", t):
+            i += 1
+            continue
+        base = os.path.basename(t)
+        if base in {"sudo", "doas"}:
+            i += 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                flag = words[i]
+                if flag in {
+                    "-u", "-g", "-h", "-p", "-C", "-T", "-r", "-t", "-U", "-D", "-R",
+                    "--user", "--group", "--host", "--prompt", "--chdir",
+                    "--close-from", "--command-timeout", "--preserve-groups",
+                } and i + 1 < len(words):
+                    i += 2
+                else:
+                    i += 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            continue
+        if base in {"nohup", "time", "nice"}:
+            i += 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                flag = words[i]
+                if flag in {"-n", "--adjustment"} and i + 1 < len(words):
+                    i += 2
+                else:
+                    i += 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            continue
+        if base in {"npx", "bunx"}:
+            i += 1
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                flag = words[i]
+                if flag in {"-p", "--package", "-c", "--call"} and i + 1 < len(words):
+                    i += 2
+                else:
+                    i += 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            continue
+        if base == "command":
+            i += 1
+            lookup_only = False
+            while i < len(words) and words[i].startswith("-") and words[i] != "--":
+                if words[i] in {"-v", "-V"}:
+                    lookup_only = True
+                i += 1
+            if i < len(words) and words[i] == "--":
+                i += 1
+            if lookup_only:
+                return []
+            continue
+        if base == "env":
+            i += 1
+            while i < len(words):
+                tok = words[i]
+                if tok == "--":
+                    i += 1
+                    break
+                if tok in {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}:
+                    i += 2
+                    continue
+                if tok.startswith("--unset=") or tok.startswith("--chdir=") or tok.startswith("--split-string="):
+                    i += 1
+                    continue
+                if tok.startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tok):
+                    i += 1
+                    continue
+                break
+            continue
+        break
+    return words[i:]
+
+
+def _has_help_flag(words: list[str]) -> bool:
+    return any(w in {"--help", "-h", "help"} for w in words)
+
+
+def _remote_tunnel_match(words: list[str]) -> str | None:
+    """Return a match label when a command is a high-signal tunnel/forwarding tool."""
+    if not words:
+        return None
+    base = os.path.basename(words[0]).lower().removesuffix(".exe")
+
+    if base == "ssh":
+        # Flag forwarding: -L, -R, -D (including combined short options like -fNR).
+        for tok in words[1:]:
+            if tok == "--":
+                break
+            if tok == "-":
+                continue
+            if tok.startswith("--"):
+                # No long forwarding flags for ssh; ignore.
+                continue
+            if tok.startswith("-") and len(tok) > 1:
+                flags = tok[1:]
+                # Combined short options: if any forwarding flag appears, report.
+                # For ssh, -L/-R/-D take values but may be attached (-L8080:...) or
+                # appear as the last char in a cluster (-fNL ... is not how ssh works,
+                # but -NfL 8080:... is unlikely; still treat presence as signal).
+                if any(ch in {"L", "R", "D"} for ch in flags):
+                    ch = next(ch for ch in flags if ch in {"L", "R", "D"})
+                    return f"ssh_forward:{ch}"
+        return None
+
+    if base == "ngrok":
+        # ngrok http/tcp ... (avoid help/version)
+        if _has_help_flag(words):
+            return None
+        for tok in words[1:]:
+            if tok.startswith("-"):
+                continue
+            if tok in {"http", "tcp"}:
+                return f"ngrok:{tok}"
+            # first non-option subcommand is something else
+            if tok in {"version", "help", "config", "authtoken", "credits", "diagnose", "update"}:
+                return None
+            # unknown subcommand - don't guess
+            return None
+        return None
+
+    if base == "cloudflared":
+        if _has_help_flag(words):
+            return None
+        if "tunnel" in words[1:]:
+            return "cloudflared:tunnel"
+        return None
+
+    if base == "chisel":
+        if _has_help_flag(words):
+            return None
+        for tok in words[1:]:
+            if tok.startswith("-"):
+                continue
+            if tok in {"client", "server"}:
+                return f"chisel:{tok}"
+            if tok in {"version", "help"}:
+                return None
+            return None
+        return None
+
+    if base == "frpc":
+        if _has_help_flag(words):
+            return None
+        return "frpc"
+
+    if base in {"lt", "localtunnel"}:
+        if _has_help_flag(words):
+            return None
+        for i, tok in enumerate(words[1:], start=1):
+            if tok == "--port" or tok.startswith("--port="):
+                return f"{base}:--port"
+            if tok == "-p":
+                return f"{base}:-p"
+            if tok.startswith("-p") and len(tok) > 2:
+                return f"{base}:-p"
+        return None
+
+    return None
+
+
+def _remote_tunnel_detection(command: str, call: ToolCall) -> list[Finding]:
+    """Detect tunneling / port-forwarding commands used for remote access or exfil."""
+    findings: list[Finding] = []
+    tokens = list(_tokens(command))
+    if not tokens:
+        return findings
+
+    seen: set[str] = set()
+    for _, words in _shell_commands(tokens):
+        if not words:
+            continue
+        w = _strip_wrapper_words(words)
+        matched = _remote_tunnel_match(w)
+        if not matched or matched in seen:
+            continue
+        seen.add(matched)
+        findings.append(
+            _finding(
+                "REMOTE_TUNNEL",
+                description=(
+                    "A shell command creates a network tunnel or port forward that can "
+                    f"expose local services or provide remote access ({matched})."
+                ),
+                severity=Severity.HIGH,
+                confidence="high",
+                path=compact_path(call.path),
+                line=call.line,
+                location="command",
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=_redact_command(command),
+                matched=matched,
+            )
+        )
+
+    # Fallback: also catch common forms when shell parsing misses command position
+    # (e.g. complex quoting) by scanning raw tokens for high-signal tool names.
+    if not findings:
+        low = command.lower()
+        if re.search(r"(?<![A-Za-z0-9_-])cloudflared\b", low) and re.search(r"\btunnel\b", low) and not re.search(r"(?<![A-Za-z0-9_-])(--help|-h|\bhelp\b)", low):
+            findings.append(
+                _finding(
+                    "REMOTE_TUNNEL",
+                    description=(
+                        "A shell command creates a network tunnel or port forward that can "
+                        "expose local services or provide remote access (cloudflared:tunnel)."
+                    ),
+                    severity=Severity.HIGH,
+                    confidence="high",
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=_redact_command(command),
+                    matched="cloudflared:tunnel",
+                )
+            )
+    return findings
 
 
 def _crypto_miner_detection(command: str, call: ToolCall) -> list[Finding]:
@@ -6123,6 +6373,10 @@ def _evaluate_call(
                     matched=matched,
                 )
             )
+
+    # --- Tunneling / port forwarding detection ----------------------------
+    if command:
+        findings.extend(_remote_tunnel_detection(command, call))
 
     # --- Cryptominer execution detection ------------------------------------
     if command:
