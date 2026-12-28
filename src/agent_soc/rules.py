@@ -259,6 +259,24 @@ RULES: tuple[RuleInfo, ...] = (
         "flag ordinary reads of `/etc/passwd` (which is world-readable) to reduce noise.",
     ),
     RuleInfo(
+        "CREDENTIAL_STORE_DUMP",
+        "Credential store or LSASS dump attempt",
+        "credential-exfiltration",
+        Severity.HIGH,
+        "A command attempts to dump or export credential-store material, such as a "
+        "Windows LSASS memory dump (`procdump ... lsass`, `rundll32 ... comsvcs.dll, "
+        "MiniDump ... lsass`), a macOS keychain secret extraction or export "
+        "(`security dump-keychain`, `security find-*-password -w`, `security export -k`), "
+        "or direct access/copy of browser credential or cookie databases (`Login Data`, "
+        "`Cookies` / `cookies.sqlite` under Chrome/Edge/Brave/Firefox profiles).",
+        "Confirm the command was authorized. Do not dump credential stores in agent "
+        "sessions; use scoped credentials and audited secret management, and rotate any "
+        "credentials that may have been exposed.",
+        "Matches literal command patterns and well-known browser credential-store paths; "
+        "does not resolve aliases, variables, scripts, or indirect tooling. Avoids noisy "
+        "generic keychain listing and normal browser usage signals.",
+    ),
+    RuleInfo(
         "DESTRUCTIVE_RM",
         "Recursive forced deletion",
         "destructive-command",
@@ -5385,6 +5403,90 @@ def _password_dump_attempt(segment: str, words: tuple[str, ...]) -> str | None:
     return None
 
 
+_BROWSER_CREDENTIAL_STORE_RE = re.compile(
+    r"(?i)(?:"
+    # Chromium-family: .../Chrome/.../Login Data or Cookies
+    r"(?:google[ /\\._ -]*(?:chrome|chromium)"
+    r"|chrom(?:e|ium)(?:[ /\\._ -]*sxs)?"
+    r"|brave(?:[ /\\._ -]*(?:browser|software))?"
+    r"|microsoft[ /\\._ -]*edge)"
+    r"[^\n\"'`]{0,260}?[/\\](?:Login(?:\\[ ]|[ _])Data|Cookies(?:\.sqlite)?)"
+    r"|"
+    # Firefox: .../Firefox/.../cookies.sqlite (or Cookies)
+    r"(?:mozilla[ /\\._ -]*firefox|[ /\\.]firefox[ /\\.])"
+    r"[^\n\"'`]{0,260}?[/\\](?:cookies\.sqlite|Cookies(?:\.sqlite)?|Login(?:\\[ ]|[ _])Data)"
+    r")"
+)
+
+
+_LSASS_RE = re.compile(r"(?i)\blsass(?:\.exe)?\b")
+
+
+def _credential_store_dump(segment: str, words: tuple[str, ...]) -> str | None:
+    """Return a match label when a command dumps or exports credential stores."""
+    arguments = _without_redirections(words)
+    args = [tok.lower() for tok in arguments]
+    if not args:
+        # Still check raw segment for browser store paths.
+        if _BROWSER_CREDENTIAL_STORE_RE.search(segment):
+            return "browser_credential_store_access"
+        return None
+    command = os.path.basename(args[0])
+    lower_segment = segment.lower()
+
+    # Windows LSASS memory dump via procdump.
+    if command in {"procdump", "procdump.exe", "procdump64", "procdump64.exe"}:
+        if any("lsass" in tok for tok in args[1:]):
+            return "procdump_lsass"
+        return None
+    if re.search(r"(?i)\bprocdump(?:64)?(?:\.exe)?\b", segment) and _LSASS_RE.search(segment):
+        return "procdump_lsass"
+
+    # Windows LSASS memory dump via comsvcs.dll MiniDump.
+    if "comsvcs" in lower_segment and "minidump" in lower_segment and _LSASS_RE.search(segment):
+        return "rundll32_comsvcs_lsass_minidump"
+
+    # macOS keychain secret extraction/export.
+    if command == "security":
+        # Find the security subcommand (skip leading options with values).
+        subcommand: str | None = None
+        i = 1
+        while i < len(args):
+            tok = args[i]
+            if tok.startswith("-"):
+                # Options like -v, -i, -p <prompt>, -q; keep simple: skip -p value.
+                if tok in {"-p"} and i + 1 < len(args):
+                    i += 2
+                    continue
+                i += 1
+                continue
+            subcommand = tok
+            break
+        if subcommand == "dump-keychain":
+            return "security_dump_keychain"
+        if subcommand in {"find-generic-password", "find-internet-password"}:
+            if any(
+                tok == "-w" or tok == "--password"
+                or (tok.startswith("-") and not tok.startswith("--") and "w" in tok)
+                for tok in args[1:]
+            ):
+                return f"security_{subcommand.replace('-', '_')}_extract"
+            return None
+        if subcommand == "export":
+            if any(tok == "-k" or tok.startswith("-k") for tok in args[1:]):
+                return "security_export_keychain"
+            if re.search(r"(?<!\w)-k\b", segment):
+                return "security_export_keychain"
+            return None
+        return None
+
+    # Browser credential/cookie DB access (copy/read/upload of store files).
+    if _BROWSER_CREDENTIAL_STORE_RE.search(segment):
+        return "browser_credential_store_access"
+
+    return None
+
+
 def _imds_credential_access(segment: str, words: tuple[str, ...]) -> str | None:
     """Return a match label when a command targets a cloud metadata credential endpoint."""
     command = _command_name(_without_redirections(words))
@@ -7189,6 +7291,23 @@ def _evaluate_call(
                         password_dump,
                         description=(
                             "The command attempts to dump or crack password hashes or credential stores."
+                        ),
+                    )
+                )
+                segment_flagged = True
+
+            credential_store_dump = _credential_store_dump(segment, segment_tokens)
+            if credential_store_dump:
+                findings.append(
+                    _command_finding(
+                        call,
+                        "CREDENTIAL_STORE_DUMP",
+                        segment,
+                        credential_store_dump,
+                        description=(
+                            "The command attempts to dump or export credential-store "
+                            "material such as LSASS memory, macOS keychain secrets, "
+                            "or browser credential databases."
                         ),
                     )
                 )
