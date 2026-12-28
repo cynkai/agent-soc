@@ -133,10 +133,15 @@ def _render_findings(report: dict[str, Any]) -> str:
         '<div class="filters" aria-label="Finding filters">'
         '<label>Filter <input id="finding-filter" type="search" placeholder="Filter by text" '
         'autocomplete="off"></label>'
-        '<label>Severity <select id="severity-filter">'
-        '<option value="">All severities</option>'
-        + "".join(f'<option value="{s}">{s.upper()}</option>' for s in _SEVERITY_ORDER)
-        + "</select></label>"
+        '<label>Severity '
+        + "".join(
+            f'<input type="checkbox" class="sev-filter" id="sev-{s}" value="{s}"'
+            f'{" checked" if s == "all" else ""}'
+            f'{" aria-checked true" if s == "all" else ""}'
+            f'><label for="sev-{s}">{s.upper()}</label>'
+            for s in ["all"] + list(_SEVERITY_ORDER)
+        )
+        + '</label>'
         '<span class="muted" id="filter-status" aria-live="polite"></span>'
         "</div>"
     )
@@ -317,20 +322,26 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 _JS = """
 (function () {
   var input = document.getElementById('finding-filter');
-  var sev = document.getElementById('severity-filter');
   var list = document.getElementById('findings-list');
-  if (!input || !sev || !list) return;
+  if (!input || !list) return;
   var items = Array.prototype.slice.call(list.querySelectorAll('.finding'));
   var status = document.getElementById('filter-status');
   var empty = document.getElementById('no-filter-matches');
   function apply() {
     var q = (input.value || '').toLowerCase().trim();
-    var s = (sev.value || '').toLowerCase();
+    // Determine selected severity values from checkboxes
+    var selectedSeverities = [];
+    document.querySelectorAll('.sev-filter:checked').forEach(function (el) {
+      selectedSeverities.push(el.value.toLowerCase());
+    });
+    // If "All" is checked (value "all") or no checkboxes are checked, show all severities
+    var showAll = (selectedSeverities.length === 0) || (selectedSeverities.includes('all'.toLowerCase()));
     var shown = 0;
     items.forEach(function (el) {
       var hay = el.getAttribute('data-search') || '';
       var itemSev = (el.getAttribute('data-severity') || '').toLowerCase();
-      var ok = (!q || hay.indexOf(q) !== -1) && (!s || itemSev === s);
+      var sevOk = showAll || selectedSeverities.includes(itemSev);
+      var ok = (!q || hay.indexOf(q) !== -1) && sevOk;
       el.hidden = !ok;
       if (ok) shown += 1;
     });
@@ -338,7 +349,21 @@ _JS = """
     if (empty) empty.hidden = !(items.length && shown === 0);
   }
   input.addEventListener('input', apply);
-  sev.addEventListener('change', apply);
+  // Update "All" checkbox state when individual checkboxes change
+  document.querySelectorAll('.sev-filter').forEach(function (el) {
+    el.addEventListener('change', function () {
+      // If "All" is unchecked, ensure at least one individual severity is selected
+      var allChecked = document.getElementById('sev-all').checked;
+      var anyIndividualChecked = false;
+      document.querySelectorAll('.sev-filter:not(#sev-all):checked').forEach(function (e) {
+        anyIndividualChecked = true;
+      });
+      if (!allChecked && !anyIndividualChecked) {
+        // Re-check "All" if no individual severity is selected
+        this.checked = true;
+      }
+    });
+  });
   apply();
 }());
 """
