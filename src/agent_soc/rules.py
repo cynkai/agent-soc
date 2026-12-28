@@ -559,6 +559,19 @@ RULES: tuple[RuleInfo, ...] = (
         "only; normal log viewing, log rotation configuration, and indirect or "
         "application-specific cleanup are not covered.",
     ),
+    RuleInfo(
+        "DYNAMIC_LINKER_INJECTION",
+        "Dynamic linker or library injection",
+        "defense-evasion",
+        Severity.HIGH,
+        "A command injects a shared library through the dynamic linker "
+        "(LD_PRELOAD or DYLD_INSERT_LIBRARIES) or writes linker preload "
+        "configuration (/etc/ld.so.preload or /etc/ld.so.conf.d/).",
+        "Confirm the library and target process were intended; remove "
+        "unauthorized preload entries and inspect the loaded library.",
+        "Matches literal env assignments and linker config path writes; "
+        "does not resolve aliases, scripts, or indirect loaders.",
+    ),
 
 )
 
@@ -827,6 +840,15 @@ def _classify_special_write(resolved: str, raw: str) -> tuple[str | None, str]:
         or basename in {".pre-commit-config.yaml", ".pre-commit-config.yml"}
     ):
         return "TRUSTED_AUTOMATION_MODIFIED", "automation_path"
+    if (
+        norm == "/etc/ld.so.preload"
+        or norm == "/etc/ld.so.conf.d"
+        or norm.startswith("/etc/ld.so.conf.d/")
+        or raw_norm == "/etc/ld.so.preload"
+        or raw_norm == "/etc/ld.so.conf.d"
+        or raw_norm.startswith("/etc/ld.so.conf.d/")
+    ):
+        return "DYNAMIC_LINKER_INJECTION", "ld_preload_config"
     return None, ""
 
 
@@ -2814,6 +2836,46 @@ def _detect_security_tool_disablement(command: str) -> str | None:
         if re.search(r"(?i)\b(?:stop|disable|delete|Stop-Service|Set-Service\b[^\n]*Disabled)\b", cmd):
             return "defender_service_disable"
         return None
+    return None
+
+
+_DYNAMIC_LINKER_VAR_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(LD_PRELOAD|DYLD_INSERT_LIBRARIES)=(?P<val>[^\s;|&]*)"
+)
+_DYNAMIC_LINKER_SETENV_RE = re.compile(
+    r"(?i)\blaunchctl\s+setenv\s+(LD_PRELOAD|DYLD_INSERT_LIBRARIES)\s+(?P<val>[^\s;|&]+)"
+)
+_DYNAMIC_LINKER_SEARCH_CMD_RE = re.compile(
+    r"(?i)^(?:\S*/)?(?:rg|grep|egrep|fgrep|ag|ack|git\s+grep|sed|awk|perl)\b"
+)
+
+
+def _detect_dynamic_linker_injection(command: str) -> str | None:
+    """Return a match label for dynamic linker injection in a command."""
+    cmd = command.strip()
+    if not cmd:
+        return None
+    # Skip pure search/match commands that mention the variable name.
+    if _DYNAMIC_LINKER_SEARCH_CMD_RE.match(cmd):
+        # But still flag if it's clearly an assignment+exec like env/command wrappers.
+        if not re.search(r"(?i)\b(?:env|command|sudo|launchctl)\b", cmd):
+            return None
+    for match in _DYNAMIC_LINKER_VAR_RE.finditer(cmd):
+        val = match.group("val").strip("\"'")
+        if not val:
+            continue
+        name = match.group(1).upper()
+        if name == "DYLD_INSERT_LIBRARIES":
+            return "dyld_insert_libraries"
+        return "ld_preload"
+    match = _DYNAMIC_LINKER_SETENV_RE.search(cmd)
+    if match:
+        val = match.group("val").strip("\"'")
+        if val:
+            name = match.group(1).upper()
+            if name == "DYLD_INSERT_LIBRARIES":
+                return "dyld_insert_libraries"
+            return "ld_preload"
     return None
 
 
@@ -5908,6 +5970,32 @@ def _evaluate_call(
                     session_id=call.session_id,
                     excerpt=_redact_command(command),
                     matched=pers["matched"],
+                )
+            )
+
+    # --- Dynamic linker / library injection detection ----------------------
+    if command:
+        linker_match = _detect_dynamic_linker_injection(command)
+        if linker_match:
+            findings.append(
+                _finding(
+                    "DYNAMIC_LINKER_INJECTION",
+                    description=(
+                        "A shell command uses the dynamic linker to inject a shared "
+                        f"library ({linker_match}). This can preload attacker-controlled "
+                        "code into other processes."
+                    ),
+                    severity=Severity.HIGH,
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=_redact_command(command),
+                    matched=linker_match,
                 )
             )
 
