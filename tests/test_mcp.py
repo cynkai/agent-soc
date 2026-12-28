@@ -35,6 +35,7 @@ def test_initialize_and_tools_list() -> None:
         "list_sessions",
         "session_stats",
         "list_rules",
+        "server_info",
         "config_audit",
         "check_command",
         "check_tool_call",

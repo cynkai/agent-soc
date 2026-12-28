@@ -5,6 +5,7 @@ Exposes read-only audit tools:
   * scan_latest(count?, source?, format?, policy_preset?, config?, workspace?, min_severity?, ..., baseline?, since?, until?)
   * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, gemini_dir?, copilot_dir?, opencode_db?, since?, until?)
   * list_rules()
+  * server_info()
   * check_command(command, workspace?, policy_preset?, config?, min_severity?)
   * scan_text(text, label?, source?, workspace?, policy_preset?, config?, no_config?, min_severity?, baseline?)
 
@@ -484,6 +485,18 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                 },
             },
             "required": ["text"],
+        },
+    },
+    {
+        "name": "server_info",
+        "description": (
+            "Return deterministic agent-soc server metadata: version, built-in rule count, "
+            "supported session sources, and supported MCP protocol versions. No inputs. "
+            "Local-only: no data leaves the machine."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
         },
     },
 ]
@@ -1131,6 +1144,18 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             return _redact_text(args)
         if name == "config_audit":
             return _config_audit(args)
+        if name == "server_info":
+            return _text_result(
+                json.dumps(
+                    {
+                        "version": __version__,
+                        "builtin_rule_count": len(rules_as_dicts()),
+                        "supported_sources": list(SOURCES),
+                        "supported_mcp_protocol_versions": list(SUPPORTED_PROTOCOLS),
+                    },
+                    indent=2,
+                )
+            )
         if name == "list_rules":
             category = args.get("category")
             if category is not None:
