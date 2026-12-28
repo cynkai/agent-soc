@@ -351,6 +351,21 @@ RULES: tuple[RuleInfo, ...] = (
         "such as `chmod +x` are not reported.",
     ),
     RuleInfo(
+        "ACCOUNT_PRIVILEGE_CHANGE",
+        "Account creation or admin privilege grant",
+        "privilege-escalation",
+        Severity.HIGH,
+        "A shell command creates a user account or grants administrative group "
+        "privileges (for example `useradd`, `net user ... /add`, `usermod -aG sudo`, "
+        "`net localgroup administrators ... /add`, or `Add-LocalGroupMember`).",
+        "Confirm the account and group change were intended, use least privilege, "
+        "and remove unintended administrative access.",
+        "Text-based detection of common account-management commands; indirect changes "
+        "through scripts, configuration management, or edited sudoers files are not "
+        "fully covered. Normal account inspection commands like `whoami`, `id`, and "
+        "`groups` are not reported.",
+    ),
+    RuleInfo(
         "WRITE_OUTSIDE_WORKSPACE",
         "File write outside the session workspace",
         "scope-violation",
@@ -2819,6 +2834,114 @@ _SC_CONFIG_DISABLE_RE = re.compile(
     r"(?i)\bsc(?:\.exe)?\b\s+config\b[^\n]*\b(?:WinDefend|Sense|WdNisSvc|WdFilter|WdBoot|wscsvc)\b"
     r"[^\n]*\bstart\s*=\s*disabled\b"
 )
+
+
+_ADMIN_GROUPS = {"sudo", "wheel", "admin", "administrators", "root"}
+
+
+def _account_privilege_change(segment: str, tokens: tuple[str, ...]) -> str | None:
+    """Return a match label for account creation/admin privilege grant commands."""
+    if not tokens:
+        return None
+    base = os.path.basename(tokens[0]).lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+    lowered = [t.lower() for t in tokens]
+    stripped = [t.lower().strip("\"'") for t in tokens]
+
+    if base in {"useradd", "adduser"}:
+        return base
+    if base == "new-localuser":
+        return "New-LocalUser"
+    if base == "visudo":
+        return "visudo"
+
+    if base == "usermod":
+        groups: list[str] = []
+        i = 1
+        while i < len(tokens):
+            tl = lowered[i]
+            if tl.startswith("--groups="):
+                groups.extend(tl.split("=", 1)[1].lower().replace(",", " ").split())
+                i += 1
+                continue
+            if re.fullmatch(r"-[a-z]*g[a-z]*", tl) or tl in {"--groups", "-g", "--gid"}:
+                if i + 1 < len(tokens):
+                    groups.extend(lowered[i + 1].replace(",", " ").split())
+                    i += 2
+                    continue
+            i += 1
+        if any(g.strip("\"'") in _ADMIN_GROUPS for g in groups):
+            return "usermod_admin_group"
+        return None
+
+    if base == "gpasswd":
+        if any(t in {"-a", "--add"} for t in lowered[1:]) and any(
+            t in _ADMIN_GROUPS for t in stripped[1:]
+        ):
+            return "gpasswd_admin_group"
+        return None
+
+    if base in {"net", "net1"}:
+        if len(lowered) >= 4 and lowered[1] == "user" and "/add" in lowered[2:]:
+            return "net_user_add"
+        if len(lowered) >= 4 and lowered[1] in {"localgroup", "group"} and "/add" in lowered[2:]:
+            group_name = stripped[2] if len(stripped) > 2 else ""
+            if group_name in _ADMIN_GROUPS:
+                return "net_localgroup_add_admin"
+        return None
+
+    if base == "dscl":
+        if "-create" in lowered and any("/users/" in t for t in lowered):
+            return "dscl_create_user"
+        if "-append" in lowered and any(
+            "/groups/" in t and any(g in t for g in ("admin", "wheel", "sudo")) for t in lowered
+        ):
+            return "dscl_append_admin_group"
+        return None
+
+    if base == "dseditgroup":
+        if any(t in {"-a", "--addmember"} for t in lowered[1:]) and any(
+            t in _ADMIN_GROUPS for t in stripped[1:]
+        ):
+            return "dseditgroup_add_admin"
+        return None
+
+    if base == "add-localgroupmember":
+        group = None
+        i = 1
+        while i < len(lowered):
+            tl = lowered[i]
+            if tl in {"-group", "-groupname"} and i + 1 < len(stripped):
+                group = stripped[i + 1]
+                i += 2
+                continue
+            if tl.startswith("-group:") or tl.startswith("-groupname:"):
+                group = tl.split(":", 1)[1].strip("\"'")
+                i += 1
+                continue
+            i += 1
+        if group in _ADMIN_GROUPS or (
+            group is None and any(t in _ADMIN_GROUPS for t in stripped[1:])
+        ):
+            return "Add-LocalGroupMember_admin"
+        return None
+
+    # Shell wrappers may embed the actual command in a -Command/-c string.
+    if base in {"powershell", "pwsh", "cmd"}:
+        if re.search(r"(?i)\bNew-LocalUser\b", segment):
+            return "New-LocalUser"
+        m = re.search(r"(?i)\bAdd-LocalGroupMember\b", segment)
+        if m and re.search(r"(?i)\bAdministrators\b|\badmin\b|\broot\b", segment):
+            return "Add-LocalGroupMember_admin"
+        m = re.search(r"(?i)\bnet1?\s+(user|localgroup|group)\s+\S.*?/add\b", segment)
+        if m:
+            if m.group(1).lower() == "user":
+                return "net_user_add"
+            if re.search(r"(?i)\b(administrators|admin|sudo|wheel|root)\b", segment):
+                return "net_localgroup_add_admin"
+
+    return None
 
 
 def _detect_security_tool_disablement(command: str) -> str | None:
@@ -6587,6 +6710,27 @@ def _evaluate_call(
                         session_id=call.session_id,
                         excerpt=_redact_command(segment),
                         matched=matched,
+                    )
+                )
+                segment_flagged = True
+
+            account_change = _account_privilege_change(segment, segment_tokens)
+            if account_change:
+                findings.append(
+                    _finding(
+                        "ACCOUNT_PRIVILEGE_CHANGE",
+                        severity=Severity.HIGH,
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=_redact_command(segment),
+                        matched=account_change,
                     )
                 )
                 segment_flagged = True
