@@ -1009,7 +1009,7 @@ def test_scan_policy_schemas():
     for tool in response["result"]["tools"]:
         schema = tool["inputSchema"]
         props = schema["properties"]
-        if tool["name"] in {"scan_latest", "scan_transcript"}:
+        if tool["name"] in {"scan_latest", "scan_transcript", "session_stats"}:
             assert props["policy_preset"]["enum"] == ["default", "relaxed", "strict"]
             assert props["policy_preset"]["type"] == props["config"]["type"] == "string"
             assert props["config"]["minLength"] == 1

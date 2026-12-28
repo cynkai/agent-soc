@@ -33,6 +33,7 @@ def test_initialize_and_tools_list() -> None:
         "scan_transcript",
         "scan_latest",
         "list_sessions",
+        "session_stats",
         "list_rules",
         "config_audit",
         "check_command",

@@ -16,9 +16,11 @@ import json
 import os
 import stat
 import sys
+from types import SimpleNamespace
 from typing import Any, IO
 
 from . import TOOL_NAME, __version__
+from . import stats as _stats
 from .baseline import BaselineFingerprints, apply_baseline, load_baseline
 from .catalog import (
     DEFAULT_CODEX_DIR,
@@ -202,6 +204,66 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
                     ),
                 },
                 "claude_dir": {"type": "string"},
+            },
+        },
+    },
+    {
+        "name": "session_stats",
+        "description": (
+            "Return aggregate session statistics (counts by severity/rule/day, per-source breakdown) "
+            "for local Claude Code, Codex, OpenCode, Gemini CLI, or Copilot CLI sessions, "
+            "like `agent-soc stats --json`. Read-only and local-only: no data leaves the machine."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {
+                    "type": "string",
+                    "enum": list(SOURCES),
+                    "default": "claude-code",
+                },
+                "since": {
+                    "type": "string",
+                    "default": "7d",
+                    "description": (
+                        "Only include transcripts modified at or after this cutoff: a duration "
+                        "like 24h, 7d, 2w, or a local date YYYY-MM-DD. An OpenCode database is "
+                        "matched as one file and scanned whole."
+                    ),
+                },
+                "until": {
+                    "type": "string",
+                    "description": (
+                        "Only include transcripts modified on or before this cutoff: a duration "
+                        "like 24h, 7d, 2w, or a local date YYYY-MM-DD. An OpenCode database is "
+                        "matched as one file and scanned whole."
+                    ),
+                },
+                "claude_dir": {"type": "string"},
+                "codex_dir": {"type": "string"},
+                "gemini_dir": {"type": "string"},
+                "copilot_dir": {"type": "string"},
+                "opencode_db": {"type": "string"},
+                "workspace": {
+                    "type": "string",
+                    "description": "Allowed workspace root (defaults to transcript cwd)",
+                },
+                **_POLICY_PROPERTIES,
+                "no_config": {
+                    "type": "boolean",
+                    "description": "Skip discovered/global policy files (explicit-inputs-only posture).",
+                },
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["info", "low", "medium", "high", "critical"],
+                },
+                "baseline": {
+                    "type": "string",
+                    "description": (
+                        "Path to a baseline JSON file; matching findings are suppressed. "
+                        "Relative paths resolve against the server working directory."
+                    ),
+                },
             },
         },
     },
@@ -638,6 +700,81 @@ def _load_baseline_arg(args: dict[str, Any]) -> BaselineFingerprints | None:
         raise ValueError("baseline file could not be read as UTF-8") from None
 
 
+_STATS_SOURCE_ROOTS = ["claude_dir", "codex_dir", "gemini_dir", "copilot_dir", "opencode_db"]
+
+
+def _session_stats(args: dict[str, Any], claude_dir_default: str | None = None) -> dict[str, Any]:
+    source = args.get("source", "claude-code")
+    if not isinstance(source, str):
+        raise ValueError("invalid session source")
+    try:
+        source = normalize_source(source)
+    except ValueError:
+        raise ValueError("invalid session source") from None
+
+    since = args.get("since", "7d")
+    if not isinstance(since, str):
+        raise ValueError(
+            "invalid since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20"
+        )
+    try:
+        parse_since(since)
+    except ValueError:
+        raise ValueError(
+            "invalid since value; use a duration like 24h, 7d, 2w or a date like 2026-12-20"
+        ) from None
+
+    until = args.get("until")
+    if until is not None:
+        if not isinstance(until, str):
+            raise ValueError(
+                "invalid until value; use a duration like 24h, 7d, 2w or a date like 2026-12-20"
+            )
+        try:
+            parse_until(until)
+        except ValueError:
+            raise ValueError(
+                "invalid until value; use a duration like 24h, 7d, 2w or a date like 2026-12-20"
+            ) from None
+
+    for name in _STATS_SOURCE_ROOTS:
+        value = args.get(name)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"{name} must be a string")
+
+    claude_dir = args.get("claude_dir")
+    if not claude_dir:
+        claude_dir = claude_dir_default
+
+    no_config = args.get("no_config")
+    if no_config is not None and not isinstance(no_config, bool):
+        raise ValueError("no_config must be a boolean")
+
+    # Validate baseline eagerly for clean MCP errors.
+    _load_baseline_arg(args)
+    policy = _load_scan_policy(args)
+    _apply_policy_overrides(policy, args)
+
+    ns = SimpleNamespace(
+        source=source,
+        since=since,
+        until=until,
+        claude_dir=claude_dir,
+        codex_dir=args.get("codex_dir"),
+        gemini_dir=args.get("gemini_dir"),
+        copilot_dir=args.get("copilot_dir"),
+        opencode_db=args.get("opencode_db"),
+        source_roots=list(_STATS_SOURCE_ROOTS),
+        baseline=args.get("baseline"),
+        config=args.get("config"),
+        no_config=bool(no_config),
+        policy_preset=args.get("policy_preset"),
+        html=None,
+    )
+    result = _stats.collect(ns, policy)
+    return _text_result(json.dumps(result, indent=2, ensure_ascii=False))
+
+
 def _scan_paths(
     paths: list[str],
     args: dict[str, Any],
@@ -825,6 +962,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
                     + hint
                 )
             return _text_result(json.dumps({"sessions": records}, indent=2))
+        if name in ("session_stats", "stats_summary"):
+            return _session_stats(args, claude_dir_default=claude_dir_default)
         if name == "check_command":
             return _check_command(args)
         if name == "check_tool_call":
