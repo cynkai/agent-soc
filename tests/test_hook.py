@@ -282,7 +282,9 @@ def test_hook_other_event_does_not_scan(
     ws = tmp_path / "ws"
     ws.mkdir()
     transcript = make_transcript([_suspicious_call(str(ws))], cwd=str(ws), name="sess.jsonl")
-    for event in ("Stop", "PreToolUse"):
+    # PreToolUse is now a supported event (see tests/test_hook_pretooluse.py);
+    # only other/missing events still report the fixed unsupported-event error.
+    for event in ("Stop",):
         rc, out, err = _run_hook(monkeypatch, capsys, {"hook_event_name": event, "transcript_path": str(transcript)}, isolate_config=tmp_path)
         assert rc == EXIT_ERROR
         assert rc != 2

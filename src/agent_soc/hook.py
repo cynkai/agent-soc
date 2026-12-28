@@ -1,4 +1,4 @@
-"""Claude Code SessionEnd hook command."""
+"""Claude Code hook command: SessionEnd audits and PreToolUse blocking."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from pathlib import Path
 from typing import Any
 
 from .baseline import BaselineFingerprints, apply_baseline, load_baseline
+from .custom_rules import run_policy_rules
 from .engine import ScanDiagnostics, analyze
-from .models import Severity
+from .models import Session, Severity, ToolCall
 from .policy import Policy
 from .report import build_coverage
 
@@ -25,6 +26,11 @@ _ERR_INPUT = "agent-soc: hook: invalid hook input"
 _ERR_EVENT = "agent-soc: hook: only SessionEnd is supported"
 _ERR_TRANSCRIPT = "agent-soc: hook: missing or unsupported transcript"
 _ERR_BASELINE = "agent-soc: hook: baseline missing, invalid, or unsupported"
+_ERR_POLICY = "agent-soc: hook: policy error"
+_ERR_EVAL = "agent-soc: hook: evaluation error"
+
+# A PreToolUse block reason lists only static rule metadata, never tool input.
+_MAX_BLOCK_RULES = 5
 
 
 def _read_stdin() -> str:
@@ -107,6 +113,142 @@ def _format_message(total: int, counts: dict[str, int], incomplete: bool) -> str
     return msg
 
 
+def _load_hook_policy(
+    policy_preset: str | None, config: str | None, no_config: bool
+) -> Policy:
+    """Load policy using the same precedence logic as scan:
+    preset < discovered global < discovered project
+    explicit config is a single source above the preset
+    no_config skips discovery only
+    """
+    preset_name = policy_preset
+    config_path = config
+    if preset_name is None:
+        if config_path is not None:
+            from .policy import load_policy
+
+            return load_policy(config_path)
+        if no_config:
+            return Policy()
+        from .policy import load_discovered_policies
+
+        return load_discovered_policies()
+    from .policy import load_policy_with_preset
+
+    return load_policy_with_preset(preset_name, config_path=config_path, no_config=no_config)
+
+
+def _pretooluse_session(
+    payload: dict[str, Any], tool_name: str, tool_input: dict[str, Any]
+) -> Session:
+    """Build the in-memory Session/ToolCall a PreToolUse payload describes.
+
+    Field conventions match ClaudeCodeParser: source "claude-code", one call
+    with no result (the tool has not run), outcome "unknown". There is no
+    transcript, so the synthetic path is a fixed safe value.
+    """
+
+    def text(key: str) -> str | None:
+        value = payload.get(key)
+        return value if isinstance(value, str) else None
+
+    session_id = text("session_id")
+    cwd = text("cwd")
+    call = ToolCall(
+        source="claude-code",
+        path="hook://pretooluse",
+        line=1,
+        order=1,
+        tool_name=tool_name,
+        tool_input=tool_input,
+        session_id=session_id,
+        cwd=cwd,
+        tool_use_id=text("tool_use_id"),
+    )
+    return Session(
+        source="claude-code",
+        path="hook://pretooluse",
+        session_id=session_id,
+        cwd=cwd,
+        event_count=1,
+        tool_calls=[call],
+    )
+
+
+def _format_block_message(findings: list[Any]) -> str:
+    """A safe block reason: static rule ids/severities/counts only.
+
+    Never echoes the tool name, tool input, paths, or exception text; Claude
+    Code shows stderr to the agent and the user on a PreToolUse exit 2.
+    """
+    entries: list[str] = []
+    seen: set[str] = set()
+    extra = 0
+    for finding in findings:
+        rule = finding.rule
+        if rule in seen:
+            continue
+        seen.add(rule)
+        if len(entries) >= _MAX_BLOCK_RULES:
+            extra += 1
+            continue
+        entries.append(f"{rule} [{finding.severity.value}]")
+    detail = ", ".join(entries)
+    if extra:
+        detail += f", +{extra} more"
+    return (
+        f"agent-soc hook: blocked tool call ({len(findings)} finding(s): {detail}). "
+        "Follow the agent-soc policy before running this tool call."
+    )
+
+
+def _run_pretooluse(
+    payload: dict[str, Any], *, severity: Severity, baseline: str | None,
+    policy_preset: str | None, config: str | None, no_config: bool,
+) -> int:
+    """Evaluate one tool call before it runs; exit 2 to block risky calls."""
+    tool_name = payload.get("tool_name")
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        print(_ERR_INPUT, file=sys.stderr)
+        return EXIT_ERROR
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, dict):
+        print(_ERR_INPUT, file=sys.stderr)
+        return EXIT_ERROR
+
+    try:
+        policy = _load_hook_policy(policy_preset, config, no_config)
+    except (FileNotFoundError, ValueError, OSError):
+        # Policy loading errors are config errors; do not leak paths/details.
+        print(_ERR_POLICY, file=sys.stderr)
+        return EXIT_ERROR
+    policy.min_severity = severity
+
+    session = _pretooluse_session(payload, tool_name, tool_input)
+    try:
+        findings = run_policy_rules([session], policy)
+    except Exception:
+        # Fixed safe message: an evaluation failure must never exit 2 (that
+        # would block the call for the wrong reason) nor leak paths/secrets.
+        print(_ERR_EVAL, file=sys.stderr)
+        return EXIT_ERROR
+
+    if baseline is not None:
+        baseline_fingerprints = _load_hook_baseline(baseline)
+        if baseline_fingerprints is None:
+            print(_ERR_BASELINE, file=sys.stderr)
+            return EXIT_ERROR
+        if findings:
+            findings, _suppressed = apply_baseline(findings, baseline_fingerprints)
+
+    if not findings:
+        return EXIT_OK
+
+    # Exit 2 blocks the tool call; stderr is shown to the agent/user.
+    print(_format_block_message(findings), file=sys.stderr)
+    return EXIT_FINDINGS
+
+
 def run_hook(*, min_severity: str = "high", baseline: str | None = None,
              policy_preset: str | None = None, config: str | None = None,
              no_config: bool = False) -> int:
@@ -122,7 +264,14 @@ def run_hook(*, min_severity: str = "high", baseline: str | None = None,
         print(_ERR_INPUT, file=sys.stderr)
         return EXIT_ERROR
 
-    # Only SessionEnd is supported. Do not scan for other/missing events.
+    # SessionEnd audits the transcript; PreToolUse blocks risky calls.
+    # Do not scan for other/missing events.
+    if payload.get("hook_event_name") == "PreToolUse":
+        return _run_pretooluse(
+            payload, severity=severity, baseline=baseline,
+            policy_preset=policy_preset, config=config, no_config=no_config,
+        )
+
     if payload.get("hook_event_name") != "SessionEnd":
         print(_ERR_EVENT, file=sys.stderr)
         return EXIT_ERROR
@@ -137,33 +286,13 @@ def run_hook(*, min_severity: str = "high", baseline: str | None = None,
         print(_ERR_TRANSCRIPT, file=sys.stderr)
         return EXIT_ERROR
 
-    # Load policy using the same precedence logic as scan:
-    #   preset < discovered global < discovered project
-    #   explicit config is a single source above the preset
-    #   no_config skips discovery only
+    # Load policy using the same precedence logic as scan (shared with
+    # PreToolUse via _load_hook_policy).
     try:
-        preset_name = policy_preset
-        config_path = config
-        if preset_name is None:
-            if config_path is not None:
-                from .policy import load_policy
-
-                policy = load_policy(config_path)
-            elif no_config:
-                policy = Policy()
-            else:
-                from .policy import load_discovered_policies
-
-                policy = load_discovered_policies()
-        else:
-            from .policy import load_policy_with_preset
-
-            policy = load_policy_with_preset(
-                preset_name, config_path=config_path, no_config=no_config
-            )
+        policy = _load_hook_policy(policy_preset, config, no_config)
     except (FileNotFoundError, ValueError, OSError):
         # Policy loading errors are config errors; do not leak paths/details.
-        print("agent-soc: hook: policy error", file=sys.stderr)
+        print(_ERR_POLICY, file=sys.stderr)
         return EXIT_ERROR
 
     policy.min_severity = severity
