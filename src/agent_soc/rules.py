@@ -4403,6 +4403,16 @@ _UPLOAD_COMMAND_RE = re.compile(
     r"(?:-method\s+(?:post|put|patch)\b|-infile\b|-body\b|-form\b|--data\b|--form\b|-uploadfile\b)"
 )
 _UPLOAD_NC_PIPE_RE = re.compile(r"(?i)\|\s*(?:sudo\s+)?(?:nc|ncat|netcat)\b")
+# Known exfil webhook endpoints: sending to them is a data-transfer signal even
+# without explicit upload flags. Named endpoints are always transfer indicators;
+# generic /webhook paths only count when the request already uses upload methods.
+_WEBHOOK_DEST_RE = re.compile(
+    r"(?i)https?://(?:"
+    r"discord(?:app)?\.com/api/webhooks/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*"
+    r"|hooks\.slack\.com/services/[A-Za-z0-9_.\-]+(?:/[A-Za-z0-9_.\-]+)*"
+    r"|api\.telegram\.org/bot[^\s/]+/(?:sendMessage|sendDocument)\b"
+    r")"
+)
 # Commands in text that another program runs, as in docker exec app sh -c "...".
 _NETWORK_COMMAND_RE = re.compile(
     r"(?i)(?:^|[\s;&|(\"'`])(?:curl|wget)\s[^;|&]{0,1000}https?://"
@@ -4679,6 +4689,8 @@ def _network_request(
             return None
     if data and not request:
         request = _Request([], False)
+    if request and not request.sends and _WEBHOOK_DEST_RE.search(segment):
+        request = request._replace(sends=True)
     return request and request._replace(data=data or request.data)
 
 
@@ -4758,6 +4770,8 @@ def _egress_findings(
             f"Shell command requests data transfer to an external destination ({destination}) "
             "using upload-style flags or a remote-copy tool."
         )
+        if _WEBHOOK_DEST_RE.search(text):
+            description = f"Shell command sends data to a webhook endpoint ({destination})."
         if data and is_secret:
             description += f" The command references {data.what}."
     else:
