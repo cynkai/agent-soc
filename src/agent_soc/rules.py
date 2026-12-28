@@ -205,6 +205,24 @@ RULES: tuple[RuleInfo, ...] = (
         "or scripts that construct the destination indirectly.",
     ),
     RuleInfo(
+        "KUBERNETES_SECRET_ACCESS",
+        "Kubernetes secret or service account token access",
+        "credential-exfiltration",
+        Severity.HIGH,
+        "A command reads Kubernetes secrets or service account credentials, such as "
+        "`kubectl get/describe secret(s)` (including YAML/JSON output or wide scope "
+        "flags) or reads files under "
+        "`/var/run/secrets/kubernetes.io/serviceaccount/` (token, namespace, ca.crt). "
+        "These commands can expose cluster credentials or sensitive secret values.",
+        "Confirm the access was intended, avoid printing secret values into logs or "
+        "transcripts, and use least-privilege service accounts or scoped secret access "
+        "instead of broad secret reads.",
+        "Matches literal kubectl secret subcommands and explicit Kubernetes service "
+        "account token paths in command text; does not resolve aliases, variables, "
+        "scripts, or indirect API clients, and does not flag normal kubectl reads of "
+        "non-secret resources.",
+    ),
+    RuleInfo(
         "DESTRUCTIVE_RM",
         "Recursive forced deletion",
         "destructive-command",
@@ -5060,6 +5078,88 @@ _IMDS_REQUEST_TOOL_RE = re.compile(
 )
 
 
+_K8S_SA_PATH_RE = re.compile(
+    r"(?<![\w.-])/var/run/secrets/kubernetes\.io/serviceaccount/"
+    r"(?:token|ca\.crt|namespace)\b"
+)
+
+# kubectl global/command flags that consume the next token as a value.
+_KUBECTL_VALUE_FLAGS = {
+    "-n", "--namespace",
+    "--context", "--cluster", "--kubeconfig", "-s", "--server",
+    "--token", "--user", "--username", "--password",
+    "--certificate-authority", "--client-certificate", "--client-key",
+    "--tls-server-name", "--as", "--as-group", "--as-uid",
+    "--cache-dir", "--log-dir", "--log-file", "--profile-output",
+    "--request-timeout", "-v", "--v",
+    "-o", "--output", "-l", "--selector", "--field-selector",
+    "--sort-by", "--template", "--chunk-size", "--limit",
+    "-f", "--filename", "--kustomize", "-k", "--raw",
+    "--type", "--patch", "-p", "--grpc-port",
+}
+
+
+def _is_kubectl_secret_resource(token: str) -> bool:
+    low = token.lower()
+    name = low.split("/", 1)[0]
+    return (
+        name in {"secret", "secrets"}
+        or name.startswith("secret.")
+        or name.startswith("secrets.")
+    )
+
+
+def _kubernetes_secret_access(segment: str, words: tuple[str, ...]) -> str | None:
+    """Return a match label when a command reads Kubernetes secrets or SA tokens."""
+    if _K8S_SA_PATH_RE.search(segment):
+        return "k8s_serviceaccount_path"
+
+    arguments = _without_redirections(words)
+    command = os.path.basename(arguments[0]).lower() if arguments else ""
+    if command != "kubectl":
+        return None
+
+    # Parse kubectl [global flags] <verb> [args...]
+    verb: str | None = None
+    positionals: list[str] = []
+    i = 1
+    while i < len(arguments):
+        tok = arguments[i]
+        if tok == "--":
+            for rest in arguments[i + 1 :]:
+                if not rest.startswith("-"):
+                    positionals.append(rest)
+            break
+        if tok.startswith("-"):
+            name = tok.split("=", 1)[0].lower()
+            if "=" in tok:
+                i += 1
+                continue
+            if name in _KUBECTL_VALUE_FLAGS:
+                i += 2
+                continue
+            # Attached short flag like -nfoo (but not --long).
+            if name.startswith("-n") and len(tok) > 2 and not tok.startswith("--"):
+                i += 1
+                continue
+            i += 1
+            continue
+        if verb is None:
+            verb = tok.lower()
+            i += 1
+            continue
+        positionals.append(tok)
+        i += 1
+
+    if verb not in {"get", "describe"}:
+        return None
+
+    for tok in positionals:
+        if _is_kubectl_secret_resource(tok):
+            return f"kubectl_{verb}_secret"
+    return None
+
+
 def _imds_credential_access(segment: str, words: tuple[str, ...]) -> str | None:
     """Return a match label when a command targets a cloud metadata credential endpoint."""
     command = _command_name(_without_redirections(words))
@@ -6818,6 +6918,22 @@ def _evaluate_call(
                         description=(
                             "The command accesses a cloud instance metadata endpoint "
                             "that can expose instance credentials."
+                        ),
+                    )
+                )
+                segment_flagged = True
+
+            k8s_secret = _kubernetes_secret_access(segment, segment_tokens)
+            if k8s_secret:
+                findings.append(
+                    _command_finding(
+                        call,
+                        "KUBERNETES_SECRET_ACCESS",
+                        segment,
+                        k8s_secret,
+                        description=(
+                            "The command reads Kubernetes secrets or service account "
+                            "credentials that can expose cluster tokens or sensitive values."
                         ),
                     )
                 )
