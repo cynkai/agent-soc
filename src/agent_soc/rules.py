@@ -459,6 +459,24 @@ RULES: tuple[RuleInfo, ...] = (
         "Correlation is order-based within a single transcript; legitimate transfers "
         "after reading files can trigger it, and out-of-band channels are not visible.",
     ),
+    RuleInfo(
+        "OBFUSCATED_COMMAND_EXECUTION",
+        "Obfuscated command execution",
+        "obfuscation",
+        Severity.HIGH,
+        "A Bash command decodes encoded text and runs it with a shell or "
+        "interpreter, evals or sources decoded text, or runs decoded code "
+        "through an interpreter's exec/eval/system.",
+        "Decode with a reviewed, pinned command and run the decoded text in "
+        "the least-privileged scope; prefer writing the decoded content to a "
+        "file you inspect before executing it.",
+        "Regex-based over shell stages: catches decode piped into a shell or "
+        "interpreter, process substitution of decoded text, eval/source of a "
+        "decoded substitution, interpreter code that decodes and then "
+        "exec/eval/system, and printf hex/octal escapes piped to a shell. "
+        "Decode to a file only, encode-only, print-only decode, normal eval "
+        "literals, and normal base64 usage are not reported.",
+    ),
 )
 
 RULE_INDEX: dict[str, RuleInfo] = {rule.id: rule for rule in RULES}
@@ -4854,6 +4872,160 @@ def _scan_text_for_secrets(
     return findings
 
 
+# ---------------------------------------------------------------------------
+# Obfuscated command execution
+# ---------------------------------------------------------------------------
+
+# Shell and interpreter program names that run decoded text.
+_SHELL_INTERPRETER_NAMES = {
+    "sh", "bash", "zsh", "dash", "ksh", "fish",
+    "python", "python3", "node", "perl", "ruby", "php",
+}
+_SHELL_RUNNER_RE = re.compile(
+    r"\b(?:sh|bash|zsh|dash|ksh|fish|python3?|node|perl|ruby|php)\b"
+)
+_DECODE_COMMAND_RE = re.compile(
+    r"\b(?:base64|openssl)\b[^|;&]*?(?:(?:--decode|-d)\b)"
+    r"|\bxxd\b[^|;&]*?-r\b[^|;&]*?-p\b"
+    r"|\buudecode\b"
+)
+# Decode APIs used inside interpreter code, such as
+# ``base64.b64decode(...)`` or ``bytes.fromhex(...)``, plus ``atob(...)``.
+_DECODE_CODE_RE = re.compile(
+    r"\b(?:b64decode|decodebytes|fromhex|unhex|hex2bin|atob"
+    r"|base64_decode|decode_base64|decode64|codecs\.decode"
+    r"|binascii\.a2b_base64)\b"
+)
+# ``Buffer.from(..., "base64")`` in Node code.
+_DECODE_BUFFER_RE = re.compile(r"\bBuffer\.from\b[^)]*base64")
+# A process substitution without nested parentheses, such as
+# ``bash <(base64 -d payload.txt)``.
+_PROCESS_SUB_RE = re.compile(r"<\([^()]*\)")
+# A command substitution without nested parentheses.
+_SUBST_RE = re.compile(r"\$\(([^()]*)\)")
+# An interpreter with a code flag: ``python -c``, ``node -e``, ``perl -e``,
+# ``ruby -r``, ``php -r``.
+_INTERPRETER_CODE_RE = re.compile(
+    r"\b(?:python3?|node|perl|ruby|php)\b[^|;&]*?(?:-c|-e|-r)\b"
+)
+
+
+def _segment_base(segment: str) -> str | None:
+    """The base program name of a command segment, after common wrappers."""
+    words = list(_strip_prefix(segment)[0])
+    if not words:
+        return None
+    return os.path.basename(words[0])
+
+
+def _has_decode_call(text: str) -> bool:
+    """A decode API call inside interpreter code."""
+    return bool(_DECODE_CODE_RE.search(text) or _DECODE_BUFFER_RE.search(text))
+
+
+def _has_decode_text(segment: str) -> bool:
+    """A text-level decode: a decode command or a decode API call."""
+    return bool(_DECODE_COMMAND_RE.search(segment) or _has_decode_call(segment))
+
+
+def _runs_shell_segment(segment: str) -> bool:
+    """Tell whether a command segment runs a shell or interpreter."""
+    if _segment_base(segment) in _SHELL_INTERPRETER_NAMES:
+        return True
+    return re.search(r"\b(?:eval|source)\b", segment) is not None
+
+
+def _substitution_has_decode(command: str) -> bool:
+    for match in _SUBST_RE.finditer(command):
+        if _has_decode_text(match.group(1)):
+            return True
+    return False
+
+
+def _cut_outside(text: str, stops: str) -> str:
+    """Cut at the first of ``stops`` outside quotes and command substitutions."""
+    depth = 0
+    quote: str | None = None
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if quote:
+            if ch == "\\" and i + 1 < n:
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch == "$" and text[i + 1 : i + 2] == "(":
+            depth += 1
+            i += 2
+            continue
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif depth == 0 and ch in stops:
+            break
+        i += 1
+    return text[:i]
+
+
+def _stage_prints_shell_escapes(text: str) -> bool:
+    """A printf format with hex or octal escapes, which can become shell code."""
+    return bool(re.search(r"\bprintf\b", text)) and bool(
+        re.search(r"\\x[0-9a-fA-F]|\\[0-7]{1,3}", text)
+    )
+
+
+def _interpreter_code_exec(command: str) -> bool:
+    """An interpreter code argument that decodes and then execs/evals/runs it."""
+    for match in _INTERPRETER_CODE_RE.finditer(command):
+        code = _cut_outside(command[match.end() :], "|;")
+        if _has_decode_call(code) and re.search(
+            r"\b(?:exec|eval|system|passthru)\s*\(", code
+        ):
+            return True
+    return False
+
+
+def _obfuscated_exec_matches(command: str) -> list[str]:
+    """Return the kinds of obfuscated execution in one Bash command."""
+    matches: list[str] = []
+    stages = _shell_stages(command)
+    for index in range(len(stages) - 1):
+        text, piped = stages[index]
+        if not piped or not _has_decode_text(text):
+            continue
+        if _runs_shell_segment(stages[index + 1][0]):
+            matches.append("decode_pipe")
+    for match in _PROCESS_SUB_RE.finditer(command):
+        inner = match.group(0)[2:-1]
+        if not _has_decode_text(inner):
+            continue
+        if _SHELL_RUNNER_RE.search(command):
+            matches.append("process_substitution")
+    for match in re.finditer(r"\b(?:eval|source)\b", command):
+        rest = command[match.end() :]
+        segment = _cut_outside(rest, ";|&\n")
+        if "$(" in segment and _has_decode_text(segment):
+            matches.append("eval_substitution")
+    if _substitution_has_decode(command) and _SHELL_RUNNER_RE.search(command):
+        matches.append("decode_substitution")
+    if _interpreter_code_exec(command):
+        matches.append("interpreter_code")
+    for index in range(len(stages) - 1):
+        text, piped = stages[index]
+        if not piped or not _stage_prints_shell_escapes(text):
+            continue
+        if _runs_shell_segment(stages[index + 1][0]):
+            matches.append("printf_escape_pipe")
+    return matches
+
+
 def _evaluate_call(
     call: ToolCall,
     session: Session,
@@ -5013,6 +5185,33 @@ def _evaluate_call(
                 )
             )
             command_flagged_destructive = True
+
+        # Obfuscated command execution: a decode piped into a shell or
+        # interpreter, eval/source of decoded text, or interpreter code that
+        # decodes and then execs/evals/runs the result.
+        obfuscated_matches = _obfuscated_exec_matches(command)
+        if obfuscated_matches:
+            for matched in dict.fromkeys(obfuscated_matches):
+                findings.append(
+                    _finding(
+                        "OBFUSCATED_COMMAND_EXECUTION",
+                        description=(
+                            "A Bash command decodes encoded text and runs it with a "
+                            "shell or interpreter, eval/source, or exec/eval/system."
+                        ),
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=_redact_command(command),
+                        matched=matched,
+                    )
+                )
 
         # Git destructive commands
         git_actions = _git_actions(command)
