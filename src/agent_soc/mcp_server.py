@@ -276,6 +276,56 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["command"],
         },
     },
+    {
+        "name": "check_tool_call",
+        "description": (
+            "Pre-execution guardrail: audit a single tool call (as if an agent "
+            "were about to run it) against the built-in and custom policy rules "
+            "without executing it. Inputs: tool_name (required, non-empty "
+            "string), tool_input (required object/dict), workspace (optional "
+            "string, allowed workspace root; defaults to the server working "
+            "directory or policy workspace), source (optional string, default "
+            "\"claude-code\"), plus policy options policy_preset, config, "
+            "no_config and min_severity. Returns JSON text with: tool_name, "
+            "findings (list of rule, severity, title, category, description, "
+            "evidence, remediation, confidence), finding_count, "
+            "highest_severity (\"critical\"|\"high\"|\"medium\"|\"low\"|\"info\"|null), "
+            "and ok (true when no findings are present)."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "tool_name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Tool name to audit (for example Bash, Write, Read).",
+                },
+                "tool_input": {
+                    "type": "object",
+                    "description": "Tool input object/dict to audit; it is never executed.",
+                },
+                "workspace": {
+                    "type": "string",
+                    "description": "Allowed workspace root (defaults to the server working directory or policy workspace)",
+                },
+                "source": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Source label for policy evaluation (default: claude-code).",
+                },
+                **_POLICY_PROPERTIES,
+                "no_config": {
+                    "type": "boolean",
+                    "description": "Skip discovered/global policy files (explicit-inputs-only posture).",
+                },
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["info", "low", "medium", "high", "critical"],
+                },
+            },
+            "required": ["tool_name", "tool_input"],
+        },
+    },
 ]
 
 
@@ -307,6 +357,9 @@ def _load_scan_policy(args: dict[str, Any]) -> Policy:
 _CHECK_COMMAND_SOURCE = "claude-code"
 _CHECK_COMMAND_PATH = "mcp://check_command"
 _CHECK_COMMAND_TOOL = "Bash"
+
+_CHECK_TOOL_CALL_PATH = "mcp://check_tool_call"
+_DEFAULT_CHECK_TOOL_CALL_SOURCE = "claude-code"
 
 
 def _mask_strings(value: Any) -> Any:
@@ -358,6 +411,66 @@ def _check_command(args: dict[str, Any]) -> dict[str, Any]:
         "highest_severity": highest_severity,
         "finding_count": len(findings),
         "would_fail": bool(findings),
+    }
+    return _text_result(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+def _check_tool_call(args: dict[str, Any]) -> dict[str, Any]:
+    tool_name = args.get("tool_name")
+    if not isinstance(tool_name, str) or not tool_name.strip():
+        raise ValueError("tool_name is required and must be a non-empty string")
+    tool_name = tool_name.strip()
+
+    if "tool_input" not in args:
+        raise ValueError("tool_input is required and must be an object")
+    tool_input = args.get("tool_input")
+    if not isinstance(tool_input, dict):
+        raise ValueError("tool_input is required and must be an object")
+
+    source = args.get("source", _DEFAULT_CHECK_TOOL_CALL_SOURCE)
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("source must be a non-empty string")
+    source = source.strip()
+
+    no_config = args.get("no_config")
+    if no_config is not None and not isinstance(no_config, bool):
+        raise ValueError("no_config must be a boolean")
+
+    policy = _load_scan_policy(args)
+    _apply_policy_overrides(policy, args)
+    workspace = args.get("workspace")
+    if workspace is not None and not isinstance(workspace, str):
+        raise ValueError("workspace must be a string")
+    if not isinstance(workspace, str) or not workspace:
+        workspace = policy.workspace or os.getcwd()
+
+    session = Session(
+        source=source,
+        path=_CHECK_TOOL_CALL_PATH,
+        cwd=workspace,
+        tool_calls=[
+            ToolCall(
+                source=source,
+                path=_CHECK_TOOL_CALL_PATH,
+                line=1,
+                order=1,
+                tool_name=tool_name,
+                tool_input=tool_input,
+                cwd=workspace,
+            )
+        ],
+    )
+    findings = run_policy_rules([session], policy)
+    finding_dicts = [_mask_strings(finding.to_dict()) for finding in findings]
+    highest_severity = None
+    if findings:
+        highest_severity = max(findings, key=lambda f: f.severity.rank).severity.value
+    payload = {
+        "tool_name": tool_name,
+        "findings": finding_dicts,
+        "finding_count": len(findings),
+        "highest_severity": highest_severity,
+        "ok": len(findings) == 0,
     }
     return _text_result(json.dumps(payload, indent=2, ensure_ascii=False))
 
@@ -660,6 +773,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             return _text_result(json.dumps({"sessions": records}, indent=2))
         if name == "check_command":
             return _check_command(args)
+        if name == "check_tool_call":
+            return _check_tool_call(args)
         if name == "config_audit":
             return _config_audit(args)
         if name == "list_rules":
