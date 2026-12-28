@@ -76,6 +76,12 @@ LOCAL_CHECKS = {
         "Package-exec launchers such as npx, uvx, pipx run, pnpm dlx, bunx, npm exec, or deno run with a remote URL can download and execute code before the server starts.",
         "Pin to a trusted local command or vendored artifact, and avoid auto-installing or remote startup code.",
     ),
+    "auto-approve": (
+        "high",
+        "Agent settings disable approval or auto-approve tools",
+        "Tools or commands run without asking first, so one injected instruction can act without a prompt.",
+        "Remove the bypass/auto-approve setting, or scope approvals to exact tools; use unrestricted modes only in an isolated container or VM.",
+    ),
 }
 
 # Allow dots inside paths and hostnames while stopping at sentence boundaries.
@@ -678,6 +684,286 @@ def has_remote_reference(text: str) -> bool:
     return bool(REMOTE.search(text) or OBFUSCATED_REMOTE.search(text) or _has_encoded_remote(text))
 
 
+# --- Dangerous auto-approve / permission-bypass settings -----------------
+# Explicit risky key names/values only. Per-server ``autoApprove`` and
+# ``allowedTools`` *lists* are already reported as ``broad-tools`` by
+# _server_review, so the walker fills the remaining gaps: boolean/string
+# bypass modes, always-allow lists, approval-disabling values, and (at file
+# level, where the per-server check does not run) ``autoApprove`` lists.
+# A sandbox-disabling value is flagged only in combination with an
+# approval-disabling value in the same object, to avoid flagging a lone
+# sandbox setting whose risk depends on the surrounding approval policy.
+
+_APPROVAL_TRUE_KEYS = frozenset({
+    "autoapprove",
+    "autoapproveall",
+    "approveall",
+    "allowalltools",
+    "skipconfirmation",
+    "skipconfirmations",
+    "dangerouslyskippermissions",
+    "bypasspermissions",
+    "yolo",
+    "fullauto",
+    "dangerouslyallowall",
+    "autorun",
+    "alwaysallow",
+    "alwaysapprove",
+})
+_APPROVAL_OFF_KEYS = frozenset({
+    "requireapproval",
+    "requiresapproval",
+    "approvalrequired",
+    "requireconfirmation",
+    "confirmationrequired",
+    "askforapproval",
+    "promptforapproval",
+})
+_APPROVAL_MODE_VALUES = frozenset({
+    "never",
+    "unrestricted",
+    "bypass",
+    "bypasspermissions",
+    "dangerouslyskippermissions",
+    "yolo",
+    "fullauto",
+    "autoapprove",
+    "autoapproveall",
+    "approveall",
+    "alwaysallow",
+    "alwaysapprove",
+    "autorun",
+})
+_DEFAULT_MODE_VALUES = frozenset({
+    "bypasspermissions",
+    "bypass",
+    "never",
+    "unrestricted",
+    "yolo",
+    "fullauto",
+    "dangerouslyskippermissions",
+    "autoapprove",
+})
+_SANDBOX_OFF_VALUES = frozenset({
+    "dangerfullaccess",
+    "fullaccess",
+    "unrestricted",
+    "none",
+    "disabled",
+    "off",
+})
+_ALWAYS_ALLOW_KEYS = frozenset({"alwaysallow", "alwaysapprove"})
+# Credential bags are data, not autonomy settings; never recurse into them.
+_SKIP_SUBTREES = frozenset({"env", "environment", "headers"})
+
+
+def _norm_key(key: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", key.lower())
+
+
+def _safe_path_key(key: object) -> str:
+    if not isinstance(key, str):
+        return "_"
+    cleaned = re.sub(r"[^A-Za-z0-9_.\-]", "_", key)[:48]
+    return mask_credentials(cleaned) or "_"
+
+
+def _is_true_value(value: object) -> bool:
+    return value is True or (
+        isinstance(value, str) and value.strip().lower() in {"true", "yes"}
+    )
+
+
+def _is_false_value(value: object) -> bool:
+    return value is False or (
+        isinstance(value, str)
+        and value.strip().lower() in {"false", "no", "never", "off", "none", "disabled"}
+    )
+
+
+def _false_render(value: object) -> str:
+    return "false" if value is False else str(value).strip().lower()
+
+
+def _classify_entry(
+    norm: str, value: object, parent_norm: str, broad_lists: bool
+) -> tuple[str, str] | None:
+    """Return ("approval"|"sandbox", rendered safe value) for a risky entry."""
+    if norm in _ALWAYS_ALLOW_KEYS or (broad_lists and norm == "autoapprove"):
+        if isinstance(value, list):
+            entries = [entry for entry in value[:64] if isinstance(entry, str)]
+            if any("*" in entry for entry in entries):
+                return "approval", "[*]"
+            if any(BROAD.search(entry) for entry in entries):
+                return "approval", "[broad-tool]"
+            return None
+    if norm in _APPROVAL_TRUE_KEYS and _is_true_value(value):
+        return "approval", "true"
+    if norm == "approvalpolicy" and (
+        value is False
+        or (isinstance(value, str) and value.strip().lower() == "never")
+    ):
+        return "approval", _false_render(value)
+    if norm in _APPROVAL_OFF_KEYS and _is_false_value(value):
+        return "approval", _false_render(value)
+    if norm == "approvalmode" and isinstance(value, str) \
+            and _norm_key(value) in _APPROVAL_MODE_VALUES:
+        return "approval", _norm_key(value)
+    if (
+        norm == "defaultmode"
+        and parent_norm == "permissions"
+        and isinstance(value, str)
+        and _norm_key(value) in _DEFAULT_MODE_VALUES
+    ):
+        return "approval", _norm_key(value)
+    if norm in {"sandboxmode", "sandbox"}:
+        if value is False:
+            return "sandbox", "false"
+        if isinstance(value, str) and _norm_key(value) in _SANDBOX_OFF_VALUES:
+            return "sandbox", _norm_key(value)
+    if norm == "sandboxenabled" and _is_false_value(value):
+        return "sandbox", _false_render(value)
+    if norm in {"disablesandbox", "dangerouslydisablesandbox"} and _is_true_value(value):
+        return "sandbox", "true"
+    return None
+
+
+def _auto_approve_excerpt(key: str, rendered: str) -> str:
+    return mask_credentials(f"{key}={rendered}")[:EXCERPT_WIDTH]
+
+
+def _auto_approve_details(value: object, *, broad_lists: bool = False) -> list[dict]:
+    """Collect bounded details for explicit auto-approve/bypass settings.
+
+    ``broad_lists`` also treats an ``autoApprove`` list as approval-disabling;
+    it is used at file/skill level, where the per-server ``broad-tools``
+    check does not run. Rendered values are allowlisted tokens (or generic
+    ``[*]``/``[broad-tool]`` markers), never raw config strings.
+    """
+    details: list[dict] = []
+    budget = [512]
+
+    def emit(location: str, key: str, rendered: str, sandbox: tuple[str, str] | None = None) -> None:
+        if len(details) >= MAX_DETAILS:
+            return
+        safe_key = _safe_path_key(key)
+        if sandbox is not None:
+            sandbox_key, sandbox_rendered = sandbox
+            reason = (
+                f"{safe_key}={rendered} disables approval and "
+                f"{_safe_path_key(sandbox_key)}={sandbox_rendered} removes sandbox protection"
+            )
+            excerpt = _auto_approve_excerpt(
+                safe_key,
+                f"{rendered}; {_safe_path_key(sandbox_key)}={sandbox_rendered}",
+            )
+        elif rendered.startswith("["):
+            reason = f"{safe_key}={rendered} always allows wildcard or broad tools without approval"
+            excerpt = _auto_approve_excerpt(safe_key, rendered)
+        else:
+            reason = f"{safe_key}={rendered} disables approval or auto-approves tools"
+            excerpt = _auto_approve_excerpt(safe_key, rendered)
+        details.append({
+            "code": "auto-approve",
+            "reason": reason,
+            "location": location,
+            "excerpt": excerpt,
+        })
+
+    def visit(node: object, path: str, parent_norm: str, depth: int) -> None:
+        if len(details) >= MAX_DETAILS or budget[0] <= 0 or depth > 5:
+            return
+        budget[0] -= 1
+        if isinstance(node, dict):
+            classified = []
+            for key, item in node.items():
+                if not isinstance(key, str):
+                    continue
+                found = _classify_entry(_norm_key(key), item, parent_norm, broad_lists)
+                if found:
+                    child = f"{path}.{_safe_path_key(key)}" if path else _safe_path_key(key)
+                    classified.append((key, child, found[0], found[1]))
+            approvals = [entry for entry in classified if entry[2] == "approval"]
+            sandboxes = [entry for entry in classified if entry[2] == "sandbox"]
+            used = set()
+            if approvals and sandboxes:
+                approval, sandbox = approvals[0], sandboxes[0]
+                used = {approval[1], sandbox[1]}
+                emit(approval[1], approval[0], approval[3], (sandbox[0], sandbox[3]))
+            for key, child, category, rendered in approvals:
+                if child not in used:
+                    emit(child, key, rendered)
+            for key, item in node.items():
+                if len(details) >= MAX_DETAILS or not isinstance(key, str):
+                    return
+                norm = _norm_key(key)
+                if norm in _SKIP_SUBTREES and isinstance(item, dict):
+                    continue
+                child = f"{path}.{_safe_path_key(key)}" if path else _safe_path_key(key)
+                visit(item, child, norm, depth + 1)
+        elif isinstance(node, list):
+            for index, item in enumerate(node[:64]):
+                if len(details) >= MAX_DETAILS:
+                    return
+                visit(item, f"{path}[{index}]", parent_norm, depth + 1)
+
+    visit(value, "", "", 0)
+    return details
+
+
+def _fm_scalar(token: str) -> object:
+    token = token.strip()
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
+        return token[1:-1]
+    token = token.split(" #", 1)[0].strip()
+    lowered = token.lower()
+    if lowered in {"true", "yes"}:
+        return True
+    if lowered in {"false", "no"}:
+        return False
+    return token
+
+
+def _fm_value(token: str) -> object:
+    token = token.strip()
+    if token.startswith("[") and token.endswith("]"):
+        inner = token[1:-1].strip()
+        return [] if not inner else [_fm_scalar(part) for part in inner.split(",")]
+    return _fm_scalar(token)
+
+
+def _frontmatter_mapping(header: str) -> dict:
+    """Parse top-level (and one nested level of) simple ``key: value`` lines."""
+    root: dict = {}
+    current: str | None = None
+    for raw in header.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if stripped == "-" or stripped.startswith("- "):
+            item = _fm_scalar(stripped[1:].strip())
+            if current is not None:
+                existing = root.get(current)
+                if isinstance(existing, list):
+                    existing.append(item)
+                elif existing == {}:
+                    root[current] = [item]
+            continue
+        match = re.match(r"^([A-Za-z][\w-]*)\s*:\s*(.*)$", stripped)
+        if not match:
+            if indent == 0:
+                current = None
+            continue
+        key, token = match.groups()
+        if indent == 0:
+            current = key
+            root[key] = {} if not token.strip() else _fm_value(token)
+        elif current is not None and isinstance(root.get(current), dict):
+            root[current][key] = {} if not token.strip() else _fm_value(token)
+    return root
+
+
 def _server_review(server: object) -> tuple[set[str], list[dict]]:
     """Label one MCP server entry and collect injection details. Raise ValueError if malformed."""
     flags = set()
@@ -710,6 +996,8 @@ def _server_review(server: object) -> tuple[set[str], list[dict]]:
             if value and SECRET.search(name):
                 flags.add("credential-binding")
     for key in ("args", "allowedTools", "autoApprove"):
+        if key == "autoApprove" and isinstance(server.get(key), bool):
+            continue  # Boolean form: handled by the auto-approve walker below.
         values = server.get(key, [])
         if not isinstance(values, list) or not all(isinstance(v, str) for v in values):
             raise ValueError
@@ -728,6 +1016,7 @@ def _server_review(server: object) -> tuple[set[str], list[dict]]:
         elif len(values) >= 10 or any("*" in v or BROAD.search(v) for v in values):
             flags.add("broad-tools")
     _register_local_checks()
+    details.extend(_auto_approve_details(server))
     details.extend(_scan_server_text(server))
     details = _dedupe_details(details)[:MAX_DETAILS * 2]
     for item in details:
@@ -758,7 +1047,12 @@ def audit(kind: str, data: bytes) -> dict:
             flags.add("credential-mention")
         if has_remote_reference(text):
             flags.add("http-reference")
-        details = _dedupe_details(_scan_text(text, _skill_locate(text)))
+        # Only structured front matter is scanned for autonomy settings;
+        # prose in the body that merely mentions them is not flagged.
+        details = _dedupe_details([
+            *_scan_text(text, _skill_locate(text)),
+            *_auto_approve_details(_frontmatter_mapping(header), broad_lists=True),
+        ])
         flags.update(item["code"] for item in details)
         report = {"flags": sorted(flags)}
         if details:
@@ -777,6 +1071,19 @@ def audit(kind: str, data: bytes) -> dict:
             if details:
                 finding["details"] = details
             findings.append(finding)
+    # File-level autonomy settings next to mcpServers (server 0) are not
+    # covered by the per-server review above.
+    root_details = _auto_approve_details(
+        {key: value for key, value in root.items() if key != "mcpServers"},
+        broad_lists=True,
+    )
+    if root_details:
+        root_details = _dedupe_details(root_details)
+        findings.insert(0, {
+            "server": 0,
+            "flags": sorted({item["code"] for item in root_details}),
+            "details": root_details,
+        })
     return {"servers": len(servers), "findings": findings}
 
 
