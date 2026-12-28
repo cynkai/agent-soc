@@ -38,6 +38,7 @@ def test_initialize_and_tools_list() -> None:
         "config_audit",
         "check_command",
         "check_tool_call",
+        "scan_text",
     }
     for tool in resp["result"]["tools"]:
         assert tool["description"]

@@ -1015,7 +1015,7 @@ def test_scan_policy_schemas():
             assert props["config"]["minLength"] == 1
             assert "explicit policy TOML file" in props["config"]["description"]
             assert not {"policy_preset", "config"}.intersection(schema.get("required", []))
-        elif tool["name"] in {"check_command", "check_tool_call"}:
+        elif tool["name"] in {"check_command", "check_tool_call", "scan_text"}:
             assert props["policy_preset"]["enum"] == ["default", "relaxed", "strict"]
             assert props["config"]["minLength"] == 1
         else:

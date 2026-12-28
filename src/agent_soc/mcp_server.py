@@ -6,6 +6,7 @@ Exposes read-only audit tools:
   * list_sessions(limit?, source?, search?, claude_dir?, codex_dir?, gemini_dir?, copilot_dir?, opencode_db?, since?, until?)
   * list_rules()
   * check_command(command, workspace?, policy_preset?, config?, min_severity?)
+  * scan_text(text, label?, source?, workspace?, policy_preset?, config?, no_config?, min_severity?, baseline?)
 
 Only Python's standard library is used. No network access is performed.
 """
@@ -66,6 +67,8 @@ SUPPORTED_PROTOCOLS = ("2024-11-05", "2025-03-26", "2025-06-18")
 MAX_MESSAGE_BYTES = 2 * 1024 * 1024
 # Bound for a single check_command command string.
 MAX_CHECK_COMMAND_CHARS = 4096
+# Bound for scan_text input size.
+MAX_SCAN_TEXT_BYTES = 256 * 1024
 MAX_BATCH_ITEMS = 100
 MAX_ERROR_CHARS = 8 * 1024
 MAX_EXPANDED_PATHS = 256
@@ -411,6 +414,57 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
             "required": ["tool_name", "tool_input"],
         },
     },
+    {
+        "name": "scan_text",
+        "description": (
+            "Preflight arbitrary text (tool output, prompts, fetched pages, or snippets) "
+            "against the agent-soc detection rules without executing anything. The text is "
+            "evaluated as synthetic tool output so secret-exposure and prompt-injection "
+            "output rules apply. Returns deterministic JSON with finding_count, "
+            "highest_severity, and masked findings. Local-only: no data leaves the machine."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Text to scan (required). Treated as tool output; never executed.",
+                },
+                "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Synthetic tool name/context label (default: \"text\").",
+                },
+                "source": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Source label for policy evaluation (default: \"claude-code\").",
+                },
+                "workspace": {
+                    "type": "string",
+                    "description": "Allowed workspace root (defaults to the server working directory or policy workspace)",
+                },
+                **_POLICY_PROPERTIES,
+                "no_config": {
+                    "type": "boolean",
+                    "description": "Skip discovered/global policy files (explicit-inputs-only posture).",
+                },
+                "min_severity": {
+                    "type": "string",
+                    "enum": ["info", "low", "medium", "high", "critical"],
+                },
+                "baseline": {
+                    "type": "string",
+                    "description": (
+                        "Path to a baseline JSON file; matching findings are suppressed. "
+                        "Relative paths resolve against the server working directory."
+                    ),
+                },
+            },
+            "required": ["text"],
+        },
+    },
 ]
 
 
@@ -557,6 +611,77 @@ def _check_tool_call(args: dict[str, Any]) -> dict[str, Any]:
         "highest_severity": highest_severity,
         "ok": len(findings) == 0,
     }
+    return _text_result(json.dumps(payload, indent=2, ensure_ascii=False))
+
+
+_SCAN_TEXT_PATH = "mcp://scan_text"
+_DEFAULT_SCAN_TEXT_LABEL = "text"
+_DEFAULT_SCAN_TEXT_SOURCE = "claude-code"
+
+
+def _scan_text(args: dict[str, Any]) -> dict[str, Any]:
+    text = args.get("text")
+    if not isinstance(text, str) or not text:
+        raise ValueError("text is required and must be a non-empty string")
+    if len(text.encode("utf-8")) > MAX_SCAN_TEXT_BYTES:
+        raise ValueError(f"text is too large (limit {MAX_SCAN_TEXT_BYTES} bytes)")
+
+    label = args.get("label", _DEFAULT_SCAN_TEXT_LABEL)
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("label must be a non-empty string")
+    label = label.strip()
+
+    source = args.get("source", _DEFAULT_SCAN_TEXT_SOURCE)
+    if not isinstance(source, str) or not source.strip():
+        raise ValueError("source must be a non-empty string")
+    source = source.strip()
+
+    no_config = args.get("no_config")
+    if no_config is not None and not isinstance(no_config, bool):
+        raise ValueError("no_config must be a boolean")
+
+    baseline = _load_baseline_arg(args)
+    policy = _load_scan_policy(args)
+    _apply_policy_overrides(policy, args)
+    workspace = args.get("workspace")
+    if workspace is not None and not isinstance(workspace, str):
+        raise ValueError("workspace must be a string")
+    if not isinstance(workspace, str) or not workspace:
+        workspace = policy.workspace or os.getcwd()
+
+    session = Session(
+        source=source,
+        path=_SCAN_TEXT_PATH,
+        cwd=workspace,
+        tool_calls=[
+            ToolCall(
+                source=source,
+                path=_SCAN_TEXT_PATH,
+                line=1,
+                order=1,
+                tool_name=label,
+                tool_input={"path": label},
+                result_text=text,
+                cwd=workspace,
+            )
+        ],
+    )
+    findings = run_policy_rules([session], policy)
+    baseline_suppressed = 0
+    if baseline is not None:
+        findings, suppressed = apply_baseline(findings, baseline)
+        baseline_suppressed = len(suppressed)
+    finding_dicts = [_mask_strings(finding.to_dict()) for finding in findings]
+    highest_severity = None
+    if findings:
+        highest_severity = max(findings, key=lambda f: f.severity.rank).severity.value
+    payload = {
+        "finding_count": len(findings),
+        "highest_severity": highest_severity,
+        "findings": finding_dicts,
+    }
+    if baseline is not None:
+        payload["baseline_suppressed"] = baseline_suppressed
     return _text_result(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
@@ -968,6 +1093,8 @@ def call_tool(name: str, arguments: dict[str, Any] | None, claude_dir_default: s
             return _check_command(args)
         if name == "check_tool_call":
             return _check_tool_call(args)
+        if name == "scan_text":
+            return _scan_text(args)
         if name == "config_audit":
             return _config_audit(args)
         if name == "list_rules":
