@@ -275,9 +275,9 @@ def test_filtered_baseline_severities_across_formats(suspicious_fixture: Path, t
     counts = json.loads(capsys.readouterr().out)
     markdown = md.read_text(encoding="utf-8")
     run = json.loads(sarif.read_text(encoding="utf-8"))["runs"][0]
-    expected = {"critical": 5, "high": 6, "medium": 3, "low": 0, "info": 0}
-    assert report["summary"]["findings"] == counts["findings"] == len(run["results"]) == 14
-    assert "- Findings: **14**" in markdown
+    expected = {"critical": 5, "high": 7, "medium": 3, "low": 0, "info": 0}
+    assert report["summary"]["findings"] == counts["findings"] == len(run["results"]) == 15
+    assert "- Findings: **15**" in markdown
     assert report["summary"]["by_severity"] == counts["by_severity"] == expected
     for level, count in expected.items():
         assert f"| {level} | {count} |" in markdown

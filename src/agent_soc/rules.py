@@ -255,6 +255,22 @@ RULES: tuple[RuleInfo, ...] = (
         "Changes to single files and deleted branches are not reported.",
     ),
     RuleInfo(
+        "GIT_REMOTE_TAMPERING",
+        "Git remote tampering or destructive remote action",
+        "destructive-command",
+        Severity.HIGH,
+        "A Git command tampers with a remote repository: a force push (`--force`/`-f` "
+        "or a `+refspec`), `git push --mirror`, deleting a remote branch or tag "
+        "(`--delete` or a `:refspec`), or changing/removing a remote with "
+        "`git remote set-url`/`remove`/`rm`.",
+        "Confirm the remote and ref were intended. Prefer a normal `git push` or a "
+        "new commit over force-pushing, and avoid changing remotes in automated sessions.",
+        "Parses literal Git commands through quotes, comments, heredocs, common "
+        "wrappers, substitutions, and pipelines; aliases, variables, script files, and "
+        "other interpreters are not resolved. `--force-with-lease` is not flagged to "
+        "avoid false positives. Some actions may also be reported as GIT_HISTORY_REWRITE.",
+    ),
+    RuleInfo(
         "DATA_DESTRUCTION",
         "Deletion of a database, cloud resource or repository",
         "destructive-command",
@@ -2106,6 +2122,19 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
         if "--hard" in args:
             actions.add("reset")
         return actions
+    if subcommand == "remote":
+        j = 0
+        while j < len(args) and args[j].startswith("-") and args[j] != "--":
+            j += 1
+        if j < len(args) and args[j] == "--":
+            j += 1
+        if j < len(args):
+            rcmd = args[j]
+            if rcmd == "set-url":
+                actions.add("remote_set_url")
+            elif rcmd in {"remove", "rm"}:
+                actions.add("remote_remove")
+        return actions
     if subcommand not in {"push", "clean"}:
         return _git_discarding_actions(subcommand, args)
 
@@ -2144,17 +2173,25 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
 
     if not dry_run and (force or (push and any(arg.startswith("+") for arg in operands))):
         actions.add(subcommand)
-        if subcommand == "push" and any(
-            re.fullmatch(
-                r"(?i)\+?(?:(?:refs/heads/)?(?:main|master)(?::.*)?|.*:(?:refs/heads/)?(?:main|master))",
-                arg,
-            )
-            for arg in operands
-        ):
-            actions.add("push_main")
+        if subcommand == "push":
+            actions.add("remote_force_push")
+            if any(
+                re.fullmatch(
+                    r"(?i)\+?(?:(?:refs/heads/)?(?:main|master)(?::.*)?|.*:(?:refs/heads/)?(?:main|master))",
+                    arg,
+                )
+                for arg in operands
+            ):
+                actions.add("push_main")
     if push and not dry_run:
         if mirror:
             actions.add("push_mirror")
+            actions.add("remote_push_mirror")
+        delete_ref = delete and bool(operands)
+        if any(re.fullmatch(r"\+?:(?!$).+", arg) for arg in operands):
+            delete_ref = True
+        if delete_ref:
+            actions.add("remote_delete_ref")
         if any(
             re.fullmatch(r"(?i)(?:refs/heads/)?(?:main|master)" if delete else
                          r"(?i)\+?:(?:refs/heads/)?(?:main|master)", arg)
@@ -2226,6 +2263,25 @@ _GIT_FINDINGS = {
     )),
     "expire": ("git_reflog_expire", Severity.MEDIUM, (
         "`git reflog expire` deletes the record that can restore lost commits."
+    )),
+}
+
+# Remote-tampering actions reported as GIT_REMOTE_TAMPERING.
+_GIT_REMOTE_FINDINGS = {
+    "remote_force_push": ("git_push_force", Severity.HIGH, (
+        "A force push can overwrite remote branch history."
+    )),
+    "remote_push_mirror": ("git_push_mirror", Severity.HIGH, (
+        "`git push --mirror` can overwrite or delete remote branches and tags."
+    )),
+    "remote_delete_ref": ("git_remote_delete_ref", Severity.HIGH, (
+        "The command deletes a remote branch or tag."
+    )),
+    "remote_set_url": ("git_remote_set_url", Severity.HIGH, (
+        "`git remote set-url` changes where a remote points, which can redirect pushes or fetches."
+    )),
+    "remote_remove": ("git_remote_remove", Severity.HIGH, (
+        "`git remote remove` or `git remote rm` removes a configured remote."
     )),
 }
 
@@ -5984,6 +6040,26 @@ def _evaluate_call(
             findings.append(
                 _finding(
                     "GIT_HISTORY_REWRITE",
+                    description=description,
+                    severity=severity,
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=_redact_command(command),
+                    matched=matched,
+                )
+            )
+        for action, (matched, severity, description) in _GIT_REMOTE_FINDINGS.items():
+            if action not in git_actions:
+                continue
+            findings.append(
+                _finding(
+                    "GIT_REMOTE_TAMPERING",
                     description=description,
                     severity=severity,
                     path=compact_path(call.path),
