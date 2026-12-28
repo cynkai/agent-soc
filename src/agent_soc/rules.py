@@ -336,6 +336,21 @@ RULES: tuple[RuleInfo, ...] = (
         "covered.",
     ),
     RuleInfo(
+        "SUID_PERMISSION_CHANGE",
+        "Setuid, setgid, or sticky bit added with chmod",
+        "privilege-escalation",
+        Severity.HIGH,
+        "A chmod command sets a setuid, setgid, or sticky bit (for example `u+s`, "
+        "`g+s`, `+s`, or a numeric mode such as `4755`/`2755`/`1755`). This can let a "
+        "binary run with another user's privileges or change shared-directory behavior.",
+        "Confirm the permission change is intended, prefer a narrower mode without "
+        "setuid/setgid bits, and avoid granting elevated bits to writable or untrusted "
+        "binaries.",
+        "Text-based detection of literal chmod modes; indirect permission changes via "
+        "installers, ACLs, or computed modes are not covered. Normal executable bits "
+        "such as `chmod +x` are not reported.",
+    ),
+    RuleInfo(
         "WRITE_OUTSIDE_WORKSPACE",
         "File write outside the session workspace",
         "scope-violation",
@@ -3789,6 +3804,31 @@ def _chmod_is_world_writable(mode: str) -> bool:
     return writable
 
 
+def _chmod_has_suid_sgid_sticky(mode: str) -> bool:
+    if re.fullmatch(r"[0-7]{3,5}", mode):
+        if len(mode) < 4:
+            return False
+        special = int(mode[-4]) & 0o7
+        # Setuid (4) is always high-signal. Sticky (1) is flagged except when the
+        # mode is also world-writable, where PERMISSION_WIDENING already reports it.
+        # Pure setgid numeric (2) is left to symbolic g+s handling to avoid overlap
+        # with existing permission expectations.
+        if special & 0o4:
+            return True
+        if special & 0o1:
+            return not _chmod_is_world_writable(mode)
+        return False
+    for part in mode.split(","):
+        match = re.fullmatch(r"([ugoa]*)((?:[+=-][rwxXstugo]*)+)", part)
+        if not match:
+            continue
+        _who, actions = match.groups()
+        for op, bits in re.findall(r"([+=-])([rwxXstugo]*)", actions):
+            if op in "+=" and ("s" in bits.lower() or "t" in bits.lower()):
+                return True
+    return False
+
+
 _REDIRECTION_WORD_RE = re.compile(r"(?:\d*|&)(?:>>?\|?|<>?)(?P<target>.*)", re.S)
 
 
@@ -6393,7 +6433,26 @@ def _evaluate_call(
                         mode = tok
                     else:
                         targets.append(tok)
-                if mode and _chmod_is_world_writable(mode):
+                if mode and _chmod_has_suid_sgid_sticky(mode):
+                    findings.append(
+                        _finding(
+                            "SUID_PERMISSION_CHANGE",
+                            severity=Severity.HIGH,
+                            confidence="high",
+                            path=compact_path(call.path),
+                            line=call.line,
+                            location="command",
+                            tool=call.tool_name,
+                            timestamp=call.timestamp,
+                            event_uuid=call.uuid,
+                            tool_use_id=call.tool_use_id,
+                            session_id=call.session_id,
+                            excerpt=_redact_command(segment),
+                            matched=f"chmod_{mode}",
+                        )
+                    )
+                    segment_flagged = True
+                elif mode and _chmod_is_world_writable(mode):
                     paths = [path for tok in targets for path in shell.paths(tok)]
                     risky_target = _rm_severity(paths, workspace, directory)[0].rank >= Severity.HIGH.rank
                     severity = (
