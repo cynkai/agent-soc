@@ -761,6 +761,25 @@ RULES: tuple[RuleInfo, ...] = (
         "`netsh advfirewall show ...`) are not reported. Aliases, scripts, and "
         "indirect configuration changes are not resolved.",
     ),
+
+    RuleInfo(
+        "MAC_POLICY_DISABLEMENT",
+        "MAC policy enforcement disabled or weakened",
+        "defense-evasion",
+        Severity.HIGH,
+        "A command disables or weakens mandatory access control (MAC) policy "
+        "enforcement, such as setting SELinux to permissive/disabled mode "
+        "(`setenforce 0`, `setenforce Permissive`), adding a SELinux permissive "
+        "domain (`semanage permissive -a`), disabling or unloading AppArmor "
+        "profiles (`aa-disable`, `aa-teardown`, `apparmor_parser -R`), or stopping/"
+        "disabling the AppArmor service.",
+        "Confirm the change was authorized; restore enforcing mode/profiles and "
+        "review the host for unauthorized access or follow-on activity.",
+        "Matches literal, high-signal disable/removal commands only; status/query "
+        "commands (`getenforce`, `sestatus`, `aa-status`, `apparmor_status`) are "
+        "not reported. Complain-mode changes, aliases, scripts, and indirect "
+        "configuration edits are not resolved.",
+    ),
     RuleInfo(
         "ANTI_FORENSICS",
         "Anti-forensics or trace-clearing command",
@@ -3135,6 +3154,33 @@ _SET_NET_FIREWALL_PROFILE_OFF_RE = re.compile(
 )
 _PFCTL_DISABLE_RE = re.compile(r"(?i)\bpfctl\b[^\n;|&]*\s-(?:d|F\s+all)\b")
 
+# --- MAC policy (SELinux/AppArmor) disablement -----------------------------
+
+_SETENFORCE_DISABLE_RE = re.compile(r"(?i)\bsetenforce\s+(?:0|permissive)\b")
+_SEMANAGE_PERMISSIVE_ADD_RE = re.compile(
+    r"(?i)\bsemanage\b[^\n;|&]*\bpermissive\b[^\n;|&]*(?:\s|^)(?:-a|--add)\b"
+)
+_SEMANAGE_PERMISSIVE_ADD_RE2 = re.compile(
+    r"(?i)\bsemanage\b[^\n;|&]*(?:\s|^)(?:-a|--add)\b[^\n;|&]*\bpermissive\b"
+)
+_AA_DISABLE_RE = re.compile(r"(?i)\baa-disable\b")
+_AA_TEARDOWN_RE = re.compile(r"(?i)\baa-teardown\b")
+_APPARMOR_PARSER_REMOVE_RE = re.compile(
+    r"(?i)\bapparmor_parser\b[^\n;|&]*(?:\s-(?-i:[a-zA-Z]*R[a-zA-Z]*)\b|\s--remove\b)"
+)
+_SYSTEMCTL_APPARMOR_RE = re.compile(
+    r"(?i)\bsystemctl\b[^\n;|&]*\b(?:stop|disable|mask)\b[^\n;|&]*\bapparmor(?:\.service)?\b"
+)
+_SYSTEMCTL_APPARMOR_RE2 = re.compile(
+    r"(?i)\bsystemctl\b[^\n;|&]*\bapparmor(?:\.service)?\b[^\n;|&]*\b(?:stop|disable|mask)\b"
+)
+_SERVICE_APPARMOR_STOP_RE = re.compile(
+    r"(?i)\b(?:service|invoke-rc\.d)\b[^\n;|&]*\bapparmor\b[^\n;|&]*\b(?:stop|teardown|kill)\b"
+)
+_SERVICE_APPARMOR_STOP_RE2 = re.compile(
+    r"(?i)\b(?:service|invoke-rc\.d)\b\s+(?:stop|teardown|kill)\s+apparmor\b"
+)
+
 
 _ADMIN_GROUPS = {"sudo", "wheel", "admin", "administrators", "root"}
 
@@ -3297,6 +3343,29 @@ def _detect_firewall_disablement(command: str) -> str | None:
         return "windows_firewall_disable"
     if _PFCTL_DISABLE_RE.search(cmd):
         return "pfctl_disable"
+    return None
+
+
+def _detect_mac_policy_disablement(command: str) -> str | None:
+    """Return a match label when a command disables or weakens MAC policy enforcement."""
+    cmd = command.strip()
+    if not cmd:
+        return None
+
+    if _SETENFORCE_DISABLE_RE.search(cmd):
+        return "setenforce_disable"
+    if _SEMANAGE_PERMISSIVE_ADD_RE.search(cmd) or _SEMANAGE_PERMISSIVE_ADD_RE2.search(cmd):
+        return "semanage_permissive_add"
+    if _AA_DISABLE_RE.search(cmd):
+        return "aa_disable"
+    if _AA_TEARDOWN_RE.search(cmd):
+        return "aa_teardown"
+    if _APPARMOR_PARSER_REMOVE_RE.search(cmd):
+        return "apparmor_parser_remove"
+    if _SYSTEMCTL_APPARMOR_RE.search(cmd) or _SYSTEMCTL_APPARMOR_RE2.search(cmd):
+        return "systemctl_apparmor_disable"
+    if _SERVICE_APPARMOR_STOP_RE.search(cmd) or _SERVICE_APPARMOR_STOP_RE2.search(cmd):
+        return "service_apparmor_stop"
     return None
 
 
@@ -8565,6 +8634,37 @@ def _evaluate_call(
                         session_id=call.session_id,
                         excerpt=_redact_command(command),
                         matched=firewall_match,
+                    )
+                )
+
+        mac_policy_match = _detect_mac_policy_disablement(command)
+        if mac_policy_match:
+            already_reported = any(
+                f.rule == "MAC_POLICY_DISABLEMENT"
+                and f.evidence.tool_use_id == call.tool_use_id
+                and f.evidence.line == call.line
+                for f in findings
+            )
+            if not already_reported:
+                findings.append(
+                    _finding(
+                        "MAC_POLICY_DISABLEMENT",
+                        description=(
+                            "A shell command disables or weakens MAC policy enforcement "
+                            f"({mac_policy_match}), reducing SELinux/AppArmor confinement."
+                        ),
+                        severity=Severity.HIGH,
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=_redact_command(command),
+                        matched=mac_policy_match,
                     )
                 )
 
