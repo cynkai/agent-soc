@@ -79,9 +79,15 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        if: matrix.python-version == '3.12'
+        with:
+          node-version: '22'
       - name: Install package with dev dependencies
         run: python -m pip install -e '.[dev]'
       - name: Run test suite
+        env:
+          AGENT_SOC_REQUIRE_NODE: ${{ matrix.python-version == '3.12' && '1' || '' }}
         run: python -m pytest
       - name: CLI smoke test (clean fixture should produce no findings)
         run: |

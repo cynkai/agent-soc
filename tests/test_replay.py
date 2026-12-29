@@ -276,8 +276,13 @@ assert.equal(reset.disabled, true);
 
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="optional JS runtime")
+@pytest.mark.skipif(
+    os.environ.get("AGENT_SOC_REQUIRE_NODE") != "1"
+    and not shutil.which(os.environ.get("AGENT_SOC_NODE", "node")),
+    reason="optional JS runtime",
+)
 def test_search_multilingual_normalization_and_filters(tmp_path):
+    node = os.environ.get("AGENT_SOC_NODE", "node")
     out = tmp_path / "demo.html"
     assert main(["replay", "--demo", "-o", str(out)]) == 0
     script = out.read_text().split("<script>")[1].split("</script>")[0]
@@ -285,7 +290,7 @@ def test_search_multilingual_normalization_and_filters(tmp_path):
     import unicodedata
     nfd_korean = unicodedata.normalize("NFD", "카페")  # decomposed Hangul jamo
     nfd_cafe = unicodedata.normalize("NFD", "caf\u00e9")  # e + combining acute
-    subprocess.run(["node", "-e", r"""
+    subprocess.run([node, "-e", r"""
 const assert = require('node:assert');
 let tick;
 const setTimeout = (fn,ms) => { tick=fn; return 1; };
