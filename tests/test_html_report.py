@@ -472,3 +472,157 @@ def test_html_report_print_expands_closed_details() -> None:
     # Related evidence lives in <details>; print must open it first.
     assert "window.addEventListener('beforeprint', expand);" in html
     assert "document.querySelectorAll('details')" in html
+
+
+def _table_html(html: str, table_id: str) -> str:
+    marker = f'id="{table_id}"'
+    start = html.index(marker)
+    tag_start = html.rfind('<table', 0, start)
+    end = html.index('</table>', start) + len('</table>')
+    return html[tag_start:end]
+
+
+def _sortable_report() -> dict:
+    report = _minimal_report()
+    report["sessions"] = [
+        {
+            "source": "codex",
+            "transcript": "/tmp/b.jsonl",
+            "session_id": "sess-b",
+            "cwd": "/tmp",
+            "started_at": None,
+            "ended_at": None,
+            "events": 12,
+            "tool_calls": 3,
+        },
+        {
+            "source": "claude-code",
+            "transcript": "/tmp/a.jsonl",
+            "session_id": "sess-a",
+            "cwd": "/tmp",
+            "started_at": None,
+            "ended_at": None,
+            "events": 2,
+            "tool_calls": 30,
+        },
+    ]
+    report["findings"] = [
+        {
+            "id": "ASOC-0002",
+            "rule": "SUDO_EXECUTION",
+            "category": "privilege",
+            "severity": "medium",
+            "confidence": "high",
+            "title": "Sudo execution",
+            "description": "d",
+            "remediation": "r",
+            "evidence": {
+                "transcript": "/tmp/b.jsonl", "session_id": "sess-b",
+                "timestamp": "2026-01-01T00:00:00Z", "line": 2,
+                "location": "message.content[0].input.command", "tool": "Bash",
+                "tool_use_id": "tu-2", "excerpt": "sudo ls", "matched": "sudo",
+            },
+            "related_evidence": [],
+        },
+        {
+            "id": "ASOC-0001",
+            "rule": "OUTBOUND_NETWORK",
+            "category": "network",
+            "severity": "high",
+            "confidence": "high",
+            "title": "Outbound network access",
+            "description": "d",
+            "remediation": "r",
+            "evidence": {
+                "transcript": "/tmp/a.jsonl", "session_id": "sess-a",
+                "timestamp": "2026-01-01T00:00:00Z", "line": 1,
+                "location": "message.content[0].input.command", "tool": "Bash",
+                "tool_use_id": "tu-1", "excerpt": "curl https://example.invalid", "matched": "curl",
+            },
+            "related_evidence": [],
+        },
+        {
+            "id": "ASOC-0003",
+            "rule": "OUTBOUND_NETWORK",
+            "category": "network",
+            "severity": "high",
+            "confidence": "high",
+            "title": "Outbound network access",
+            "description": "d",
+            "remediation": "r",
+            "evidence": {
+                "transcript": "/tmp/a.jsonl", "session_id": "sess-a",
+                "timestamp": "2026-01-01T00:00:01Z", "line": 3,
+                "location": "message.content[0].input.command", "tool": "Bash",
+                "tool_use_id": "tu-3", "excerpt": "curl https://example.invalid/2", "matched": "curl",
+            },
+            "related_evidence": [],
+        },
+    ]
+    report["summary"] = {
+        "findings": 3, "sessions_scanned": 2, "tool_calls_analyzed": 33,
+        "by_severity": {"critical": 0, "high": 2, "medium": 1, "low": 0, "info": 0},
+    }
+    report["coverage"] = build_coverage([], skipped_files=0, partial_records=False)
+    return report
+
+
+def test_html_report_stats_tables_have_accessible_sort_controls() -> None:
+    html = report_to_html(_sortable_report())
+
+    severity = _table_html(html, "severity-counts")
+    assert "data-sortable" in severity
+    assert severity.count('scope="col"') == 2
+    assert 'aria-sort="ascending" data-sort-type="severity"' in severity
+    assert 'aria-sort="none" data-sort-type="number"' in severity
+    assert severity.count('<button type="button" class="sort-btn">') == 2
+    assert 'data-sort-value="high"' in severity
+
+    sessions = html.split('<section class="card" id="sessions">', 1)[1].split("</section>", 1)[0]
+    assert "data-sortable" in sessions
+    assert sessions.count('scope="col"') == 5
+    assert sessions.count('<button type="button" class="sort-btn">') == 5
+    assert 'data-sort-type="number"><button type="button" class="sort-btn">Events</button>' in sessions
+    assert 'data-sort-type="number"><button type="button" class="sort-btn">Tool calls</button>' in sessions
+    assert 'data-sort-value="12"' in sessions
+    assert 'data-sort-value="30"' in sessions
+
+    by_rule = html.split('<section class="card" id="findings-by-rule">', 1)[1].split("</section>", 1)[0]
+    assert "data-sortable" in by_rule
+    assert by_rule.count('scope="col"') == 5
+    assert 'aria-sort="ascending" data-sort-type="severity"' in by_rule
+    assert 'data-sort-type="number"><button type="button" class="sort-btn">Count</button>' in by_rule
+    assert 'data-sort-value="high"' in by_rule
+    assert 'data-sort-value="2"' in by_rule
+
+    catalog = html.split('<section class="card" id="rule-catalog">', 1)[1].split("</section>", 1)[0]
+    assert catalog.count('scope="col"') == 4
+    assert catalog.count('<button type="button" class="sort-btn">') == 4
+    assert 'data-sort-type="severity"><button type="button" class="sort-btn">Default severity</button>' in catalog
+
+
+def test_html_report_sort_js_is_offline_and_updates_sort_state() -> None:
+    html = report_to_html(_sortable_report())
+    assert "table[data-sortable]" in html
+    assert "setAttribute('aria-sort'" in html
+    assert "localeCompare" in html
+    assert "numeric" in html
+    assert "addEventListener('click'" in html
+    # No network/storage side effects.
+    assert "fetch(" not in html
+    assert "XMLHttpRequest" not in html
+    assert "localStorage" not in html
+    assert "sessionStorage" not in html
+    assert "sendBeacon" not in html
+    # Inline only, no external assets.
+    assert 'src="' not in html.lower()
+    assert "<link " not in html.lower()
+
+
+def test_html_report_sort_controls_have_visible_focus_and_indicators() -> None:
+    html = report_to_html(_sortable_report())
+    css = html.split("<style>", 1)[1].split("</style>", 1)[0]
+    assert ".sort-btn:focus-visible" in css
+    assert ".sort-btn::after" in css
+    assert 'th[aria-sort="ascending"] .sort-btn::after' in css
+    assert 'th[aria-sort="descending"] .sort-btn::after' in css

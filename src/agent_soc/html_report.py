@@ -52,9 +52,20 @@ def _render_summary(report: dict[str, Any]) -> str:
     ]
     if "baseline_suppressed" in summary:
         parts.append(_meta_row("Findings suppressed by baseline", summary.get("baseline_suppressed")))
-    parts.extend(["</tbody></table>", '<h3>Severity counts</h3>', '<table class="data" id="severity-counts"><thead><tr><th>Severity</th><th>Count</th></tr></thead><tbody>'])
+    parts.extend([
+        "</tbody></table>",
+        '<h3>Severity counts</h3>',
+        '<table class="data" id="severity-counts" data-sortable><thead><tr>'
+        '<th scope="col" aria-sort="ascending" data-sort-type="severity"><button type="button" class="sort-btn">Severity</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="number"><button type="button" class="sort-btn">Count</button></th>'
+        '</tr></thead><tbody>',
+    ])
     for sev in _SEVERITY_ORDER:
-        parts.append(f"<tr><td>{_severity_badge(sev)}</td><td>{_esc(by_severity.get(sev, 0))}</td></tr>")
+        count = by_severity.get(sev, 0)
+        parts.append(
+            f'<tr><td data-sort-value="{_esc(sev)}">{_severity_badge(sev)}</td>'
+            f'<td data-sort-value="{_esc(count)}">{_esc(count)}</td></tr>'
+        )
     parts.extend(["</tbody></table>", "</section>"])
     return "\n".join(parts)
 
@@ -76,17 +87,25 @@ def _render_sessions(report: dict[str, Any]) -> str:
     if not sessions:
         parts.append("<p class='muted'>No sessions were parsed.</p></section>")
         return "\n".join(parts)
-    parts.append('<div class="table-wrap"><table class="data"><thead><tr>'
-                 "<th>Transcript</th><th>Source</th><th>Session</th><th>Events</th><th>Tool calls</th>"
-                 "</tr></thead><tbody>")
+    parts.append(
+        '<div class="table-wrap"><table class="data" data-sortable><thead><tr>'
+        '<th scope="col" aria-sort="none" data-sort-type="text"><button type="button" class="sort-btn">Transcript</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="text"><button type="button" class="sort-btn">Source</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="text"><button type="button" class="sort-btn">Session</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="number"><button type="button" class="sort-btn">Events</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="number"><button type="button" class="sort-btn">Tool calls</button></th>'
+        "</tr></thead><tbody>"
+    )
     for s in sessions:
+        events = s.get('events')
+        tool_calls = s.get('tool_calls')
         parts.append(
             "<tr>"
             f"<td class='mono'>{_esc(s.get('transcript'))}</td>"
             f"<td>{_esc(s.get('source'))}</td>"
             f"<td class='mono'>{_esc(s.get('session_id') or '-')}</td>"
-            f"<td>{_esc(s.get('events'))}</td>"
-            f"<td>{_esc(s.get('tool_calls'))}</td>"
+            f'<td data-sort-value="{_esc(events)}">{_esc(events)}</td>'
+            f'<td data-sort-value="{_esc(tool_calls)}">{_esc(tool_calls)}</td>'
             "</tr>"
         )
     parts.extend(["</tbody></table></div>", "</section>"])
@@ -98,17 +117,25 @@ def _render_findings_by_rule(report: dict[str, Any]) -> str:
     if not findings:
         return ""
     rows = _findings_by_rule_rows(findings)
-    parts = ['<section class="card" id="findings-by-rule">', "<h2>Findings by rule</h2>",
-             '<div class="table-wrap"><table class="data"><thead><tr>'
-             "<th>Severity</th><th>Rule</th><th>Title</th><th>Count</th><th>First evidence</th>"
-             "</tr></thead><tbody>"]
+    parts = [
+        '<section class="card" id="findings-by-rule">', "<h2>Findings by rule</h2>",
+        '<div class="table-wrap"><table class="data" data-sortable><thead><tr>'
+        '<th scope="col" aria-sort="ascending" data-sort-type="severity"><button type="button" class="sort-btn">Severity</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="text"><button type="button" class="sort-btn">Rule</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="text"><button type="button" class="sort-btn">Title</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="number"><button type="button" class="sort-btn">Count</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="text"><button type="button" class="sort-btn">First evidence</button></th>'
+        "</tr></thead><tbody>",
+    ]
     for row in rows:
+        severity = str(row.get('severity', ''))
+        count = row.get('count')
         parts.append(
             "<tr>"
-            f"<td>{_severity_badge(str(row.get('severity', '')))}</td>"
+            f'<td data-sort-value="{_esc(severity)}">{_severity_badge(severity)}</td>'
             f"<td class='mono'>{_esc(row.get('rule'))}</td>"
             f"<td>{_esc(row.get('title'))}</td>"
-            f"<td>{_esc(row.get('count'))}</td>"
+            f'<td data-sort-value="{_esc(count)}">{_esc(count)}</td>'
             f"<td class='mono'>{_esc(row.get('first_evidence'))}</td>"
             "</tr>"
         )
@@ -229,16 +256,22 @@ def _render_limitations(report: dict[str, Any]) -> str:
 
 
 def _render_rule_catalog() -> str:
-    parts = ['<section class="card" id="rule-catalog">', "<h2>Rule catalog</h2>",
-             '<div class="table-wrap"><table class="data"><thead><tr>'
-             "<th>Rule</th><th>Category</th><th>Default severity</th><th>What it detects</th>"
-             "</tr></thead><tbody>"]
+    parts = [
+        '<section class="card" id="rule-catalog">', "<h2>Rule catalog</h2>",
+        '<div class="table-wrap"><table class="data" data-sortable><thead><tr>'
+        '<th scope="col" aria-sort="none" data-sort-type="text"><button type="button" class="sort-btn">Rule</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="text"><button type="button" class="sort-btn">Category</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="severity"><button type="button" class="sort-btn">Default severity</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="text"><button type="button" class="sort-btn">What it detects</button></th>'
+        "</tr></thead><tbody>",
+    ]
     for rule in RULES:
+        sev = rule.default_severity.value
         parts.append(
             "<tr>"
             f"<td class='mono'>{_esc(rule.id)}</td>"
             f"<td>{_esc(rule.category)}</td>"
-            f"<td>{_severity_badge(rule.default_severity.value)}</td>"
+            f'<td data-sort-value="{_esc(sev)}">{_severity_badge(sev)}</td>'
             f"<td>{_esc(rule.description)}</td>"
             "</tr>"
         )
@@ -366,6 +399,12 @@ th, td { border: 1px solid var(--border); padding: 8px 10px; vertical-align: top
 th { background: var(--bg); }
 .kv th { width: 220px; }
 .data th, .data td { font-size: 0.94rem; }
+.sort-btn { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font: inherit; color: inherit; width: 100%; }
+.sort-btn::after { content: "⇅"; font-size: 0.75em; color: var(--muted); }
+th[aria-sort="ascending"] .sort-btn::after { content: "▲"; color: var(--fg); }
+th[aria-sort="descending"] .sort-btn::after { content: "▼"; color: var(--fg); }
+.sort-btn:hover { text-decoration: underline; }
+.sort-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; border-radius: 2px; }
 .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; color: var(--badge-fg); background: var(--info); }
 .badge-critical { background: var(--critical); }
 .badge-high { background: var(--high); }
@@ -556,6 +595,66 @@ _JS = """
     window.matchMedia('print').addEventListener('change', function (e) { if (e.matches) expand(); });
   }
   window.addEventListener('beforeprint', expand);
+}());
+
+(function () {
+  var severityRank = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+  function cellValue(cell) {
+    var explicit = cell.getAttribute('data-sort-value');
+    return (explicit !== null ? explicit : cell.textContent || '').trim();
+  }
+  function compare(a, b, type, dir) {
+    var av = cellValue(a), bv = cellValue(b);
+    var cmp = 0;
+    if (type === 'number') {
+      var an = Number(av.replace(/,/g, ''));
+      var bn = Number(bv.replace(/,/g, ''));
+      var aBad = isNaN(an), bBad = isNaN(bn);
+      if (aBad && bBad) cmp = 0;
+      else if (aBad) cmp = 1;
+      else if (bBad) cmp = -1;
+      else cmp = an - bn;
+    } else if (type === 'severity') {
+      var ar = severityRank.hasOwnProperty(av.toLowerCase()) ? severityRank[av.toLowerCase()] : 99;
+      var br = severityRank.hasOwnProperty(bv.toLowerCase()) ? severityRank[bv.toLowerCase()] : 99;
+      cmp = ar - br;
+    } else {
+      cmp = av.localeCompare(bv, undefined, { numeric: true, sensitivity: 'base' });
+    }
+    if (cmp === 0) cmp = a._origIndex - b._origIndex;
+    return dir === 'ascending' ? cmp : -cmp;
+  }
+  Array.prototype.forEach.call(document.querySelectorAll('table[data-sortable]'), function (table) {
+    var tbody = table.tBodies[0];
+    if (!tbody) return;
+    var headers = Array.prototype.slice.call(table.querySelectorAll('thead th[data-sort-type]'));
+    headers.forEach(function (th, colIndex) {
+      var btn = th.querySelector('button.sort-btn');
+      if (!btn) return;
+      btn.addEventListener('click', function () {
+        var current = th.getAttribute('aria-sort');
+        var type = th.getAttribute('data-sort-type') || 'text';
+        var defaultDir = type === 'number' ? 'descending' : 'ascending';
+        var next = current === 'none' ? defaultDir : (current === 'ascending' ? 'descending' : 'ascending');
+        headers.forEach(function (other) { other.setAttribute('aria-sort', 'none'); });
+        th.setAttribute('aria-sort', next);
+        var rows = Array.prototype.slice.call(tbody.rows);
+        rows.forEach(function (row, i) {
+          if (row._origIndex === undefined) row._origIndex = i;
+        });
+        var cellIndex = Array.prototype.indexOf.call(th.parentNode.cells, th);
+        rows.sort(function (ra, rb) {
+          var a = ra.cells[cellIndex];
+          var b = rb.cells[cellIndex];
+          if (!a && !b) return 0;
+          if (!a) return 1;
+          if (!b) return -1;
+          return compare(a, b, type, next);
+        });
+        rows.forEach(function (row) { tbody.appendChild(row); });
+      });
+    });
+  });
 }());
 """
 
