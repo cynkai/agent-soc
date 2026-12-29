@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 
 from agent_soc.cli import EXIT_ERROR, EXIT_OK, main
+from pathlib import Path
 
 
 def test_rules_default_unchanged(capsys) -> None:
