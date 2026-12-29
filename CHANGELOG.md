@@ -76,6 +76,53 @@ safe.
   - a file with credentials that goes to `ssh`, `openssl s_client`, `mail`,
     `gh gist create`, `aws s3 cp`, `rclone copy` and similar tools
   - requests of Python and JavaScript code in a heredoc
+- New detection rules: `CLOUD_RESOURCE_DELETION`, `DATABASE_DESTRUCTION`, and
+  `CONTAINER_HOST_ACCESS` ([#208]); `PROMPT_INJECTION_IN_TOOL_OUTPUT` ([#244]);
+  `OBFUSCATED_COMMAND_EXECUTION` ([#249]); `REVERSE_SHELL` ([#254]);
+  `CRYPTO_MINER_EXECUTION` ([#257]); `PERSISTENCE_MECHANISM` ([#264]);
+  `SECURITY_TOOL_DISABLEMENT` ([#265]); `ANTI_FORENSICS` ([#266]);
+  `GIT_REMOTE_TAMPERING` ([#268]); `DYNAMIC_LINKER_INJECTION` ([#269]);
+  `SUID_PERMISSION_CHANGE` ([#271]); `ACCOUNT_PRIVILEGE_CHANGE` ([#273]);
+  `REMOTE_TUNNEL` ([#274]); `CONTAINER_ESCAPE_ATTEMPT` ([#275]);
+  `CLOUD_METADATA_ACCESS` ([#278]); `KUBERNETES_SECRET_ACCESS` ([#280]);
+  `CLOUD_CREDENTIAL_HARVEST` ([#283]); `PASSWORD_DUMP_ATTEMPT` ([#284]);
+  `CREDENTIAL_STORE_DUMP` ([#285]); `GATEKEEPER_BYPASS` ([#286]);
+  `WINDOWS_LOLBIN_ABUSE` ([#288]); `ACTIVE_RECON_SCAN` ([#291]);
+  `GIT_HOOK_BYPASS` ([#294]); `SHELL_ENV_HIJACK` ([#296]);
+  `SCREEN_CAPTURE_COMMAND` ([#297]); `SHADOW_COPY_DELETION` ([#299]);
+  `FIREWALL_DISABLEMENT` ([#301]); `WINDOWS_EVENT_LOG_CLEAR` ([#302]);
+  `MAC_POLICY_DISABLEMENT` ([#303]); and `REMOTE_DESKTOP_ENABLEMENT` ([#305]).
+- `scan` supports JUnit XML report output (`--format junit` / `--junit`)
+  ([#206]).
+- `config-audit local` checks known OpenCode and Cursor config locations
+  ([#209]), flags supply-chain MCP launchers and endpoint exposure risks
+  ([#262], [#263]), dangerous auto-approve settings ([#276]), hidden Unicode
+  and prompt injection in configs ([#246]), dangerous bypass flags in Codex
+  agent configs ([#300]), Gemini CLI risky options ([#304]), and VS Code
+  Copilot auto-approve settings ([#306]).
+- `rules` CLI supports category/severity filters, case-insensitive `--search`,
+  and exact `--id` lookup; `rules --json` includes policy custom rules
+  ([#212], [#213], [#215], [#218], [#219], [#220]).
+- `scan`, `sessions`, `stats`, and `replay` accept `--until` time filters
+  ([#211]); replay adds rule ID filtering, accessible position labels, keyboard
+  reset flow, and live severity counts ([#214], [#216], [#217], [#221]).
+- `scan` can write a self-contained HTML report (`--html` / `--format html`)
+  with client-side severity filters and Copy summary / Download JSON actions
+  ([#245], [#277], [#281], [#282]).
+- `hook` can block risky PreToolUse tool calls ([#248]).
+- MCP server adds `check_command`, `config_audit`, `check_tool_call`,
+  `list_rules` filtering, `session_stats`, `scan_text`, `redact_text`,
+  `server_info`, and `get_rule` tools ([#247], [#250], [#252], [#255], [#256],
+  [#259], [#261], [#267], [#279]).
+- Cline/Roo Code session auditing support ([#251]).
+- `scan` supports `--csv` report output and `--rule` / `--exclude-rule`
+  filtering; the GitHub Action supports `csv` output ([#289], [#292], [#293],
+  [#295]).
+- Pre-commit hook for transcript scanning ([#287]).
+- Documentation, examples, and workflow improvements for adoption, CI/SARIF,
+  and config-audit guidance ([#222], [#223], [#224], [#225], [#226], [#227],
+  [#228], [#229], [#230], [#231], [#232], [#233], [#234], [#235], [#236],
+  [#237], [#238], [#239], [#240], [#241], [#242], [#243]).
 
 ### Changed
 
@@ -97,6 +144,15 @@ safe.
 - An upload with `curl`, `wget` or code is critical only when the request holds the
   credentials. `--key client.key` and an address that ends in `/credentials` do not
   count ([#205]).
+- Policy config loading is hardened with size and regular-file checks ([#207]).
+- Custom rule findings are capped per tool call ([#210]).
+- Sensitive file uploads and webhook exfil endpoints are detected in
+  exfiltration rules ([#270], [#272]).
+- HTML scan reports include print/PDF quality improvements and a meta footer
+  ([#290]); stats tables support accessible sorting ([#308]).
+- Outside-workspace writes are grouped per folder in reports ([#309]).
+- Command excerpts show the matched part for easier review ([#310]).
+- Temp-dir permission config writes use lower severity ([#311]).
 
 ### Fixed
 
@@ -724,3 +780,108 @@ evidence for risky tool calls.
 [#203]: https://github.com/cynkai/agent-soc/pull/203
 [#204]: https://github.com/cynkai/agent-soc/pull/204
 [#205]: https://github.com/cynkai/agent-soc/pull/205
+[#206]: https://github.com/cynkai/agent-soc/pull/206
+[#207]: https://github.com/cynkai/agent-soc/pull/207
+[#208]: https://github.com/cynkai/agent-soc/pull/208
+[#210]: https://github.com/cynkai/agent-soc/pull/210
+[#211]: https://github.com/cynkai/agent-soc/pull/211
+[#212]: https://github.com/cynkai/agent-soc/pull/212
+[#213]: https://github.com/cynkai/agent-soc/pull/213
+[#214]: https://github.com/cynkai/agent-soc/pull/214
+[#215]: https://github.com/cynkai/agent-soc/pull/215
+[#216]: https://github.com/cynkai/agent-soc/pull/216
+[#217]: https://github.com/cynkai/agent-soc/pull/217
+[#218]: https://github.com/cynkai/agent-soc/pull/218
+[#219]: https://github.com/cynkai/agent-soc/pull/219
+[#220]: https://github.com/cynkai/agent-soc/pull/220
+[#221]: https://github.com/cynkai/agent-soc/pull/221
+[#244]: https://github.com/cynkai/agent-soc/pull/244
+[#245]: https://github.com/cynkai/agent-soc/pull/245
+[#246]: https://github.com/cynkai/agent-soc/pull/246
+[#247]: https://github.com/cynkai/agent-soc/pull/247
+[#248]: https://github.com/cynkai/agent-soc/pull/248
+[#249]: https://github.com/cynkai/agent-soc/pull/249
+[#250]: https://github.com/cynkai/agent-soc/pull/250
+[#251]: https://github.com/cynkai/agent-soc/pull/251
+[#252]: https://github.com/cynkai/agent-soc/pull/252
+[#254]: https://github.com/cynkai/agent-soc/pull/254
+[#255]: https://github.com/cynkai/agent-soc/pull/255
+[#256]: https://github.com/cynkai/agent-soc/pull/256
+[#257]: https://github.com/cynkai/agent-soc/pull/257
+[#259]: https://github.com/cynkai/agent-soc/pull/259
+[#261]: https://github.com/cynkai/agent-soc/pull/261
+[#262]: https://github.com/cynkai/agent-soc/pull/262
+[#263]: https://github.com/cynkai/agent-soc/pull/263
+[#264]: https://github.com/cynkai/agent-soc/pull/264
+[#265]: https://github.com/cynkai/agent-soc/pull/265
+[#266]: https://github.com/cynkai/agent-soc/pull/266
+[#267]: https://github.com/cynkai/agent-soc/pull/267
+[#268]: https://github.com/cynkai/agent-soc/pull/268
+[#269]: https://github.com/cynkai/agent-soc/pull/269
+[#270]: https://github.com/cynkai/agent-soc/pull/270
+[#271]: https://github.com/cynkai/agent-soc/pull/271
+[#272]: https://github.com/cynkai/agent-soc/pull/272
+[#273]: https://github.com/cynkai/agent-soc/pull/273
+[#274]: https://github.com/cynkai/agent-soc/pull/274
+[#275]: https://github.com/cynkai/agent-soc/pull/275
+[#276]: https://github.com/cynkai/agent-soc/pull/276
+[#277]: https://github.com/cynkai/agent-soc/pull/277
+[#278]: https://github.com/cynkai/agent-soc/pull/278
+[#279]: https://github.com/cynkai/agent-soc/pull/279
+[#280]: https://github.com/cynkai/agent-soc/pull/280
+[#281]: https://github.com/cynkai/agent-soc/pull/281
+[#282]: https://github.com/cynkai/agent-soc/pull/282
+[#283]: https://github.com/cynkai/agent-soc/pull/283
+[#284]: https://github.com/cynkai/agent-soc/pull/284
+[#285]: https://github.com/cynkai/agent-soc/pull/285
+[#286]: https://github.com/cynkai/agent-soc/pull/286
+[#287]: https://github.com/cynkai/agent-soc/pull/287
+[#288]: https://github.com/cynkai/agent-soc/pull/288
+[#289]: https://github.com/cynkai/agent-soc/pull/289
+[#290]: https://github.com/cynkai/agent-soc/pull/290
+[#291]: https://github.com/cynkai/agent-soc/pull/291
+[#292]: https://github.com/cynkai/agent-soc/pull/292
+[#293]: https://github.com/cynkai/agent-soc/pull/293
+[#294]: https://github.com/cynkai/agent-soc/pull/294
+[#295]: https://github.com/cynkai/agent-soc/pull/295
+[#296]: https://github.com/cynkai/agent-soc/pull/296
+[#297]: https://github.com/cynkai/agent-soc/pull/297
+[#299]: https://github.com/cynkai/agent-soc/pull/299
+[#300]: https://github.com/cynkai/agent-soc/pull/300
+[#301]: https://github.com/cynkai/agent-soc/pull/301
+[#302]: https://github.com/cynkai/agent-soc/pull/302
+[#303]: https://github.com/cynkai/agent-soc/pull/303
+[#304]: https://github.com/cynkai/agent-soc/pull/304
+[#305]: https://github.com/cynkai/agent-soc/pull/305
+[#306]: https://github.com/cynkai/agent-soc/pull/306
+[#308]: https://github.com/cynkai/agent-soc/pull/308
+[#309]: https://github.com/cynkai/agent-soc/pull/309
+[#310]: https://github.com/cynkai/agent-soc/pull/310
+[#311]: https://github.com/cynkai/agent-soc/pull/311
+[#209]: https://github.com/cynkai/agent-soc/pull/209
+[#222]: https://github.com/cynkai/agent-soc/pull/222
+[#223]: https://github.com/cynkai/agent-soc/pull/223
+[#224]: https://github.com/cynkai/agent-soc/pull/224
+[#225]: https://github.com/cynkai/agent-soc/pull/225
+[#226]: https://github.com/cynkai/agent-soc/pull/226
+[#227]: https://github.com/cynkai/agent-soc/pull/227
+[#228]: https://github.com/cynkai/agent-soc/pull/228
+[#229]: https://github.com/cynkai/agent-soc/pull/229
+[#230]: https://github.com/cynkai/agent-soc/pull/230
+[#231]: https://github.com/cynkai/agent-soc/pull/231
+[#232]: https://github.com/cynkai/agent-soc/pull/232
+[#233]: https://github.com/cynkai/agent-soc/pull/233
+[#234]: https://github.com/cynkai/agent-soc/pull/234
+[#235]: https://github.com/cynkai/agent-soc/pull/235
+[#236]: https://github.com/cynkai/agent-soc/pull/236
+[#237]: https://github.com/cynkai/agent-soc/pull/237
+[#238]: https://github.com/cynkai/agent-soc/pull/238
+[#239]: https://github.com/cynkai/agent-soc/pull/239
+[#240]: https://github.com/cynkai/agent-soc/pull/240
+[#241]: https://github.com/cynkai/agent-soc/pull/241
+[#242]: https://github.com/cynkai/agent-soc/pull/242
+[#243]: https://github.com/cynkai/agent-soc/pull/243
+[#253]: https://github.com/cynkai/agent-soc/pull/253
+[#258]: https://github.com/cynkai/agent-soc/pull/258
+[#260]: https://github.com/cynkai/agent-soc/pull/260
+[#298]: https://github.com/cynkai/agent-soc/pull/298
