@@ -842,6 +842,23 @@ RULES: tuple[RuleInfo, ...] = (
         "be reported as `SAFETY_CHECK_DISABLED`.",
     ),
     RuleInfo(
+        "WINDOWS_EVENT_LOG_CLEAR",
+        "Windows event log cleared or removed",
+        "defense-evasion",
+        Severity.HIGH,
+        "A command clears or removes Windows event logs: `wevtutil cl` or "
+        "`wevtutil clear-log`, PowerShell `Clear-EventLog`, or `Remove-EventLog`. "
+        "Attackers clear logs to hide evidence of execution, lateral movement, "
+        "or credential access.",
+        "Confirm the action was authorized; preserve relevant event logs before "
+        "cleanup, review the host for compromise, and restore audit logging.",
+        "Matches literal, high-signal clear/delete commands only, including "
+        "`cmd`/PowerShell wrappers and `for /f ... wevtutil cl` loop usage. "
+        "Read-only queries such as `wevtutil qe`, `gl`, or `enum-logs` are not "
+        "reported. Aliases, renamed binaries, and indirect command construction "
+        "are not resolved.",
+    ),
+    RuleInfo(
         "WINDOWS_LOLBIN_ABUSE",
         "Windows LOLBin download or execution abuse",
         "defense-evasion",
@@ -4209,6 +4226,75 @@ _HISTORY_FILE_RE = re.compile(
     r"|~/\.(?:bash_history|zsh_history|sh_history)\b"
 )
 _VAR_LOG_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])/var/log(?:/[^\s;|&`\"']*)?")
+
+
+def _windows_event_log_clear_detection(command: str, call: ToolCall) -> list[Finding]:
+    """Detect Windows event log clearing/deletion commands."""
+    low = command.lower()
+    if not any(token in low for token in ("wevtutil", "clear-eventlog", "remove-eventlog")):
+        return []
+
+    findings: list[Finding] = []
+    seen: set[str] = set()
+    cmd_pos = (
+        r"(?:^|[;&|]\s*|[({]\s*|`|\$\(\s*|sudo\s+|env\s+|command\s+"
+        r"|cmd(?:\.exe)?\s+/[ck]\s+[\"']?\s*"
+        r"|powershell(?:\.exe)?\s+(?:-[a-z]+\s+)*[\"']?\s*"
+        r"|pwsh(?:\.exe)?\s+(?:-[a-z]+\s+)*[\"']?\s*"
+        r"|[\"']\s*"
+        r"|\bdo\s+)"
+    )
+
+    def emit(matched: str, description: str) -> None:
+        if matched in seen:
+            return
+        seen.add(matched)
+        findings.append(
+            _finding(
+                "WINDOWS_EVENT_LOG_CLEAR",
+                description=description,
+                severity=Severity.HIGH,
+                path=compact_path(call.path),
+                line=call.line,
+                location="command",
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=_redact_command(command),
+                matched=matched,
+            )
+        )
+
+    # wevtutil cl / clear-log (clear action only; qe/gl/el/enum-logs/get-log do not match)
+    if re.search(cmd_pos + r"wevtutil(?:\.exe)?\b[^\n;|&]*\b(?:cl|clear-log)\b", low):
+        emit(
+            "wevtutil_clear_log",
+            "A command clears a Windows event log (`wevtutil cl`/`clear-log`), which can hide forensic evidence.",
+        )
+
+    # PowerShell Clear-EventLog / Remove-EventLog (cmdlet command token)
+    ps_cmd_pos = (
+        r"(?:^|[;&|]\s*|[({]\s*|`|\$\(\s*"
+        r"|cmd(?:\.exe)?\s+/[ck]\s*[\"']?\s*"
+        r"|powershell(?:\.exe)?\s+(?:-[^\s]+\s+)*[\"']?\s*"
+        r"|pwsh(?:\.exe)?\s+(?:-[^\s]+\s+)*[\"']?\s*"
+        r"|[\"']\s*)"
+    )
+    if re.search(ps_cmd_pos + r"clear-eventlog\b", low):
+        emit(
+            "clear_eventlog",
+            "A PowerShell command clears a Windows event log (`Clear-EventLog`), which can hide forensic evidence.",
+        )
+
+    if re.search(ps_cmd_pos + r"remove-eventlog\b", low):
+        emit(
+            "remove_eventlog",
+            "A PowerShell command removes a Windows event log (`Remove-EventLog`), which can hide forensic evidence.",
+        )
+
+    return findings
 
 
 def _anti_forensics_detection(command: str, call: ToolCall) -> list[Finding]:
@@ -7581,6 +7667,10 @@ def _evaluate_call(
     # --- Shadow copy / recovery backup deletion detection ------------------
     if command:
         findings.extend(_shadow_copy_deletion_detection(command, call))
+
+    # --- Windows event log clear/delete detection --------------------------
+    if command:
+        findings.extend(_windows_event_log_clear_detection(command, call))
 
     # --- Persistence mechanism detection -----------------------------------
     if command:
