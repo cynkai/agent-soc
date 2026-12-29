@@ -756,6 +756,24 @@ RULES: tuple[RuleInfo, ...] = (
         "does not resolve aliases, scripts, or indirect loaders.",
     ),
     RuleInfo(
+        "SHELL_ENV_HIJACK",
+        "Shell/runtime startup hook hijack",
+        "defense-evasion",
+        Severity.MEDIUM,
+        "A shell command sets a shell or runtime startup-hook variable to a "
+        "non-empty value in a way that can hijack execution (for example "
+        "BASH_ENV/ENV/PROMPT_COMMAND for shells, or PYTHONSTARTUP/PERL5OPT/"
+        "NODE_OPTIONS/RUBYOPT and similar runtime option hooks). Attackers "
+        "use these variables to run attacker-controlled code when a shell or "
+        "interpreter starts.",
+        "Confirm the variable, value, and launched process were intended; "
+        "clear unexpected startup-hook variables and inspect the referenced "
+        "file or option payload.",
+        "Matches literal environment-variable assignments/exports in shell "
+        "commands; does not resolve aliases or indirect shell state. "
+        "Read-only output or lookup of these variables is not reported.",
+    ),
+    RuleInfo(
         "GATEKEEPER_BYPASS",
         "macOS Gatekeeper bypass or quarantine removal",
         "defense-evasion",
@@ -3208,6 +3226,63 @@ def _detect_dynamic_linker_injection(command: str) -> str | None:
             if name == "DYLD_INSERT_LIBRARIES":
                 return "dyld_insert_libraries"
             return "ld_preload"
+    return None
+
+
+_SHELL_ENV_HIJACK_VARS = (
+    "BASH_ENV",
+    "ENV",
+    "ZDOTDIR",
+    "PROMPT_COMMAND",
+    "PS4",
+    "PYTHONSTARTUP",
+    "PERL5OPT",
+    "NODE_OPTIONS",
+    "RUBYOPT",
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "MAVEN_OPTS",
+    "GRADLE_OPTS",
+    "SBT_OPTS",
+    "ANT_OPTS",
+    "DOTNET_STARTUP_HOOKS",
+)
+_SHELL_ENV_HIJACK_VAR_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<name>"
+    + "|".join(re.escape(v) for v in _SHELL_ENV_HIJACK_VARS)
+    + r")=(?P<val>\"[^\"]*\"|'[^']*'|[^\s;|&]*)"
+)
+_SHELL_ENV_HIJACK_LAUNCHCTL_RE = re.compile(
+    r"(?i)\blaunchctl\s+setenv\s+(?P<name>"
+    + "|".join(re.escape(v) for v in _SHELL_ENV_HIJACK_VARS)
+    + r")\s+(?P<val>[^\s;|&]+)"
+)
+_SHELL_ENV_HIJACK_SEARCH_CMD_RE = re.compile(
+    r"(?i)^(?:\S*/)?(?:rg|grep|egrep|fgrep|ag|ack|git\s+grep|sed|awk|perl|echo|printf|cat|printenv)\b"
+)
+
+
+def _detect_shell_env_hijack(command: str) -> str | None:
+    """Return the hijacked variable name for shell/runtime startup-hook abuse."""
+    cmd = command.strip()
+    if not cmd:
+        return None
+    # Skip pure search/print commands that only mention the variable name.
+    if _SHELL_ENV_HIJACK_SEARCH_CMD_RE.match(cmd):
+        if not re.search(r"(?i)\b(?:env|command|sudo|launchctl|export|set)\b", cmd):
+            return None
+    for match in _SHELL_ENV_HIJACK_VAR_RE.finditer(cmd):
+        val = match.group("val").strip("\"'")
+        if not val:
+            continue
+        name = match.group("name")
+        return name.lower()
+    match = _SHELL_ENV_HIJACK_LAUNCHCTL_RE.search(cmd)
+    if match:
+        val = match.group("val").strip("\"'")
+        if val:
+            return match.group("name").lower()
     return None
 
 
@@ -7288,6 +7363,32 @@ def _evaluate_call(
                     session_id=call.session_id,
                     excerpt=_redact_command(command),
                     matched=linker_match,
+                )
+            )
+
+    # --- Shell / runtime startup-hook hijack detection ---------------------
+    if command:
+        hijack_match = _detect_shell_env_hijack(command)
+        if hijack_match:
+            findings.append(
+                _finding(
+                    "SHELL_ENV_HIJACK",
+                    description=(
+                        "A shell command sets a shell or runtime startup-hook variable "
+                        f"({hijack_match}) to a non-empty value. This can hijack shell "
+                        "or interpreter startup to execute attacker-controlled code."
+                    ),
+                    severity=Severity.MEDIUM,
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=_redact_command(command),
+                    matched=hijack_match,
                 )
             )
 
