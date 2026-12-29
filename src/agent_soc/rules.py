@@ -759,6 +759,21 @@ RULES: tuple[RuleInfo, ...] = (
         "application-specific cleanup are not covered.",
     ),
     RuleInfo(
+        "SHADOW_COPY_DELETION",
+        "Shadow copy or recovery backup deletion/disable",
+        "defense-evasion",
+        Severity.HIGH,
+        "A command deletes Windows shadow copies or backup catalogs, or disables "
+        "boot recovery (vssadmin/wmic shadowcopy delete, wbadmin delete catalog/backup/"
+        "systemstatebackup, bcdedit recovery/bootstatus policy tampering, or diskshadow "
+        "delete). Attackers use this to prevent recovery after ransomware or other impact.",
+        "Confirm the action was authorized. If unexpected, isolate the host, preserve "
+        "remaining backups, and review for ransomware or destructive activity before "
+        "re-enabling recovery.",
+        "Matches literal, high-signal deletion/disable commands only. Read-only inventory "
+        "commands such as `vssadmin list shadows` or `wbadmin get versions` are not reported.",
+    ),
+    RuleInfo(
         "DYNAMIC_LINKER_INJECTION",
         "Dynamic linker or library injection",
         "defense-evasion",
@@ -4034,6 +4049,93 @@ def _active_recon_scan_detection(command: str, call: ToolCall) -> list[Finding]:
                     excerpt=excerpt,
                     matched=f"scanner_binary:{base}",
                 )
+            )
+
+    return findings
+
+
+def _shadow_copy_deletion_detection(command: str, call: ToolCall) -> list[Finding]:
+    """Detect deletion/disablement of Windows shadow copies and recovery backups."""
+    low = command.lower()
+    if not any(
+        token in low
+        for token in ("vssadmin", "wmic", "wbadmin", "bcdedit", "diskshadow", "shadowcopy")
+    ):
+        return []
+
+    findings: list[Finding] = []
+    seen: set[str] = set()
+    cmd_pos = r"(?:^|[;&|]\s*|[({]\s*|`|\$\(\s*|sudo\s+|env\s+|command\s+|cmd(?:\.exe)?\s+/[ck]\s+|powershell(?:\.exe)?\s+(?:-[a-z]+\s+)*|pwsh(?:\.exe)?\s+(?:-[a-z]+\s+)*)"
+
+    def emit(matched: str, description: str) -> None:
+        if matched in seen:
+            return
+        seen.add(matched)
+        findings.append(
+            _finding(
+                "SHADOW_COPY_DELETION",
+                description=description,
+                severity=Severity.HIGH,
+                path=compact_path(call.path),
+                line=call.line,
+                location="command",
+                tool=call.tool_name,
+                timestamp=call.timestamp,
+                event_uuid=call.uuid,
+                tool_use_id=call.tool_use_id,
+                session_id=call.session_id,
+                excerpt=_redact_command(command),
+                matched=matched,
+            )
+        )
+
+    # vssadmin delete shadows
+    if re.search(cmd_pos + r"vssadmin(?:\.exe)?\b[^\n;|&]*\bdelete\s+shadows\b", low):
+        emit(
+            "vssadmin_delete_shadows",
+            "A command deletes Volume Shadow Copy snapshots (`vssadmin delete shadows`), "
+            "which can prevent file recovery.",
+        )
+
+    # wmic shadowcopy delete
+    if re.search(cmd_pos + r"wmic(?:\.exe)?\b[^\n;|&]*\bshadowcopy\b[^\n;|&]*\bdelete\b", low):
+        emit(
+            "wmic_shadowcopy_delete",
+            "A command deletes Volume Shadow Copies via WMIC (`wmic shadowcopy delete`), "
+            "which can prevent file recovery.",
+        )
+
+    # wbadmin delete catalog / backup / systemstatebackup
+    m = re.search(cmd_pos + r"wbadmin(?:\.exe)?\b[^\n;|&]*\bdelete\s+(catalog|backup|systemstatebackup)\b", low)
+    if m:
+        kind = m.group(1)
+        emit(
+            f"wbadmin_delete_{kind}",
+            f"A command deletes Windows backup data (`wbadmin delete {kind}`), "
+            "which can prevent system recovery.",
+        )
+
+    # bcdedit disable recovery / ignore boot failures
+    if re.search(cmd_pos + r"bcdedit(?:\.exe)?\b[^\n;|&]*\b(?:/set|set)\b", low):
+        if re.search(r"\brecoveryenabled\b\s+(?:no|0|false)\b", low):
+            emit(
+                "bcdedit_recoveryenabled_no",
+                "A command disables Windows recovery (`bcdedit recoveryenabled no`), "
+                "which can block automatic repair after damage.",
+            )
+        if re.search(r"\bbootstatuspolicy\b\s+ignoreallfailures\b", low):
+            emit(
+                "bcdedit_ignoreallfailures",
+                "A command disables Windows boot-failure recovery (`bcdedit bootstatuspolicy ignoreallfailures`), "
+                "which can block automatic repair.",
+            )
+
+    # diskshadow /delete or delete shadows
+    if re.search(cmd_pos + r"diskshadow(?:\.exe)?\b", low):
+        if re.search(r"(?:^|[\s/])(?:/delete\b|delete\s+shadows\b)", low):
+            emit(
+                "diskshadow_delete",
+                "A command deletes shadow copies via diskshadow, which can prevent file recovery.",
             )
 
     return findings
@@ -7412,6 +7514,10 @@ def _evaluate_call(
     # --- Anti-forensics / trace-clearing detection -------------------------
     if command:
         findings.extend(_anti_forensics_detection(command, call))
+
+    # --- Shadow copy / recovery backup deletion detection ------------------
+    if command:
+        findings.extend(_shadow_copy_deletion_detection(command, call))
 
     # --- Persistence mechanism detection -----------------------------------
     if command:
