@@ -4944,7 +4944,7 @@ def _append_segment_finding(
     findings: list[Finding],
     rule: str,
     call: ToolCall,
-    segment: str,
+    command: str,
     *,
     description: str,
     severity: Severity,
@@ -4964,7 +4964,7 @@ def _append_segment_finding(
         "event_uuid": call.uuid,
         "tool_use_id": call.tool_use_id,
         "session_id": call.session_id,
-        "excerpt": _redact_command(segment, match=matched),
+        "excerpt": _redact_command(command, match=matched),
         "matched": matched,
     }
     if confidence is not None:
@@ -4973,7 +4973,7 @@ def _append_segment_finding(
 
 
 def _evaluate_parsed_segment_rules(
-    segment: str, call: ToolCall, findings: list[Finding]
+    segment: str, command: str, call: ToolCall, findings: list[Finding]
 ) -> None:
     """Evaluate command-level behavioral rules on a single parsed command segment."""
     is_shell, matched = _is_reverse_shell_command(segment)
@@ -4982,7 +4982,7 @@ def _evaluate_parsed_segment_rules(
             findings,
             "REVERSE_SHELL",
             call,
-            segment,
+            command,
             description=(
                 f"A reverse shell or remote interactive shell command was detected "
                 f"(matched as '{matched}'). This pattern initiates an outgoing "
@@ -4993,18 +4993,17 @@ def _evaluate_parsed_segment_rules(
             matched=matched,
         )
 
-    for detector in (
-        _remote_tunnel_detection,
-        _active_recon_scan_detection,
-        _screen_capture_detection,
-        _crypto_miner_detection,
-        _anti_forensics_detection,
-        _shadow_copy_deletion_detection,
-        _windows_event_log_clear_detection,
+    for rule_name, detector in (
+        ("REMOTE_TUNNEL", _remote_tunnel_detection),
+        ("ACTIVE_RECON_SCAN", _active_recon_scan_detection),
+        ("SCREEN_CAPTURE_COMMAND", _screen_capture_detection),
+        ("CRYPTO_MINER_EXECUTION", _crypto_miner_detection),
+        ("ANTI_FORENSICS", _anti_forensics_detection),
+        ("SHADOW_COPY_DELETION", _shadow_copy_deletion_detection),
+        ("WINDOWS_EVENT_LOG_CLEAR", _windows_event_log_clear_detection),
     ):
-        for finding in detector(segment, call):
-            if not _already_reported_for_call(findings, finding.rule, call):
-                findings.append(finding)
+        if not _already_reported_for_call(findings, rule_name, call):
+            findings.extend(detector(segment, call))
 
     pers = _detect_persistence_mechanism(segment)
     if pers["matched"]:
@@ -5331,8 +5330,10 @@ _TEXT_SUBCOMMANDS = {
 }
 
 
-def _is_text_command(words: tuple[str, ...]) -> bool:
+def _is_text_command(words: tuple[str, ...], segment: str = "") -> bool:
     """Return True when a simple command only prints, searches, or describes text."""
+    if segment and _redirect_targets(segment):
+        return False
     command = _command_name(_without_redirections(words))
     if command in _TEXT_COMMANDS:
         return True
@@ -6351,9 +6352,16 @@ _PASSWORD_DUMP_TOOLS = {
 
 def _password_dump_attempt(segment: str, words: tuple[str, ...]) -> str | None:
     """Return a match label when a command attempts to dump password hashes/credentials."""
-    if _is_text_command(words):
-        return None
     command = _command_name(_without_redirections(words))
+    subcommands = _TEXT_SUBCOMMANDS.get(command)
+    if command in {"echo", "printf"} or (subcommands and not subcommands.isdisjoint(words[1:4])):
+        return None
+    if command in _TEXT_COMMANDS and not any(
+        _PASSWORD_HASH_PATH_RE.search(tok) or _WINDOWS_HIVE_PATH_RE.search(tok)
+        for tok in words[2:]
+        if not tok.startswith("-")
+    ):
+        return None
     args = [tok.lower() for tok in _without_redirections(words)]
     if not args:
         return None
@@ -8280,6 +8288,7 @@ def _evaluate_call(
         directory = call.cwd or session.cwd
         deletes = may_delete(command)
         read = ProgramInput([*heredoc_inputs, *_piped_texts(texts)] if deletes else [])
+        has_non_text_segment = False
         for segment, segment_tokens, has_sudo, shell in _follow_scripts(texts, directory):
             access = _command_access(segment, segment_tokens, texts, shell, workspace)
             if access:
@@ -8290,9 +8299,6 @@ def _evaluate_call(
                 continue
             base = os.path.basename(segment_tokens[0])
             segment_flagged = False
-
-            if not _is_text_command(segment_tokens):
-                _evaluate_parsed_segment_rules(segment, call, findings)
 
             imds = _imds_credential_access(segment, segment_tokens)
             if imds:
@@ -8813,6 +8819,15 @@ def _evaluate_call(
                 findings += _egress_findings(
                     call, segment, base, request, policy, prior_sensitive, state
                 )
+
+            if not _is_text_command(segment_tokens, segment):
+                _evaluate_parsed_segment_rules(segment, command, call, findings)
+                has_non_text_segment = True
+
+        if has_non_text_segment and not _already_reported_for_call(
+            findings, "CRYPTO_MINER_EXECUTION", call
+        ):
+            findings.extend(_crypto_miner_detection(command, call))
 
         if leaves_sandbox(call.tool_input):
             findings.append(_bypass_finding(call, command, OUTSIDE_SANDBOX))
