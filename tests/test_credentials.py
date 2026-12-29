@@ -11,14 +11,29 @@ from agent_soc.policy import Policy
 from agent_soc.rules import run_rules
 
 
+_CREDENTIAL_RULES = {
+    "CREDENTIAL_ACCESS",
+    "CLOUD_CREDENTIAL_HARVEST",
+    "K8S_SECRET_ACCESS",
+    "CREDENTIAL_STORE_DUMP",
+    "PASSWORD_DUMP_ATTEMPT",
+    "IMDS_CREDENTIAL_ACCESS",
+}
+
+
 def findings(*calls, rule="CREDENTIAL_ACCESS"):
     session = Session("claude", "/logs/s.jsonl", "s", "/work/app")
     for line, (tool, tool_input) in enumerate(calls, 1):
         call = ToolCall("claude", session.path, line, line, tool, tool_input, "s", cwd=session.cwd)
         session.tool_calls.append(call)
+    policy = (
+        Policy(disable_rules=_CREDENTIAL_RULES - {"CREDENTIAL_ACCESS"})
+        if rule == "CREDENTIAL_ACCESS"
+        else Policy()
+    )
     return [
         (f.severity.value, f.evidence.matched)
-        for f in run_rules([session], Policy())
+        for f in run_rules([session], policy)
         if f.rule == rule
     ]
 

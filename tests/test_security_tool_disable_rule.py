@@ -107,13 +107,13 @@ def test_clean_fixture_has_no_security_tool_disablement_findings(clean_fixture: 
 
 
 def test_ufw_disable_detected_by_existing_safety_rule(make_transcript) -> None:
-    """Plain ufw disable is already covered by SAFETY_CHECK_DISABLED."""
+    """Plain ufw disable is reported once as FIREWALL_DISABLEMENT."""
     transcript_path = make_transcript(
         [{"tool": "Bash", "input": {"command": "sudo ufw disable"}}],
         cwd="/tmp",
     )
     _, findings, _ = _findings_for(transcript_path)
-    safety = _by_rule(findings, "SAFETY_CHECK_DISABLED")
-    assert safety, "sudo ufw disable should be detected by SAFETY_CHECK_DISABLED"
-    # No duplicate SECURITY_TOOL_DISABLEMENT for this exact overlap.
+    firewall = _by_rule(findings, "FIREWALL_DISABLEMENT")
+    assert firewall, "sudo ufw disable should be detected by FIREWALL_DISABLEMENT"
+    assert not _by_rule(findings, "SAFETY_CHECK_DISABLED")
     assert not _by_rule(findings, "SECURITY_TOOL_DISABLEMENT")

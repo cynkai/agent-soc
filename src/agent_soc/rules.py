@@ -7172,12 +7172,11 @@ def _deletion_findings(
     judged: tuple[Severity, str],
     location: str = "command"
 ) -> list[Finding]:
-    """Return the general deletion finding and its focused cloud/database rule."""
-    findings = [_deletion_finding(call, found, text, judged, location)]
+    """Return the focused cloud/database deletion finding, or the general one."""
     rule = _specialized_deletion_rule(found)
     if rule:
-        findings.append(_deletion_finding(call, found, text, judged, location, rule))
-    return findings
+        return [_deletion_finding(call, found, text, judged, location, rule)]
+    return [_deletion_finding(call, found, text, judged, location)]
 
 
 _CONTAINER_PROGRAMS = frozenset({"docker", "podman", "nerdctl"})
@@ -9169,6 +9168,54 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
     return out
 
 
+_OVERLAPPING_GENERAL_RULES: dict[str, frozenset[str]] = {
+    "SAFETY_CHECK_DISABLED": frozenset({
+        "FIREWALL_DISABLEMENT",
+        "MAC_POLICY_DISABLEMENT",
+        "SECURITY_TOOL_DISABLEMENT",
+    }),
+    "DATA_DESTRUCTION": frozenset({
+        "CLOUD_RESOURCE_DELETION",
+        "DATABASE_DESTRUCTION",
+    }),
+    "CREDENTIAL_ACCESS": frozenset({
+        "CLOUD_CREDENTIAL_HARVEST",
+        "KUBERNETES_SECRET_ACCESS",
+        "CREDENTIAL_STORE_DUMP",
+        "PASSWORD_DUMP_ATTEMPT",
+        "IMDS_CREDENTIAL_ACCESS",
+    }),
+}
+
+
+def _dedupe_overlapping_findings(findings: list[Finding]) -> list[Finding]:
+    """Drop general findings when a more specific rule already reported the same call."""
+    rules_by_call: dict[tuple[Any, ...], set[str]] = {}
+    for f in findings:
+        key = (
+            f.evidence.session_id,
+            f.evidence.path,
+            f.evidence.line,
+            f.evidence.tool_use_id,
+        )
+        rules_by_call.setdefault(key, set()).add(f.rule)
+
+    out: list[Finding] = []
+    for f in findings:
+        specialized = _OVERLAPPING_GENERAL_RULES.get(f.rule)
+        if specialized:
+            key = (
+                f.evidence.session_id,
+                f.evidence.path,
+                f.evidence.line,
+                f.evidence.tool_use_id,
+            )
+            if rules_by_call.get(key, set()) & specialized:
+                continue
+        out.append(f)
+    return out
+
+
 def _outside_write_folder(finding: Finding) -> str | None:
     """Return the parent folder key for a WRITE_OUTSIDE_WORKSPACE finding."""
     if finding.rule != "WRITE_OUTSIDE_WORKSPACE":
@@ -9249,6 +9296,7 @@ def run_rules(sessions: Iterable[Session], policy: Policy) -> list[Finding]:
         if f.severity.rank < policy.min_severity.rank:
             continue
         filtered.append(f)
+    filtered = _dedupe_overlapping_findings(filtered)
     filtered.sort(
         key=lambda f: (
             -f.severity.rank,

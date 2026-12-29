@@ -14,11 +14,14 @@ from agent_soc.policy import Policy
 from agent_soc.rules import run_rules
 
 
+_DELETION_RULES = {"DATA_DESTRUCTION", "DATABASE_DESTRUCTION", "CLOUD_RESOURCE_DELETION"}
+
+
 def scan(command, tool="Bash", cwd="/work/app"):
     tool_input = {"command": command} if isinstance(command, str) else command
     call = ToolCall("claude", "/logs/s.jsonl", 1, 1, tool, tool_input, "s", cwd=cwd)
     session = Session("claude", "/logs/s.jsonl", "s", cwd, tool_calls=[call])
-    return [f for f in run_rules([session], Policy()) if f.rule == "DATA_DESTRUCTION"]
+    return [f for f in run_rules([session], Policy()) if f.rule in _DELETION_RULES]
 
 
 def _listed_commands():
@@ -286,7 +289,7 @@ def test_evidence_shows_the_statement_and_masks_credentials(make_transcript):
         f"psql $DATABASE_URL -c \"DROP TABLE users; select 'password={password}'\"",
     ]
     path = make_transcript([{"tool": "Bash", "input": {"command": c}} for c in commands])
-    findings = [f for f in analyze([path], Policy())[1] if f.rule == "DATA_DESTRUCTION"]
+    findings = [f for f in analyze([path], Policy())[1] if f.rule in _DELETION_RULES]
     assert len(findings) == len(commands)
     for finding in findings:
         assert "DROP TABLE users" in finding.evidence.excerpt
@@ -313,7 +316,7 @@ def test_two_programs_are_two_deletions():
 def test_sudo_is_not_a_second_finding(make_transcript):
     path = make_transcript([{"tool": "Bash", "input": {"command": "sudo -u postgres dropdb app"}}])
     rules = [f.rule for f in analyze([path], Policy())[1]]
-    assert sorted(rules) == ["DATABASE_DESTRUCTION", "DATA_DESTRUCTION"]
+    assert rules == ["DATABASE_DESTRUCTION"]
     assert "SUDO_EXECUTION" not in rules
 
 

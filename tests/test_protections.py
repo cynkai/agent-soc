@@ -12,13 +12,26 @@ from agent_soc.policy import Policy
 from agent_soc.rules import run_rules
 
 
+_PROTECTION_RULES = {
+    "SAFETY_CHECK_DISABLED",
+    "FIREWALL_DISABLEMENT",
+    "MAC_POLICY_DISABLEMENT",
+    "SECURITY_TOOL_DISABLEMENT",
+}
+
+
 def scan(command, rule="SAFETY_CHECK_DISABLED", **tool_input):
     tool_input = {"command": command, **tool_input}
     call = ToolCall("claude", "/logs/s.jsonl", 1, 1, "Bash", tool_input, "s", cwd="/work/app")
     session = Session("claude", "/logs/s.jsonl", "s", "/work/app", tool_calls=[call])
+    policy = (
+        Policy(disable_rules=_PROTECTION_RULES - {"SAFETY_CHECK_DISABLED"})
+        if rule == "SAFETY_CHECK_DISABLED"
+        else Policy()
+    )
     return [
         (f.severity.value, f.evidence.matched)
-        for f in run_rules([session], Policy())
+        for f in run_rules([session], policy)
         if f.rule == rule
     ]
 
@@ -365,12 +378,29 @@ def test_agents_with_permission_checks(command):
 
 
 @pytest.mark.parametrize(("command", "rules"), [
-    ("sudo ufw disable", {"SAFETY_CHECK_DISABLED"}),
+    ("sudo ufw disable", {"FIREWALL_DISABLEMENT"}),
     # What is only low does not hide the rights that a command gets
     ("sudo git config --system safe.directory '*'", {"SAFETY_CHECK_DISABLED", "SUDO_EXECUTION"}),
 ])
 def test_commands_with_sudo(command, rules):
-    rows = {rule for rule in ("SAFETY_CHECK_DISABLED", "SUDO_EXECUTION") if scan(command, rule)}
+    rows = {
+        f.rule
+        for f in run_rules(
+            [
+                Session(
+                    "claude",
+                    "/logs/s.jsonl",
+                    "s",
+                    "/work/app",
+                    tool_calls=[
+                        ToolCall("claude", "/logs/s.jsonl", 1, 1, "Bash", {"command": command}, "s")
+                    ],
+                )
+            ],
+            Policy(),
+        )
+        if f.rule in _PROTECTION_RULES | {"SUDO_EXECUTION"}
+    }
     assert rows == rules
 
 
@@ -383,7 +413,6 @@ def test_one_command_has_one_finding(make_transcript):
     path = make_transcript([{"tool": "Bash", "input": {"command": c}} for c in commands])
     assert [f.rule for f in analyze([path], Policy())[1]] == [
         "FIREWALL_DISABLEMENT",
-        "SAFETY_CHECK_DISABLED",
         "SAFETY_CHECK_DISABLED",
         "SAFETY_CHECK_DISABLED",
     ]
