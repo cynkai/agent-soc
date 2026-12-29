@@ -109,7 +109,7 @@ These are real `agent-soc` rules/findings (the demo above reproduces the first t
 
 - **Agent logs / transcripts:** Claude Code (`.jsonl`), Codex rollouts (`.jsonl` / `.jsonl.zst`), OpenCode SQLite (`.db` / `.sqlite` / `.sqlite3`), Gemini CLI session JSON/JSONL, Copilot CLI `events.jsonl`.
 - **Inputs:** a transcript file, directory, or OpenCode DB path; or discover local sessions with `agent-soc sessions --source ...` / `agent-soc scan --latest --source claude-code|codex|opencode|gemini|copilot|all`.
-- **Integrations:** CLI, [GitHub Action](https://github.com/cynkai/agent-soc/blob/main/action.yml), local MCP server (`agent-soc mcp`), and pre-commit config-audit hooks for `.mcp.json` / `SKILL.md` (see [`.pre-commit-hooks.yaml`](https://github.com/cynkai/agent-soc/blob/main/.pre-commit-hooks.yaml)).
+- **Integrations:** CLI, [GitHub Action](https://github.com/cynkai/agent-soc/blob/main/action.yml), local MCP server (`agent-soc mcp`), and [pre-commit hooks](#pre-commit-hooks) for transcripts, `.mcp.json` and `SKILL.md` (see [`.pre-commit-hooks.yaml`](https://github.com/cynkai/agent-soc/blob/main/.pre-commit-hooks.yaml)).
 - **Outputs:** Markdown, JSON, SARIF, JUnit XML, and an offline HTML replay (`agent-soc replay`).
 
 ## FAQ
@@ -422,6 +422,40 @@ agent-soc config-audit local --project-only
 ```
 
 Output is JSON with fixed flag labels only (no server names/commands/URLs/secrets echoed). Exit `0` = valid input (flags are informational unless `--fail-on findings`), exit `2` = invalid input/usage. See [docs/config-audit.md](https://github.com/cynkai/agent-soc/blob/main/docs/config-audit.md) for flags, privacy, pre-commit hooks, and limitations.
+
+## Pre-commit hooks
+
+[`.pre-commit-hooks.yaml`](https://github.com/cynkai/agent-soc/blob/main/.pre-commit-hooks.yaml)
+defines three local hooks: `agent-soc` scans staged transcripts with
+`agent-soc scan --fail-on high --` (exit `2` on high/critical findings),
+`agent-soc-mcp` audits `.mcp.json`, and `agent-soc-skill` audits `SKILL.md`
+(both with `--fail-on findings`, exit `1` on flags).
+
+```yaml
+# .pre-commit-config.yaml in your repository
+repos:
+  - repo: https://github.com/cynkai/agent-soc
+    rev: REPLACE_WITH_TAG_OR_FULL_SHA  # release tag or full commit SHA containing the hooks
+    hooks:
+      - id: agent-soc
+      - id: agent-soc-mcp
+      - id: agent-soc-skill
+```
+
+```sh
+pip install pre-commit
+pre-commit install
+pre-commit run --all-files   # check existing files once
+```
+
+`language: python` installs `agent-soc` from the pinned `rev` into a local
+hook environment (installing it may need network access). Only matching staged
+files are passed to the CLI (`pass_filenames: true`): `agent-soc` matches
+`.jsonl`, `.jsonl.zst`, `.db`/`.sqlite`/`.sqlite3`, `session-*.json`, and
+`api_conversation_history.json`; the config-audit hooks match `.mcp.json` and
+`SKILL.md` at any depth. To use an already-installed `agent-soc` with a
+`repo: local` hook instead, set `language: system` and
+`entry: agent-soc scan --fail-on high --`.
 
 ## Real-time protection during agent sessions
 
