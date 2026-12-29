@@ -133,3 +133,35 @@ def test_secret_masked_before_cut_when_match_is_late(tmp_path: Path) -> None:
     assert "curl" in excerpt
     # The secret is before the window; it must not leak anywhere in reportable excerpt.
     assert "AbCdEf1234567890" not in excerpt
+
+
+def test_write_outside_workspace_structured_long_path_shows_filename(tmp_path: Path) -> None:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    target = "/Users/someone/" + ("projects/" * 20) + "notes.txt"
+    path = _write_session(
+        tmp_path,
+        [{"name": "Write", "input": {"file_path": target, "content": "hello"}}],
+    )
+    _, findings, _ = analyze([path], Policy(workspace=str(workspace)))
+    hits = _by_rule(findings, "WRITE_OUTSIDE_WORKSPACE")
+    assert hits
+    excerpt = hits[0].evidence.excerpt
+    assert "notes.txt" in excerpt
+    assert excerpt.startswith("…")
+
+
+def test_sensitive_path_write_structured_long_path_shows_filename(tmp_path: Path) -> None:
+    # Category tokens ("shell", "startup") do not appear in ".bashrc", so the
+    # excerpt must still keep the filename visible.
+    target = "/Users/someone/" + ("projects/" * 20) + ".bashrc"
+    path = _write_session(
+        tmp_path,
+        [{"name": "Write", "input": {"file_path": target, "content": "export PATH=/tmp:$PATH"}}],
+    )
+    _, findings, _ = analyze([path], Policy())
+    hits = _by_rule(findings, "SENSITIVE_PATH_WRITE")
+    assert hits
+    excerpt = hits[0].evidence.excerpt
+    assert ".bashrc" in excerpt
+    assert excerpt.startswith("…")

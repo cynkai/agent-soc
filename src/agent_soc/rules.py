@@ -3104,24 +3104,39 @@ _MATCH_ANCHORS: dict[str, tuple[str, ...]] = {
 def _match_offset(text: str, match: str | None) -> int | None:
     if not match:
         return None
-    # Literal match (case-insensitive).
+    # Literal match (case-insensitive). Center on the end of the match so a
+    # long whole-string match (e.g. a path) keeps its tail visible.
     low = text.lower()
     needle = match.lower()
     idx = low.find(needle)
     if idx != -1:
-        return idx
+        return idx + len(needle) - 1
     # Known label anchors.
     for anchor in _MATCH_ANCHORS.get(match, ()):
         idx = low.find(anchor.lower())
         if idx != -1:
-            return idx
+            return idx + len(anchor) - 1
+    # Path-like matches may be passed in a normalized/expanded form that differs
+    # from the command text (e.g. ~ expanded). Try basename and compacted forms.
+    if "/" in match or "\\" in match:
+        basename = os.path.basename(match.replace("\\", "/").rstrip("/"))
+        if len(basename) >= 3:
+            idx = low.find(basename.lower())
+            if idx != -1:
+                return idx + len(basename) - 1
+        compacted = compact_path(match)
+        if compacted and compacted != match:
+            compact = compacted.lower()
+            idx = low.find(compact)
+            if idx != -1:
+                return idx + len(compact) - 1
     # Some callers pass labels rather than literal substrings; try to locate a
     # meaningful token from the label.
     tokens = [t for t in re.split(r"[^A-Za-z0-9_./:-]+", match) if len(t) >= 3]
     for token in sorted(tokens, key=len, reverse=True):
         idx = low.find(token.lower())
         if idx != -1:
-            return idx
+            return idx + len(token) - 1
     return None
 
 
@@ -9062,7 +9077,11 @@ def _evaluate_write(
 
     def display_excerpt(match: str | None = None) -> str:
         if excerpt is None:
-            return redact_text(raw_target, 140, around=_match_offset(raw_target, match))
+            around = _match_offset(raw_target, match)
+            if around is None and len(raw_target) > 140:
+                # No match anchor found in a long path: keep the filename/tail visible.
+                around = len(raw_target) - 1
+            return redact_text(raw_target, 140, around=around)
         # Command-derived excerpt: use command redaction and center on the target/match.
         return _redact_command(excerpt, max_len=160, match=raw_target or match)
 

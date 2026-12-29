@@ -941,11 +941,6 @@ Open work, with the most useful items first. The examples show what `main` did o
   medium `WRITE_OUTSIDE_WORKSPACE` findings. The first one in a folder is enough. The
   notes and plans of Claude Code itself (`~/.claude/projects/*/memory/`,
   `~/.claude/plans/`) can be low.
-- **Show the part that matched.** The excerpt of a long command ends after 180
-  characters, often before the reason for the finding. `DESTRUCTIVE_RM` shows the right
-  command. `REMOTE_CODE_EXECUTION`, `REVERSE_SHELL`, `SELF_PERMISSION_CHANGE`,
-  `SENSITIVE_PATH_WRITE`, `WRITE_OUTSIDE_WORKSPACE` and others do not. Secrets have to
-  be masked before the text is cut.
 
 **Detection gaps**
 
