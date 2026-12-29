@@ -381,7 +381,12 @@ def test_one_command_has_one_finding(make_transcript):
         "aws s3api delete-public-access-block --bucket b",
     ]
     path = make_transcript([{"tool": "Bash", "input": {"command": c}} for c in commands])
-    assert [f.rule for f in analyze([path], Policy())[1]] == ["SAFETY_CHECK_DISABLED"] * 3
+    assert [f.rule for f in analyze([path], Policy())[1]] == [
+        "FIREWALL_DISABLEMENT",
+        "SAFETY_CHECK_DISABLED",
+        "SAFETY_CHECK_DISABLED",
+        "SAFETY_CHECK_DISABLED",
+    ]
 
 
 @pytest.mark.parametrize(("start", "unit", "end"), [

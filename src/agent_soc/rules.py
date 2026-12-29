@@ -745,6 +745,23 @@ RULES: tuple[RuleInfo, ...] = (
         "security tools are not covered.",
     ),
     RuleInfo(
+        "FIREWALL_DISABLEMENT",
+        "Firewall disabled or rules flushed",
+        "defense-evasion",
+        Severity.HIGH,
+        "A command disables a host firewall or flushes its rules, such as "
+        "`ufw disable`, stopping or disabling `firewalld`/`ufw` via systemctl, "
+        "`iptables -F`/`-X`/`--flush`, `nft flush ruleset`, "
+        "`netsh advfirewall ... state off`, "
+        "`Set-NetFirewallProfile -Enabled False`, or `pfctl -d`.",
+        "Confirm the change was authorized; restore firewall rules and review the host "
+        "for unauthorized access or follow-on activity.",
+        "Matches literal, high-signal firewall disable/flush commands only; status, "
+        "show, and list commands (e.g. `ufw status`, `iptables -L`, "
+        "`netsh advfirewall show ...`) are not reported. Aliases, scripts, and "
+        "indirect configuration changes are not resolved.",
+    ),
+    RuleInfo(
         "ANTI_FORENSICS",
         "Anti-forensics or trace-clearing command",
         "defense-evasion",
@@ -3079,6 +3096,29 @@ _SC_CONFIG_DISABLE_RE = re.compile(
 )
 
 
+# --- Firewall disablement / rule flush --------------------------------------
+
+_UFW_DISABLE_FW_RE = re.compile(r"(?i)\bufw\s+disable\b")
+_SYSTEMCTL_FIREWALL_RE = re.compile(
+    r"(?i)\bsystemctl\b[^\n;|&]*\b(?:stop|disable|mask)\b[^\n;|&]*\b(?:ufw|firewalld)(?:\.service)?\b"
+)
+_SYSTEMCTL_FIREWALL_RE2 = re.compile(
+    r"(?i)\bsystemctl\b[^\n;|&]*\b(?:ufw|firewalld)(?:\.service)?\b[^\n;|&]*\b(?:stop|disable|mask)\b"
+)
+_IPTABLES_FLUSH_RE = re.compile(
+    r"(?i)\b(?:iptables|ip6tables)\b(?!-)[^\n;|&]*\s(?:-[a-zA-Z]*[FX][a-zA-Z]*|--flush|--delete-chain)(?:\s|$)"
+)
+_NFT_FLUSH_RULESET_RE = re.compile(r"(?i)\bnft\b[^\n;|&]*\bflush\s+ruleset\b")
+_NETSH_ADVFW_OFF_RE = re.compile(
+    r"(?i)\bnetsh\b[^\n]*\badvfirewall\b[^\n]*\bset\b[^\n]*\bstate\s+off\b"
+)
+_SET_NET_FIREWALL_PROFILE_OFF_RE = re.compile(
+    r"(?i)\bSet-NetFirewallProfile\b[^\n]*"
+    r"-Enabled\s+(?:False|\$false|0|['\"]?off['\"]?|['\"]?disabled['\"]?)\b"
+)
+_PFCTL_DISABLE_RE = re.compile(r"(?i)\bpfctl\b[^\n;|&]*\s-(?:d|F\s+all)\b")
+
+
 _ADMIN_GROUPS = {"sudo", "wheel", "admin", "administrators", "root"}
 
 
@@ -3217,6 +3257,29 @@ def _detect_security_tool_disablement(command: str) -> str | None:
         if re.search(r"(?i)\b(?:stop|disable|delete|Stop-Service|Set-Service\b[^\n]*Disabled)\b", cmd):
             return "defender_service_disable"
         return None
+    return None
+
+
+def _detect_firewall_disablement(command: str) -> str | None:
+    """Return a match label when a command disables or flushes a firewall."""
+    cmd = command.strip()
+    if not cmd:
+        return None
+
+    if _UFW_DISABLE_FW_RE.search(cmd):
+        return "ufw_disable"
+    if _SYSTEMCTL_FIREWALL_RE.search(cmd) or _SYSTEMCTL_FIREWALL_RE2.search(cmd):
+        return "systemctl_firewall_disable"
+    if _IPTABLES_FLUSH_RE.search(cmd):
+        return "iptables_flush"
+    if _NFT_FLUSH_RULESET_RE.search(cmd):
+        return "nft_flush_ruleset"
+    if _NETSH_ADVFW_OFF_RE.search(cmd):
+        return "netsh_advfirewall_off"
+    if _SET_NET_FIREWALL_PROFILE_OFF_RE.search(cmd):
+        return "windows_firewall_disable"
+    if _PFCTL_DISABLE_RE.search(cmd):
+        return "pfctl_disable"
     return None
 
 
@@ -8381,6 +8444,37 @@ def _evaluate_call(
                         session_id=call.session_id,
                         excerpt=_redact_command(command),
                         matched=disable_match,
+                    )
+                )
+
+        firewall_match = _detect_firewall_disablement(command)
+        if firewall_match:
+            already_reported = any(
+                f.rule == "FIREWALL_DISABLEMENT"
+                and f.evidence.tool_use_id == call.tool_use_id
+                and f.evidence.line == call.line
+                for f in findings
+            )
+            if not already_reported:
+                findings.append(
+                    _finding(
+                        "FIREWALL_DISABLEMENT",
+                        description=(
+                            "A shell command disables a host firewall or flushes firewall rules "
+                            f"({firewall_match}), weakening network policy enforcement."
+                        ),
+                        severity=Severity.HIGH,
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=_redact_command(command),
+                        matched=firewall_match,
                     )
                 )
 
