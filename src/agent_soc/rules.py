@@ -746,6 +746,27 @@ RULES: tuple[RuleInfo, ...] = (
         "`xattr -p`/`-l` are not reported. The same `spctl` disable may also "
         "be reported as `SAFETY_CHECK_DISABLED`.",
     ),
+    RuleInfo(
+        "WINDOWS_LOLBIN_ABUSE",
+        "Windows LOLBin download or execution abuse",
+        "defense-evasion",
+        Severity.HIGH,
+        "A command abuses a built-in Windows binary (LOLBin) to download, "
+        "decode, or execute attacker-controlled content: `certutil -urlcache` or "
+        "`certutil -decode`, `bitsadmin /transfer`, `mshta` with an HTTP(S) URL, "
+        "`regsvr32 /i:http...` with `scrobj.dll`, `wmic process call create`, or "
+        "`rundll32 javascript:`.",
+        "Confirm the command was authorized; isolate the host, inspect the "
+        "downloaded or executed payload, and block the associated URLs and "
+        "hashes.",
+        "Matches literal invocations of the listed Windows LOLBins with the "
+        "high-signal flags and arguments above, including absolute Windows paths "
+        "and `cmd`/PowerShell wrappers. Benign subcommands such as "
+        "`certutil -hashfile`/`-dump`, `bitsadmin /list`, plain `mshta` local "
+        "files, local `regsvr32` registration, `wmic` queries, and ordinary "
+        "`rundll32` DLL calls are not reported. Aliases, renamed binaries, and "
+        "scripts that construct the command indirectly are not resolved.",
+    ),
 
 )
 
@@ -5548,6 +5569,107 @@ def _gatekeeper_bypass(segment: str, words: tuple[str, ...]) -> str | None:
     return None
 
 
+_WINDOWS_LOLBINS = {
+    "certutil", "bitsadmin", "mshta", "regsvr32", "wmic", "rundll32",
+    "cmd", "powershell", "pwsh",
+}
+
+
+def _windows_lolbin_name(segment: str, arguments: list[str]) -> str:
+    """Return the normalized LOLBin name, handling Windows path separators."""
+    def normalize(token: str) -> str:
+        name = token.strip("\"'").replace("\\", "/").rsplit("/", 1)[-1].lower()
+        return name[:-4] if name.endswith(".exe") else name
+
+    if arguments:
+        name = normalize(arguments[0])
+        if name in _WINDOWS_LOLBINS:
+            return name
+    # Unquoted Windows paths lose their backslashes in POSIX shlex tokenization,
+    # so fall back to the raw command text for the executable name.
+    match = re.match(r"\s*(?:\"([^\"]+)\"|'([^']+)'|([^\s]+))", segment)
+    if match:
+        raw = next((group for group in match.groups() if group), "")
+        name = normalize(raw)
+        if name in _WINDOWS_LOLBINS:
+            return name
+    return ""
+
+
+def _windows_lolbin_in_text(text: str, depth: int) -> str | None:
+    for segment in _split_shell(text):
+        words = _strip_prefix(segment)[0]
+        matched = _windows_lolbin_abuse(segment, words, depth)
+        if matched:
+            return matched
+    return None
+
+
+def _windows_lolbin_abuse(
+    segment: str, words: tuple[str, ...], depth: int = 0
+) -> str | None:
+    """Return a match label when a command abuses a Windows LOLBin."""
+    if depth > 2:
+        return None
+    arguments = _strip_wrapper_words(_without_redirections(words))
+    if not arguments:
+        return None
+    command = _windows_lolbin_name(segment, arguments)
+    lowered = [tok.lower() for tok in arguments]
+
+    if command == "cmd":
+        for index in range(1, len(arguments)):
+            if lowered[index] in {"/c", "/k"}:
+                return _windows_lolbin_in_text(" ".join(arguments[index + 1 :]), depth + 1)
+        return None
+
+    if command in {"powershell", "pwsh"}:
+        for index in range(1, len(arguments)):
+            if lowered[index] in {"-command", "-c", "/command"}:
+                return _windows_lolbin_in_text(" ".join(arguments[index + 1 :]), depth + 1)
+        return None
+
+    if command == "certutil":
+        flags = {tok.strip("\"'") for tok in lowered[1:]}
+        if flags & {"-urlcache", "/urlcache"}:
+            return "certutil_urlcache"
+        if flags & {"-decode", "/decode"}:
+            return "certutil_decode"
+        return None
+
+    if command == "bitsadmin":
+        if any(tok in {"/transfer", "-transfer"} for tok in lowered[1:]):
+            return "bitsadmin_transfer"
+        return None
+
+    if command == "mshta":
+        if any(tok.strip("\"'").startswith(("http://", "https://")) for tok in lowered[1:]):
+            return "mshta_remote_url"
+        return None
+
+    if command == "regsvr32":
+        remote = any(re.match(r"^[/-]i:https?://", tok) for tok in lowered[1:])
+        scrobj = "scrobj.dll" in segment.lower() or any(
+            "scrobj.dll" in tok for tok in lowered[1:]
+        )
+        if remote and scrobj:
+            return "regsvr32_scrobj"
+        return None
+
+    if command == "wmic":
+        for index in range(1, len(lowered) - 2):
+            if lowered[index : index + 3] == ["process", "call", "create"]:
+                return "wmic_process_create"
+        return None
+
+    if command == "rundll32":
+        if any("javascript:" in tok for tok in lowered[1:]):
+            return "rundll32_javascript"
+        return None
+
+    return None
+
+
 def _imds_credential_access(segment: str, words: tuple[str, ...]) -> str | None:
     """Return a match label when a command targets a cloud metadata credential endpoint."""
     command = _command_name(_without_redirections(words))
@@ -7385,6 +7507,22 @@ def _evaluate_call(
                         description=(
                             "The command disables macOS Gatekeeper or removes "
                             "the quarantine attribute from a file."
+                        ),
+                    )
+                )
+                segment_flagged = True
+
+            windows_lolbin = _windows_lolbin_abuse(segment, segment_tokens)
+            if windows_lolbin:
+                findings.append(
+                    _command_finding(
+                        call,
+                        "WINDOWS_LOLBIN_ABUSE",
+                        segment,
+                        windows_lolbin,
+                        description=(
+                            "The command abuses a built-in Windows binary to "
+                            "download, decode, or execute attacker-controlled content."
                         ),
                     )
                 )
