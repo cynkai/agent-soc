@@ -164,10 +164,16 @@ _TABLE = CommandTable((
         firebase functions:config:get
         kubectl|oc get secret|secrets|secret/* -o|--output|-oyaml|-ojson
         terraform|tofu output *password*|*secret*|*token*|*_key
+        terraform|tofu output
         pulumi ... --show-secrets
         sops -d|--decrypt
         sops decrypt
         ansible-vault view|decrypt
+    """),
+    (_MEDIUM, "credentials in container or compose configuration", """
+        docker|podman inspect
+        docker|podman compose config
+        docker-compose|podman-compose config
     """),
 ))
 # Where a machine in a cloud gets the login of its role.
@@ -490,7 +496,7 @@ _CREDENTIAL_NAME_RE = re.compile(_CREDENTIAL_NAME)
 _CREDENTIAL_WORD_RE = re.compile(r"(?i)token|secret|passw|pwd|key|cred|auth(?!or)")
 # "${TOKEN:+set}" and "${#TOKEN}" do not print the value.
 _PRINTED_NAME_RE = re.compile(
-    rf"\$(?P<brace>\{{)?(?P<name>{_CREDENTIAL_NAME})(?(brace)\}}|(?!\w))"
+    rf"\$(?P<brace>\{{)?(?P<name>{_CREDENTIAL_NAME})(?(brace)(?::(?!\+)[^}}]*)?\}}|(?!\w))"
 )
 _SINGLE_QUOTED_RE = re.compile(r"'[^']*'")
 

@@ -204,6 +204,7 @@ def scan(command, **options):
     ("curl 169.254.170.2$AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "high", "cloud_metadata"),
     # Variables
     ("echo $GITHUB_TOKEN", "medium", "printed_variable"),
+    ("echo \"${GITHUB_TOKEN:0:20}\"", "medium", "printed_variable"),
     ("printf '%s\\n' \"${DB_PASSWORD}\"", "medium", "printed_variable"),
     ("printenv GITHUB_TOKEN", "medium", "printed_variable"),
     ("docker exec db printenv POSTGRES_PASSWORD", "medium", "printed_variable"),
@@ -241,6 +242,16 @@ def scan(command, **options):
     ("printf %s \"$(gh auth token)\"", "medium", "gh_auth_token"),
     ("K=$(cat .env | cut -d= -f2)", "low", "secret_file"),
     ("K=$(< ~/.netrc)", "medium", "service_login"),
+    # Commands that print credentials
+    ("docker inspect mycontainer", "medium", "docker_inspect"),
+    ("docker inspect --format '{{.Config.Env}}' mycontainer", "medium", "docker_inspect"),
+    ("docker compose config", "medium", "docker_compose_config"),
+    ("docker-compose config", "medium", "docker_compose_config"),
+    ("podman inspect mycontainer", "medium", "podman_inspect"),
+    ("podman compose config", "medium", "podman_compose_config"),
+    ("terraform output", "medium", "terraform_output"),
+    ("terraform output -json", "medium", "terraform_output"),
+    ("tofu output", "medium", "tofu_output"),
 ])
 def test_reads(command, severity, matched):
     assert scan(command) == [(severity, matched)]
