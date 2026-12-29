@@ -954,8 +954,6 @@ Open work, with the most useful items first. The examples show what `main` did o
   in YAML (`password: |`), lists (`tokens = ["..."]`) and Makefiles
   (`API_TOKEN := ...`). The sample `sk-1234567890abcdef...`, on the other hand, is
   reported.
-- **Commands that destroy data:** `ALTER TABLE ... DROP COLUMN`, `UPDATE` without
-  `WHERE`, `git stash drop`, `git gc --prune=now` and `git worktree remove --force`.
 - **Nested commands:** `curl -k` in `ssh host "..."` is missed. So are
   `"$(case $x in a) rm -rf /etc;; esac)"` and a script that Python code writes and the
   shell then runs.

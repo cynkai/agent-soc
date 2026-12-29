@@ -55,6 +55,9 @@ safe.
   - `git checkout -- .`, `git restore .`, `git stash clear`, `git filter-branch`,
     `git reflog expire --expire=now`, `git push --mirror` and the deletion of
     main/master on a remote, as `GIT_HISTORY_REWRITE`
+- `DATA_DESTRUCTION` also reports `ALTER TABLE ... DROP COLUMN`, `UPDATE`
+  without `WHERE`, `git stash drop`, `git gc --prune=now` / `--prune=all`, and
+  `git worktree remove --force`.
 - New rule `SAFETY_CHECK_DISABLED`: commands that skip a check or turn a protection
   off, such as `git commit --no-verify`, `gh pr merge --admin`, `curl -k`,
   `docker run --privileged`, `ufw disable` and `gh repo edit --visibility public`,

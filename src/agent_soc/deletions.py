@@ -109,6 +109,11 @@ _COMMANDS: tuple[tuple[Severity, str, str], ...] = (
         npm|pnpm|vsce unpublish
         gem yank
     """),
+    (_HIGH, "uncommitted work or unreachable objects", """
+        git stash drop
+        git gc --prune=now|--prune=all
+        git worktree remove --force|-f
+    """),
     (_MEDIUM, "published work or settings of a repository", """
         gh|glab release|issue|gist|codespace|cs|project|secret|variable delete|remove
     """),
@@ -218,7 +223,9 @@ _SQL_RE = re.compile(
     r"(?P<statement>drop\s+(?P<object>database|schema|table)\s+(?:if\s+exists\s+)?(?P<dropped>[^\s;,]+)"
     r"|truncate\s+(?:table\s+(?P<table>[^\s;,]+)"
     r"|(?P<name>[^\s;,()]+)(?=\s*(?:;|,|$|\\n|(?:cascade|restart|restrict)\b)))"
-    r"|delete\s+from\s+(?:only\s+)?(?P<emptied>[^\s;,()]+)(?P<condition>[^;]*))",
+    r"|delete\s+from\s+(?:only\s+)?(?P<emptied>[^\s;,()]+)(?P<condition>[^;]*)"
+    r"|alter\s+table\s+(?:if\s+exists\s+|only\s+)?(?P<altered>[^\s;,]+)(?P<alter_body>[^;]*?\bdrop\s+column\b[^;]*)"
+    r"|update\s+(?:only\s+)?(?P<updated>[^\s;,]+)\s+set\b(?P<update_body>[^;]*))",
     re.I | re.M,
 )
 _SQL_CONDITION_RE = re.compile(
@@ -258,7 +265,7 @@ _TEST_RE = re.compile(
 _DELETION_RE = re.compile(
     r"(?i)delet|destroy|drop|truncat|terminat|purge|prune|remove|reset|flush|wipe|fresh|"
     r"uninstall|unpublish|yank|clean|undo:all|rollback|downgrade|zero|data-loss|drizzle|down\b|"
-    r"pg_restore|hosting:disable|no-backup|replant|\b(?:rm|rb|del|un)\b"
+    r"pg_restore|hosting:disable|no-backup|replant|\bupdate\b|\b(?:rm|rb|del|un)\b"
 )
 
 
@@ -374,12 +381,25 @@ def _sql_deletion(text: str) -> Deletion | None:
     """Return what SQL deletes. Rows that a condition selects do not count."""
     text = _SQL_IGNORED_RE.sub(lambda match: "''" if match[0][0] == "'" else " ", text)
     for match in _SQL_RE.finditer(_SQL_DEFINITION_RE.split(text, maxsplit=1)[0]):
-        name = match["dropped"] or match["table"] or match["name"] or match["emptied"]
-        if _SQL_TEMPORARY_RE.match(name):
+        name = (
+            match["dropped"]
+            or match["table"]
+            or match["name"]
+            or match["emptied"]
+            or match.groupdict().get("altered")
+            or match.groupdict().get("updated")
+        )
+        if name and _SQL_TEMPORARY_RE.match(name):
             continue
         if match["object"]:
             kind = match["object"].lower()
             what, matched = f"a {kind}", f"sql_drop_{kind}"
+        elif match.groupdict().get("altered"):
+            what, matched = "a column from a table", "sql_drop_column"
+        elif match.groupdict().get("updated"):
+            if _SQL_CONDITION_RE.search(match["update_body"]):
+                continue
+            what, matched = "all rows of a table", "sql_update_all"
         elif not match["emptied"]:
             what, matched = "all rows of a table", "sql_truncate"
         elif not _SQL_CONDITION_RE.search(match["condition"]):
