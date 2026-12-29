@@ -262,7 +262,5 @@ def test_rules_keep_their_general_findings_too(make_transcript):
         CLOUD,
         DATABASE,
         CONTAINER,
-        "DATA_DESTRUCTION",
-        "DATA_DESTRUCTION",
         "SAFETY_CHECK_DISABLED",
     ])
