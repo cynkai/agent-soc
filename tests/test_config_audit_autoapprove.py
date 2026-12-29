@@ -168,6 +168,53 @@ def test_approval_mode_values_precise(monkeypatch, capsys):
         assert report["findings"] == [], value
 
 
+def test_autoappraise_star_wildcard_flagged(monkeypatch, capsys):
+    # autoApprove with wildcard * should be flagged as broad-tools (per-server contract)
+    server = {"command": "srv", "autoApprove": ["*"]}
+    report = run_mcp(monkeypatch, capsys, {"mcpServers": {"s": server}})
+    assert report["findings"] == [{"server": 1, "flags": ["broad-tools"]}]
+
+
+def test_always_allow_star_wildcard_flagged(monkeypatch, capsys):
+    # alwaysAllow with wildcard * should be flagged as auto-approve
+    for key in ("alwaysAllow", "always_allow", "alwaysApprove"):
+        server = {"command": "srv", key: ["*"]}
+        report = run_mcp(monkeypatch, capsys, {"mcpServers": {"s": server}})
+        assert "auto-approve" in _flags(report), key
+        detail = _detail(report)
+        assert detail["excerpt"] == f"{key}=[*]"
+
+
+def test_global_autoappraise_star_wildcard_flagged(monkeypatch, capsys):
+    # Global autoApprove with wildcard * should be flagged as auto-approve at server 0
+    payload = {"autoApprove": ["*"], "mcpServers": {"s": {"command": "srv"}}}
+    report = run_mcp(monkeypatch, capsys, payload)
+    assert report["servers"] == 1
+    assert report["findings"][0]["server"] == 0
+    assert "auto-approve" in _flags(report)
+    detail = _detail(report)
+    assert detail["excerpt"] == "autoApprove=[*]"
+
+
+def test_global_always_allow_star_wildcard_flagged(monkeypatch, capsys):
+    # Global alwaysAllow with wildcard * should be flagged as auto-approve at server 0
+    payload = {"alwaysAllow": ["*"], "mcpServers": {"s": {"command": "srv"}}}
+    report = run_mcp(monkeypatch, capsys, payload)
+    assert report["servers"] == 1
+    assert report["findings"][0]["server"] == 0
+    assert "auto-approve" in _flags(report)
+    detail = _detail(report)
+    assert detail["excerpt"] == "alwaysAllow=[*]"
+
+
+def test_always_allow_star_only_no_other_entries(monkeypatch, capsys):
+    # alwaysAllow with only * (no other entries) should still be flagged
+    for key in ("alwaysAllow", "alwaysApprove"):
+        server = {"command": "srv", key: ["*"]}
+        report = run_mcp(monkeypatch, capsys, {"mcpServers": {"s": server}})
+        assert "auto-approve" in _flags(report), key
+
+
 def test_permissions_default_mode_bypass_flagged_accept_edits_not(monkeypatch, capsys):
     server = {"command": "srv", "permissions": {"defaultMode": "bypassPermissions"}}
     report = run_mcp(monkeypatch, capsys, {"mcpServers": {"s": server}})
