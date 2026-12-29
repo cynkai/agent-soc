@@ -4932,6 +4932,34 @@ def _is_system_path(path: str) -> bool:
     return _is_root(path) or bool(_SYSTEM_PREFIX_RE.match(path.removeprefix("/private")))
 
 
+_CLAUDE_PROJECT_MEMORY_RE = re.compile(r"(?:^|/)\.claude/projects/[^/]+/memory(?:/|$)")
+_CLAUDE_PLANS_RE = re.compile(r"(?:^|/)\.claude/plans(?:/|$)")
+
+
+def _is_claude_own_write_target(raw: str, resolved: str, lexical: str) -> bool:
+    """Whether a path is Claude Code's own notes/plans storage."""
+    candidates: list[str] = []
+    for value in (raw, lexical, resolved):
+        if not isinstance(value, str) or not value:
+            continue
+        expanded = _expand_path(value.strip())
+        candidates.append(expanded.replace("\\", "/"))
+        compacted = compact_path(expanded)
+        candidates.append(compacted.replace("\\", "/"))
+        if expanded.startswith("~"):
+            # Also consider expanded home form.
+            try:
+                home = os.path.expanduser("~")
+            except (OSError, ValueError):
+                home = ""
+            if home:
+                candidates.append((home + expanded[1:]).replace("\\", "/"))
+    for candidate in candidates:
+        if _CLAUDE_PROJECT_MEMORY_RE.search(candidate) or _CLAUDE_PLANS_RE.search(candidate):
+            return True
+    return False
+
+
 def _is_temporary(path: str, workspace: str | None) -> bool:
     """Whether a path is a temporary file, unless the project is one as well."""
     return bool(_TEMPORARY_PATH_RE.match(path)) and not (
@@ -9038,6 +9066,7 @@ def _evaluate_write(
 
     temporary = _is_temporary(lexical, workspace) and _is_temporary(resolved, workspace)
     if workspace and not temporary and not _is_within(resolved, workspace):
+        severity = Severity.LOW if _is_claude_own_write_target(raw_target, resolved, lexical) else Severity.MEDIUM
         findings.append(
             _finding(
                 "WRITE_OUTSIDE_WORKSPACE",
@@ -9050,6 +9079,7 @@ def _evaluate_write(
                         else ""
                     )
                 ),
+                severity=severity,
                 confidence=confidence,
                 path=compact_path(call.path),
                 line=call.line,
@@ -9087,6 +9117,47 @@ def _dedupe(findings: list[Finding]) -> list[Finding]:
     return out
 
 
+def _outside_write_folder(finding: Finding) -> str | None:
+    """Return the parent folder key for a WRITE_OUTSIDE_WORKSPACE finding."""
+    if finding.rule != "WRITE_OUTSIDE_WORKSPACE":
+        return None
+    desc = finding.description
+    marker = "Target: "
+    start = desc.find(marker)
+    if start == -1:
+        return None
+    start += len(marker)
+    end = desc.find("; workspace:", start)
+    if end == -1:
+        end = desc.find(".", start)
+    if end == -1:
+        end = len(desc)
+    target = desc[start:end].strip()
+    if not target:
+        return None
+    target = target.replace("\\", "/")
+    parent = os.path.dirname(target)
+    parent = os.path.normpath(parent) if parent else target
+    return parent or target
+
+
+def _group_outside_workspace(findings: list[Finding]) -> list[Finding]:
+    """Keep only the first WRITE_OUTSIDE_WORKSPACE finding per session/folder."""
+    seen: set[tuple[str | None, str]] = set()
+    out: list[Finding] = []
+    for f in findings:
+        folder = _outside_write_folder(f)
+        if folder is None:
+            out.append(f)
+            continue
+        key = (f.evidence.session_id, folder)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(f)
+    return out
+
+
 def run_rules(sessions: Iterable[Session], policy: Policy) -> list[Finding]:
     """Run every enabled rule across the parsed sessions, reading each one once."""
     findings: list[Finding] = []
@@ -9115,6 +9186,7 @@ def run_rules(sessions: Iterable[Session], policy: Policy) -> list[Finding]:
         if session_id not in originals:
             findings.extend(found)
     findings = _dedupe(findings)
+    findings = _group_outside_workspace(findings)
 
     filtered: list[Finding] = []
     for f in findings:
