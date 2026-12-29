@@ -295,6 +295,10 @@ agent-soc scan <transcript.jsonl> --quiet --fail-on high
 
 # List detection rules (machine-readable)
 agent-soc rules --json
+
+# Exclude specific rule findings from scan output
+agent-soc scan <path> --exclude-rule SECRET_IN_TOOL_OUTPUT   # exclude SECRET_IN_TOOL_OUTPUT findings
+agent-soc scan <path> --exclude-rule SECRET_IN_TOOL_OUTPUT,SECRET_IN_FILE_WRITE  # comma-separated multiple rules
 ```
 
 <details>

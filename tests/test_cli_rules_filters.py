@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from agent_soc.cli import main
+from agent_soc.cli import EXIT_ERROR, EXIT_OK, main
 
 
 def test_rules_default_unchanged(capsys) -> None:
@@ -376,3 +376,56 @@ remediation = "Do not do this."
     assert rc3 == 0
     assert "rm -rf" not in out3
     assert "rm\\s+-rf" not in out3
+
+
+# ---- New: --exclude-rule tests ----
+
+def test_exclude_rule_basic(capsys, suspicious_fixture: Path) -> None:
+    """Test that --exclude-rule excludes findings matching the specified rule ID."""
+    rc = main(["scan", str(suspicious_fixture), "--exclude-rule", "SECRET_IN_TOOL_OUTPUT", "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    # Should have fewer findings than the default (18 total, at least 1 SECRET_IN_TOOL_OUTPUT)
+    assert report["summary"]["findings"] < 18
+
+
+def test_exclude_rule_comma_separated(capsys, suspicious_fixture: Path) -> None:
+    """Test that --exclude-rule accepts comma-separated rule IDs."""
+    rc = main(["scan", str(suspicious_fixture), "--exclude-rule", "SECRET_IN_TOOL_OUTPUT,SECRET_IN_FILE_WRITE", "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    # Should exclude both SECRET_IN_TOOL_OUTPUT and SECRET_IN_FILE_WRITE findings
+    rules = {f["rule"] for f in report["findings"]}
+    assert "SECRET_IN_TOOL_OUTPUT" not in rules
+    assert "SECRET_IN_FILE_WRITE" not in rules
+
+
+def test_exclude_rule_unknown_id_error(capsys, suspicious_fixture: Path) -> None:
+    """Test that --exclude-rule with unknown rule ID produces an error."""
+    rc = main(["scan", str(suspicious_fixture), "--exclude-rule", "NONEXISTENT_RULE_XYZ", "--format", "json"])
+    assert rc == EXIT_ERROR
+
+
+def test_exclude_rule_without_rule_still_excludes(capsys, suspicious_fixture: Path) -> None:
+    """Test that --exclude-rule works without --rule (excludes from all findings)."""
+    rc = main(["scan", str(suspicious_fixture), "--exclude-rule", "SECRET_IN_TOOL_OUTPUT", "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    rules = {f["rule"] for f in report["findings"]}
+    assert "SECRET_IN_TOOL_OUTPUT" not in rules
+
+
+def test_exclude_rule_with_rule_narrows_first(capsys, suspicious_fixture: Path) -> None:
+    """Test that when used with --rule, --rule narrows first, then --exclude-rule removes matching findings."""
+    # First narrow to only SECRET_IN_TOOL_OUTPUT findings, then exclude that rule
+    rc = main(["scan", str(suspicious_fixture), "--rule", "SECRET_IN_TOOL_OUTPUT", "--exclude-rule", "SECRET_IN_TOOL_OUTPUT", "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    # Should have 0 findings since --rule narrows to SECRET_IN_TOOL_OUTPUT, then --exclude-rule removes it
+    assert report["summary"]["findings"] == 0
+
+
+def test_exclude_rule_unknown_in_comma_list_error(capsys, suspicious_fixture: Path) -> None:
+    """Test that --exclude-rule with a comma list containing an unknown ID produces an error."""
+    rc = main(["scan", str(suspicious_fixture), "--exclude-rule", "SECRET_IN_TOOL_OUTPUT,NONEXISTENT_RULE_XYZ", "--format", "json"])
+    assert rc == EXIT_ERROR

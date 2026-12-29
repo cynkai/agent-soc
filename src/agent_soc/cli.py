@@ -571,6 +571,33 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         findings = [f for f in findings if f.rule in filter_set]
         all_findings = [f for f in all_findings if f.rule in filter_set]
     
+    # --exclude-rule filtering: exclude findings matching specified rule IDs
+    exclude_rule_ids = args.exclude_rule if args.exclude_rule else []
+    if exclude_rule_ids:
+        # Flatten comma-separated values within each --exclude-rule arg
+        flat_exclude_rule_ids: list[str] = []
+        for rule_arg in exclude_rule_ids:
+            for rid in rule_arg.split(","):
+                rid = rid.strip()
+                if rid:
+                    flat_exclude_rule_ids.append(rid)
+        
+        # Validate all rule IDs exist
+        unknown_ids = [rid for rid in flat_exclude_rule_ids if rid not in RULE_INDEX]
+        if unknown_ids:
+            print(
+                f"agent-soc: rule {unknown_ids[0]!r} not found. Use `agent-soc rules` to see available rules.",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
+        
+        # Apply exclusion: remove findings matching excluded rule IDs
+        # When used with --rule, --rule narrows first, then --exclude-rule removes matching findings
+        # When used without --rule, --exclude-rule excludes from all findings
+        exclude_set = set(flat_exclude_rule_ids)
+        findings = [f for f in findings if f.rule not in exclude_set]
+        all_findings = [f for f in all_findings if f.rule not in exclude_set]
+    
     suppressed_findings = []
     if baseline_fingerprints is not None:
         findings, suppressed_findings = apply_baseline(findings, baseline_fingerprints)
@@ -970,6 +997,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         help="only show findings matching this rule ID (can be specified multiple times or with comma-separated values). Unknown rule IDs produce an error.",
+    )
+    scan.add_argument(
+        "--exclude-rule",
+        action="append",
+        default=[],
+        help="exclude findings matching this rule ID (can be specified multiple times or with comma-separated values). Unknown rule IDs produce an error. "
+             "When used with --rule, --rule narrows first, then --exclude-rule removes matching findings.",
     )
     scan.set_defaults(func=_cmd_scan)
 
