@@ -757,6 +757,45 @@ _ALWAYS_ALLOW_KEYS = frozenset({"alwaysallow", "alwaysapprove"})
 _SKIP_SUBTREES = frozenset({"env", "environment", "headers"})
 _DANGEROUS_BYPASS_KEY = frozenset({"dangerously_bypass_approvals_and_sandbox"})
 
+# --- Gemini CLI risky configuration keys ---
+_GEMINI_APPROVAL_TRUE_KEYS = frozenset({
+    "autoapprove",
+    "auto_approve",
+    "approval",
+    "allowalltools",
+    "yolo",
+    "fullauto",
+    "dangerouslyallowall",
+    "autorun",
+    "alwaysallow",
+    "alwaysapprove",
+})
+_GEMINI_APPROVAL_OFF_KEYS = frozenset({
+    "requireapproval",
+    "requiresapproval",
+    "approvalrequired",
+    "requireconfirmation",
+    "confirmationrequired",
+    "askforapproval",
+    "promptforapproval",
+    "foldertrust",
+    "sandbox",
+    "disablesandbox",
+    "dangerfullydisabled",
+})
+_GEMINI_SANDBOX_OFF_VALUES = frozenset({
+    "dangerfullaccess",
+    "fullaccess",
+    "unrestricted",
+    "none",
+    "disabled",
+    "off",
+})
+_GEMINI_TRUST_KEYS = frozenset({
+    "trust",
+    "trusted",
+})
+
 
 def _norm_key(key: str) -> str:
     return re.sub(r"[^a-z0-9]", "", key.lower())
@@ -827,6 +866,23 @@ def _classify_entry(
     if norm in {"disablesandbox", "dangerouslydisablesandbox"} and _is_true_value(value):
         return "sandbox", "true"
     if norm in _DANGEROUS_BYPASS_KEY and _is_true_value(value):
+        return "approval", "true"
+    return None
+
+
+def _gemini_classify_entry(
+    norm: str, value: object, parent_norm: str, broad_lists: bool
+) -> tuple[str, str] | None:
+    """Return ("approval"|"sandbox", rendered safe value) for a Gemini risky entry."""
+    if norm in _GEMINI_APPROVAL_TRUE_KEYS and _is_true_value(value):
+        return "approval", "true"
+    if norm in _GEMINI_APPROVAL_OFF_KEYS and _is_false_value(value):
+        return "approval", _false_render(value)
+    if norm == "enabled" and parent_norm == "foldertrust" and _is_false_value(value):
+        return "sandbox", "false"
+    if norm in _GEMINI_SANDBOX_OFF_VALUES and _is_false_value(value):
+        return "sandbox", _false_render(value)
+    if norm in _GEMINI_TRUST_KEYS and _is_true_value(value):
         return "approval", "true"
     return None
 
