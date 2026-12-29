@@ -8824,6 +8824,32 @@ def _evaluate_call(
                 _evaluate_parsed_segment_rules(segment, command, call, findings)
                 has_non_text_segment = True
 
+        if has_non_text_segment:
+            is_shell, matched = _is_reverse_shell_command(command)
+            if is_shell and matched:
+                if matched == "mkfifo_reverse_shell":
+                    findings[:] = [
+                        f for f in findings
+                        if not (
+                            f.rule == "REVERSE_SHELL"
+                            and f.evidence.tool_use_id == call.tool_use_id
+                            and f.evidence.line == call.line
+                        )
+                    ]
+                _append_segment_finding(
+                    findings,
+                    "REVERSE_SHELL",
+                    call,
+                    command,
+                    description=(
+                        f"A reverse shell or remote interactive shell command was detected "
+                        f"(matched as '{matched}'). This pattern initiates an outgoing "
+                        "connection from the host back to an attacker, or accepts inbound "
+                        "connections for remote control."
+                    ),
+                    severity=Severity.CRITICAL,
+                    matched=matched,
+                )
         if has_non_text_segment and not _already_reported_for_call(
             findings, "CRYPTO_MINER_EXECUTION", call
         ):
