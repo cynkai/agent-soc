@@ -909,9 +909,6 @@ Open work, with the most useful items first. The examples show what `main` did o
   command. `REMOTE_CODE_EXECUTION`, `REVERSE_SHELL`, `SELF_PERMISSION_CHANGE`,
   `SENSITIVE_PATH_WRITE`, `WRITE_OUTSIDE_WORKSPACE` and others do not. Secrets have to
   be masked before the text is cut.
-- **Lower the severity of configs in temporary directories.** No agent reads the file
-  of `D=$(mktemp -d); echo '{}' > "$D/.mcp.json"` by itself, but it is a high
-  `SELF_PERMISSION_CHANGE`.
 
 **Detection gaps**
 

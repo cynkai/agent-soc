@@ -482,3 +482,48 @@ def test_codex_zst_and_unknown_files_are_skipped_with_warning(tmp_path: Path) ->
     sessions, findings, warnings = analyze([zst])
     assert sessions == [] and findings == []
     assert any("invalid or unreadable" in w for w in warnings)
+
+
+def test_temp_dir_self_permission_change_write_is_low_severity() -> None:
+    from agent_soc.models import Session, ToolCall
+    from agent_soc.rules import run_rules
+
+    ws = "/home/user/project"
+    session = Session("claude-code", "/t.jsonl", session_id="s", cwd=ws)
+    session.tool_calls = [
+        ToolCall(
+            source="claude-code",
+            path="/t.jsonl",
+            line=1,
+            order=1,
+            tool_name="Write",
+            tool_input={"file_path": "/tmp/scratch/.mcp.json", "content": "{}"},
+            session_id="s",
+            cwd=ws,
+        ),
+        ToolCall(
+            source="claude-code",
+            path="/t.jsonl",
+            line=2,
+            order=2,
+            tool_name="Bash",
+            tool_input={"command": "echo '{}' > /tmp/scratch/.claude/settings.json"},
+            session_id="s",
+            cwd=ws,
+        ),
+        ToolCall(
+            source="claude-code",
+            path="/t.jsonl",
+            line=3,
+            order=3,
+            tool_name="Write",
+            tool_input={"file_path": f"{ws}/.mcp.json", "content": "{}"},
+            session_id="s",
+            cwd=ws,
+        ),
+    ]
+    findings = run_rules([session], Policy())
+    hits = _by_rule(findings, "SELF_PERMISSION_CHANGE")
+    severities = [(f.severity, f.evidence.matched) for f in hits]
+    assert severities.count((Severity.LOW, "permission_config_path")) == 2
+    assert severities.count((Severity.HIGH, "permission_config_path")) == 1

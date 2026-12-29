@@ -9077,6 +9077,11 @@ def _evaluate_write(
     if not special_rule and lexical != resolved:
         special_rule, special_match = _classify_special_write(lexical, raw_target)
     if special_rule:
+        severity = None
+        if special_rule == "SELF_PERMISSION_CHANGE" and _is_temporary(
+            lexical, workspace
+        ) and _is_temporary(resolved, workspace):
+            severity = Severity.LOW
         findings.append(
             _finding(
                 special_rule,
@@ -9084,6 +9089,7 @@ def _evaluate_write(
                     f"{RULE_INDEX[special_rule].description} Target: "
                     f"{compact_path(raw_target)}"
                 ),
+                severity=severity,
                 confidence=confidence,
                 path=compact_path(call.path),
                 line=call.line,

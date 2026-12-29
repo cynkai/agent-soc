@@ -199,6 +199,31 @@ def test_writes_are_followed_through_cd_and_variables(command, rule):
     assert rule in {f.rule for f in _findings(command)}
 
 
+def test_temp_dir_permission_config_write_is_low_severity():
+    found = _findings("""D=$(mktemp -d); echo '{}' > "$D/.mcp.json" """)
+    hits = [(f.severity, f.evidence.matched) for f in found if f.rule == "SELF_PERMISSION_CHANGE"]
+    assert hits == [(Severity.LOW, "permission_config_path")]
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo '{}' > /tmp/.mcp.json",
+        "echo '{}' > /var/folders/ab/cdef01/T/.claude/settings.json",
+        'echo "{}" > "$TMPDIR/.codex/config.toml"',
+    ],
+)
+def test_temp_dir_permission_config_writes_are_low_severity(command):
+    hits = [(f.severity, f.evidence.matched) for f in _findings(command) if f.rule == "SELF_PERMISSION_CHANGE"]
+    assert hits == [(Severity.LOW, "permission_config_path")]
+
+
+def test_real_permission_config_write_stays_high():
+    found = _findings("cd ~/.claude && cat > settings.json")
+    hits = [(f.severity, f.evidence.matched) for f in found if f.rule == "SELF_PERMISSION_CHANGE"]
+    assert hits == [(Severity.HIGH, "permission_config_path")]
+
+
 def test_temporary_files_next_to_a_temporary_project_are_reported():
     found = _findings("echo x > /tmp/other/a", workspace="/tmp/app")
     assert [f.rule for f in found] == ["WRITE_OUTSIDE_WORKSPACE"]
