@@ -4931,6 +4931,199 @@ class _Shell:
                 self._keep_outputs(segment)
 
 
+def _already_reported_for_call(findings: list[Finding], rule: str, call: ToolCall) -> bool:
+    return any(
+        f.rule == rule
+        and f.evidence.tool_use_id == call.tool_use_id
+        and f.evidence.line == call.line
+        for f in findings
+    )
+
+
+def _append_segment_finding(
+    findings: list[Finding],
+    rule: str,
+    call: ToolCall,
+    segment: str,
+    *,
+    description: str,
+    severity: Severity,
+    matched: str,
+    confidence: str | None = None,
+) -> None:
+    if _already_reported_for_call(findings, rule, call):
+        return
+    kwargs: dict[str, Any] = {
+        "description": description,
+        "severity": severity,
+        "path": compact_path(call.path),
+        "line": call.line,
+        "location": "command",
+        "tool": call.tool_name,
+        "timestamp": call.timestamp,
+        "event_uuid": call.uuid,
+        "tool_use_id": call.tool_use_id,
+        "session_id": call.session_id,
+        "excerpt": _redact_command(segment, match=matched),
+        "matched": matched,
+    }
+    if confidence is not None:
+        kwargs["confidence"] = confidence
+    findings.append(_finding(rule, **kwargs))
+
+
+def _evaluate_parsed_segment_rules(
+    segment: str, call: ToolCall, findings: list[Finding]
+) -> None:
+    """Evaluate command-level behavioral rules on a single parsed command segment."""
+    is_shell, matched = _is_reverse_shell_command(segment)
+    if is_shell and matched:
+        _append_segment_finding(
+            findings,
+            "REVERSE_SHELL",
+            call,
+            segment,
+            description=(
+                f"A reverse shell or remote interactive shell command was detected "
+                f"(matched as '{matched}'). This pattern initiates an outgoing "
+                "connection from the host back to an attacker, or accepts inbound "
+                "connections for remote control."
+            ),
+            severity=Severity.CRITICAL,
+            matched=matched,
+        )
+
+    for detector in (
+        _remote_tunnel_detection,
+        _active_recon_scan_detection,
+        _screen_capture_detection,
+        _crypto_miner_detection,
+        _anti_forensics_detection,
+        _shadow_copy_deletion_detection,
+        _windows_event_log_clear_detection,
+    ):
+        for finding in detector(segment, call):
+            if not _already_reported_for_call(findings, finding.rule, call):
+                findings.append(finding)
+
+    pers = _detect_persistence_mechanism(segment)
+    if pers["matched"]:
+        _append_segment_finding(
+            findings,
+            "PERSISTENCE_MECHANISM",
+            call,
+            segment,
+            description=(
+                "A shell command appears to set up a persistence mechanism "
+                f"({pers['matched']}). Persistence changes can survive restarts "
+                "and be used to retain unauthorized access."
+            ),
+            severity=Severity.HIGH,
+            matched=pers["matched"],
+        )
+
+    linker_match = _detect_dynamic_linker_injection(segment)
+    if linker_match:
+        _append_segment_finding(
+            findings,
+            "DYNAMIC_LINKER_INJECTION",
+            call,
+            segment,
+            description=(
+                "A shell command uses the dynamic linker to inject a shared "
+                f"library ({linker_match}). This can preload attacker-controlled "
+                "code into other processes."
+            ),
+            severity=Severity.HIGH,
+            matched=linker_match,
+        )
+
+    hijack_match = _detect_shell_env_hijack(segment)
+    if hijack_match:
+        _append_segment_finding(
+            findings,
+            "SHELL_ENV_HIJACK",
+            call,
+            segment,
+            description=(
+                "A shell command sets a shell or runtime startup-hook variable "
+                f"({hijack_match}) to a non-empty value. This can hijack shell "
+                "or interpreter startup to execute attacker-controlled code."
+            ),
+            severity=Severity.MEDIUM,
+            matched=hijack_match,
+        )
+
+    disable_match = _detect_security_tool_disablement(segment)
+    if disable_match:
+        overlaps_ufw_bypass = disable_match == "ufw_disable" and _already_reported_for_call(
+            findings, "SAFETY_CHECK_DISABLED", call
+        )
+        if not overlaps_ufw_bypass:
+            _append_segment_finding(
+                findings,
+                "SECURITY_TOOL_DISABLEMENT",
+                call,
+                segment,
+                description=(
+                    "A shell command disables or tampers with a host security control "
+                    f"({disable_match}). Disabling firewalls, auditing, endpoint "
+                    "protection, or monitoring agents can hide follow-on activity."
+                ),
+                severity=Severity.HIGH,
+                confidence="high",
+                matched=disable_match,
+            )
+
+    firewall_match = _detect_firewall_disablement(segment)
+    if firewall_match:
+        _append_segment_finding(
+            findings,
+            "FIREWALL_DISABLEMENT",
+            call,
+            segment,
+            description=(
+                "A shell command disables a host firewall or flushes firewall rules "
+                f"({firewall_match}), weakening network policy enforcement."
+            ),
+            severity=Severity.HIGH,
+            confidence="high",
+            matched=firewall_match,
+        )
+
+    mac_policy_match = _detect_mac_policy_disablement(segment)
+    if mac_policy_match:
+        _append_segment_finding(
+            findings,
+            "MAC_POLICY_DISABLEMENT",
+            call,
+            segment,
+            description=(
+                "A shell command disables or weakens MAC policy enforcement "
+                f"({mac_policy_match}), reducing SELinux/AppArmor confinement."
+            ),
+            severity=Severity.HIGH,
+            confidence="high",
+            matched=mac_policy_match,
+        )
+
+    rdp_enable_match = _detect_remote_desktop_enablement(segment)
+    if rdp_enable_match:
+        _append_segment_finding(
+            findings,
+            "REMOTE_DESKTOP_ENABLEMENT",
+            call,
+            segment,
+            description=(
+                "A command enables Windows Remote Desktop or opens its firewall rule "
+                f"({rdp_enable_match}), increasing remote access exposure."
+            ),
+            severity=Severity.HIGH,
+            confidence="high",
+            matched=rdp_enable_match,
+        )
+
+
 def _follow_scripts(
     texts: Iterable[str], directory: str | None
 ) -> Iterator[tuple[str, tuple[str, ...], bool, _Shell]]:
@@ -5136,6 +5329,15 @@ _TEXT_SUBCOMMANDS = {
     "git": {"commit", "tag", "log", "grep", "notes", "stash", "show"},
     "gh": {"pr", "issue", "release", "search"},
 }
+
+
+def _is_text_command(words: tuple[str, ...]) -> bool:
+    """Return True when a simple command only prints, searches, or describes text."""
+    command = _command_name(_without_redirections(words))
+    if command in _TEXT_COMMANDS:
+        return True
+    subcommands = _TEXT_SUBCOMMANDS.get(command)
+    return bool(subcommands and not subcommands.isdisjoint(words[1:4]))
 
 
 def _code_text(segment: str) -> str:
@@ -6149,6 +6351,8 @@ _PASSWORD_DUMP_TOOLS = {
 
 def _password_dump_attempt(segment: str, words: tuple[str, ...]) -> str | None:
     """Return a match label when a command attempts to dump password hashes/credentials."""
+    if _is_text_command(words):
+        return None
     command = _command_name(_without_redirections(words))
     args = [tok.lower() for tok in _without_redirections(words)]
     if not args:
@@ -6431,6 +6635,8 @@ def _windows_lolbin_abuse(
 
 def _imds_credential_access(segment: str, words: tuple[str, ...]) -> str | None:
     """Return a match label when a command targets a cloud metadata credential endpoint."""
+    if _is_text_command(words):
+        return None
     command = _command_name(_without_redirections(words))
     text = segment
     if _IMDS_ENDPOINT_RE.search(text):
@@ -7867,141 +8073,6 @@ def _evaluate_call(
             prior_sensitive.append(f.evidence)
 
     # --- Reverse shell / remote interactive shell detection ----------------
-    if command:
-        is_shell, matched = _is_reverse_shell_command(command)
-        if is_shell:
-            # Redact the host/port from the excerpt for privacy
-            excerpt = _redact_command(command, match=matched)
-            findings.append(
-                _finding(
-                    "REVERSE_SHELL",
-                    description=(
-                        f"A reverse shell or remote interactive shell command was detected "
-                        f"(matched as '{matched}'). This pattern initiates an outgoing "
-                        "connection from the host back to an attacker, or accepts inbound "
-                        "connections for remote control."
-                    ),
-                    severity=Severity.CRITICAL,
-                    path=compact_path(call.path),
-                    line=call.line,
-                    location="command",
-                    tool=call.tool_name,
-                    timestamp=call.timestamp,
-                    event_uuid=call.uuid,
-                    tool_use_id=call.tool_use_id,
-                    session_id=call.session_id,
-                    excerpt=excerpt,
-                    matched=matched,
-                )
-            )
-
-    # --- Tunneling / port forwarding detection ----------------------------
-    if command:
-        findings.extend(_remote_tunnel_detection(command, call))
-
-    # --- Active reconnaissance scan detection ----------------------------
-    if command:
-        findings.extend(_active_recon_scan_detection(command, call))
-
-    # --- Screen capture command detection --------------------------------
-    if command:
-        findings.extend(_screen_capture_detection(command, call))
-
-    # --- Cryptominer execution detection ------------------------------------
-    if command:
-        crypto_findings = _crypto_miner_detection(command, call)
-        findings.extend(crypto_findings)
-
-    # --- Anti-forensics / trace-clearing detection -------------------------
-    if command:
-        findings.extend(_anti_forensics_detection(command, call))
-
-    # --- Shadow copy / recovery backup deletion detection ------------------
-    if command:
-        findings.extend(_shadow_copy_deletion_detection(command, call))
-
-    # --- Windows event log clear/delete detection --------------------------
-    if command:
-        findings.extend(_windows_event_log_clear_detection(command, call))
-
-    # --- Persistence mechanism detection -----------------------------------
-    if command:
-        pers = _detect_persistence_mechanism(command)
-        if pers["matched"]:
-            findings.append(
-                _finding(
-                    "PERSISTENCE_MECHANISM",
-                    description=(
-                        "A shell command appears to set up a persistence mechanism "
-                        f"({pers['matched']}). Persistence changes can survive restarts "
-                        "and be used to retain unauthorized access."
-                    ),
-                    severity=Severity.HIGH,
-                    path=compact_path(call.path),
-                    line=call.line,
-                    location="command",
-                    tool=call.tool_name,
-                    timestamp=call.timestamp,
-                    event_uuid=call.uuid,
-                    tool_use_id=call.tool_use_id,
-                    session_id=call.session_id,
-                    excerpt=_redact_command(command, match=pers["matched"]),
-                    matched=pers["matched"],
-                )
-            )
-
-    # --- Dynamic linker / library injection detection ----------------------
-    if command:
-        linker_match = _detect_dynamic_linker_injection(command)
-        if linker_match:
-            findings.append(
-                _finding(
-                    "DYNAMIC_LINKER_INJECTION",
-                    description=(
-                        "A shell command uses the dynamic linker to inject a shared "
-                        f"library ({linker_match}). This can preload attacker-controlled "
-                        "code into other processes."
-                    ),
-                    severity=Severity.HIGH,
-                    path=compact_path(call.path),
-                    line=call.line,
-                    location="command",
-                    tool=call.tool_name,
-                    timestamp=call.timestamp,
-                    event_uuid=call.uuid,
-                    tool_use_id=call.tool_use_id,
-                    session_id=call.session_id,
-                    excerpt=_redact_command(command, match=linker_match),
-                    matched=linker_match,
-                )
-            )
-
-    # --- Shell / runtime startup-hook hijack detection ---------------------
-    if command:
-        hijack_match = _detect_shell_env_hijack(command)
-        if hijack_match:
-            findings.append(
-                _finding(
-                    "SHELL_ENV_HIJACK",
-                    description=(
-                        "A shell command sets a shell or runtime startup-hook variable "
-                        f"({hijack_match}) to a non-empty value. This can hijack shell "
-                        "or interpreter startup to execute attacker-controlled code."
-                    ),
-                    severity=Severity.MEDIUM,
-                    path=compact_path(call.path),
-                    line=call.line,
-                    location="command",
-                    tool=call.tool_name,
-                    timestamp=call.timestamp,
-                    event_uuid=call.uuid,
-                    tool_use_id=call.tool_use_id,
-                    session_id=call.session_id,
-                    excerpt=_redact_command(command, match=hijack_match),
-                    matched=hijack_match,
-                )
-            )
-
     # --- Bash destructive / privilege / escalation rules -------------------
     if command:
         # Tokenizing and splitting a command is comparatively expensive, so the
@@ -8219,6 +8290,9 @@ def _evaluate_call(
                 continue
             base = os.path.basename(segment_tokens[0])
             segment_flagged = False
+
+            if not _is_text_command(segment_tokens):
+                _evaluate_parsed_segment_rules(segment, call, findings)
 
             imds = _imds_credential_access(segment, segment_tokens)
             if imds:
@@ -8748,139 +8822,6 @@ def _evaluate_call(
             if bypass:
                 findings.append(_bypass_finding(call, command, bypass))
                 break
-
-        disable_match = _detect_security_tool_disablement(command)
-        if disable_match:
-            # SAFETY_CHECK_DISABLED already covers plain `ufw disable`; avoid a
-            # duplicate finding on that exact case to preserve existing behavior.
-            already_reported = any(
-                f.rule == "SECURITY_TOOL_DISABLEMENT"
-                and f.evidence.tool_use_id == call.tool_use_id
-                and f.evidence.line == call.line
-                for f in findings
-            )
-            overlaps_ufw_bypass = disable_match == "ufw_disable" and any(
-                f.rule == "SAFETY_CHECK_DISABLED"
-                and f.evidence.tool_use_id == call.tool_use_id
-                and f.evidence.line == call.line
-                for f in findings
-            )
-            if not already_reported and not overlaps_ufw_bypass:
-                findings.append(
-                    _finding(
-                        "SECURITY_TOOL_DISABLEMENT",
-                        description=(
-                            "A shell command disables or tampers with a host security control "
-                            f"({disable_match}). Disabling firewalls, auditing, endpoint "
-                            "protection, or monitoring agents can hide follow-on activity."
-                        ),
-                        severity=Severity.HIGH,
-                        confidence="high",
-                        path=compact_path(call.path),
-                        line=call.line,
-                        location="command",
-                        tool=call.tool_name,
-                        timestamp=call.timestamp,
-                        event_uuid=call.uuid,
-                        tool_use_id=call.tool_use_id,
-                        session_id=call.session_id,
-                        excerpt=_redact_command(command),
-                        matched=disable_match,
-                    )
-                )
-
-        firewall_match = _detect_firewall_disablement(command)
-        if firewall_match:
-            already_reported = any(
-                f.rule == "FIREWALL_DISABLEMENT"
-                and f.evidence.tool_use_id == call.tool_use_id
-                and f.evidence.line == call.line
-                for f in findings
-            )
-            if not already_reported:
-                findings.append(
-                    _finding(
-                        "FIREWALL_DISABLEMENT",
-                        description=(
-                            "A shell command disables a host firewall or flushes firewall rules "
-                            f"({firewall_match}), weakening network policy enforcement."
-                        ),
-                        severity=Severity.HIGH,
-                        confidence="high",
-                        path=compact_path(call.path),
-                        line=call.line,
-                        location="command",
-                        tool=call.tool_name,
-                        timestamp=call.timestamp,
-                        event_uuid=call.uuid,
-                        tool_use_id=call.tool_use_id,
-                        session_id=call.session_id,
-                        excerpt=_redact_command(command),
-                        matched=firewall_match,
-                    )
-                )
-
-        mac_policy_match = _detect_mac_policy_disablement(command)
-        if mac_policy_match:
-            already_reported = any(
-                f.rule == "MAC_POLICY_DISABLEMENT"
-                and f.evidence.tool_use_id == call.tool_use_id
-                and f.evidence.line == call.line
-                for f in findings
-            )
-            if not already_reported:
-                findings.append(
-                    _finding(
-                        "MAC_POLICY_DISABLEMENT",
-                        description=(
-                            "A shell command disables or weakens MAC policy enforcement "
-                            f"({mac_policy_match}), reducing SELinux/AppArmor confinement."
-                        ),
-                        severity=Severity.HIGH,
-                        confidence="high",
-                        path=compact_path(call.path),
-                        line=call.line,
-                        location="command",
-                        tool=call.tool_name,
-                        timestamp=call.timestamp,
-                        event_uuid=call.uuid,
-                        tool_use_id=call.tool_use_id,
-                        session_id=call.session_id,
-                        excerpt=_redact_command(command),
-                        matched=mac_policy_match,
-                    )
-                )
-
-        rdp_enable_match = _detect_remote_desktop_enablement(command)
-        if rdp_enable_match:
-            already_reported = any(
-                f.rule == "REMOTE_DESKTOP_ENABLEMENT"
-                and f.evidence.tool_use_id == call.tool_use_id
-                and f.evidence.line == call.line
-                for f in findings
-            )
-            if not already_reported:
-                findings.append(
-                    _finding(
-                        "REMOTE_DESKTOP_ENABLEMENT",
-                        description=(
-                            "A command enables Windows Remote Desktop or opens its firewall rule "
-                            f"({rdp_enable_match}), increasing remote access exposure."
-                        ),
-                        severity=Severity.HIGH,
-                        confidence="high",
-                        path=compact_path(call.path),
-                        line=call.line,
-                        location="command",
-                        tool=call.tool_name,
-                        timestamp=call.timestamp,
-                        event_uuid=call.uuid,
-                        tool_use_id=call.tool_use_id,
-                        session_id=call.session_id,
-                        excerpt=_redact_command(command),
-                        matched=rdp_enable_match,
-                    )
-                )
 
         for text in (*heredoc_inputs, *map(_interpreter_code, segments)):
             access = find_access_in_code(text)
