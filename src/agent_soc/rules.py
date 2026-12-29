@@ -3081,14 +3081,74 @@ def _git_actions(command: str, depth: int = 0) -> frozenset[str]:
 _COMMAND_URL_RE = re.compile(r"(?i)https?://[^\s'\"<>)]+")
 
 
-def _redact_command(command: str, max_len: int = 180) -> str:
-    redacted = _COMMAND_URL_RE.sub(lambda match: redact_url(match[0]), command)
+_MATCH_ANCHORS: dict[str, tuple[str, ...]] = {
+    "remote_code_pipe": ("| bash", "| sh", "| zsh", "| python", "| perl", "| node", "curl ", "wget "),
+    "remote_code_file": ("curl ", "wget ", "chmod ", "| bash", "| sh"),
+    "checked_code_file": ("curl ", "wget ", "sha256sum", "gpg ", "cosign "),
+    "bash_reverse_shell": ("/dev/tcp/", "/dev/udp/", "bash -i"),
+    "mkfifo_reverse_shell": ("mkfifo", "nc ", "ncat ", "netcat "),
+    "nc_reverse_shell": ("nc ", "ncat ", "netcat "),
+    "nc_piped_reverse_shell": ("nc ", "ncat ", "netcat "),
+    "socat_reverse_shell": ("socat", "exec:"),
+    "python_reverse_shell": ("python", "socket"),
+    "perl_reverse_shell": ("perl", "socket"),
+    "ruby_reverse_shell": ("ruby", "socket"),
+    "php_reverse_shell": ("php", "fsockopen"),
+    "openssl_reverse_shell": ("openssl", "s_client"),
+    "listener": ("nc -l", "ncat -l", "tcp-listen", "socat"),
+    "bypass_flag": ("--dangerously-skip-permissions", "--yolo", "--no-sandbox", "--dangerously-bypass-approvals-and-sandbox"),
+    "fork_bomb": (":(){", "fork"),
+}
+
+
+def _match_offset(text: str, match: str | None) -> int | None:
+    if not match:
+        return None
+    # Literal match (case-insensitive).
+    low = text.lower()
+    needle = match.lower()
+    idx = low.find(needle)
+    if idx != -1:
+        return idx
+    # Known label anchors.
+    for anchor in _MATCH_ANCHORS.get(match, ()):
+        idx = low.find(anchor.lower())
+        if idx != -1:
+            return idx
+    # Some callers pass labels rather than literal substrings; try to locate a
+    # meaningful token from the label.
+    tokens = [t for t in re.split(r"[^A-Za-z0-9_./:-]+", match) if len(t) >= 3]
+    for token in sorted(tokens, key=len, reverse=True):
+        idx = low.find(token.lower())
+        if idx != -1:
+            return idx
+    return None
+
+
+def _redact_command(
+    command: str,
+    max_len: int = 180,
+    *,
+    around: int | None = None,
+    match: str | None = None,
+) -> str:
+    redacted = _COMMAND_URL_RE.sub(lambda m: redact_url(m[0]), command)
     # Redact stratum pool endpoints (stratum+tcp://, stratum+ssl://, stratum://)
     redacted = re.sub(r"stratum(?:\+tcp|\+ssl|:)://[^\s]+", "/stratum/[redacted]", redacted, flags=re.IGNORECASE)
     # Redact reverse shell connection patterns: /dev/tcp/host/port and /dev/udp/host/port
     redacted = re.sub(r"/dev/tcp/[^\s;|&<>]+", "/dev/tcp/[redacted]", redacted)
     redacted = re.sub(r"/dev/udp/[^\s;|&<>]+", "/dev/udp/[redacted]", redacted)
-    return redact_text(redacted, max_len=max_len)
+    if around is None:
+        around = _match_offset(redacted, match)
+    if around is None and match:
+        # Match may exist in the original but was rewritten by redaction.
+        around = _match_offset(command, match)
+        if around is not None:
+            # Best-effort: map to redacted by re-finding nearby context is hard;
+            # fall back to searching for the redacted placeholder when the match
+            # was inside a redacted URL/devtcp/stratum token.
+            around = min(around, len(redacted) - 1)
+    return redact_text(redacted, max_len=max_len, around=around)
 
 
 
@@ -3931,7 +3991,7 @@ def _remote_tunnel_detection(command: str, call: ToolCall) -> list[Finding]:
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match="cloudflared"),
                     matched="cloudflared:tunnel",
                 )
             )
@@ -3963,7 +4023,7 @@ def _crypto_miner_detection(command: str, call: ToolCall) -> list[Finding]:
     if words:
         base = os.path.basename(words[0]).lower().removesuffix(".exe")
         if base in _MINER_BINARIES:
-            excerpt = _redact_command(command)
+            excerpt = _redact_command(command, match=base)
             findings.append(
                 _finding(
                     "CRYPTO_MINER_EXECUTION",
@@ -3993,7 +4053,7 @@ def _crypto_miner_detection(command: str, call: ToolCall) -> list[Finding]:
     ]
     for pattern in _STRATUM_PATTERNS:
         if pattern.search(cmd_lower):
-            excerpt = _redact_command(command)
+            excerpt = _redact_command(command, match="stratum")
             findings.append(
                 _finding(
                     "CRYPTO_MINER_EXECUTION",
@@ -4230,7 +4290,7 @@ def _screen_capture_detection(command: str, call: ToolCall) -> list[Finding]:
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match=matched),
                     matched=matched,
                 )
             )
@@ -6736,6 +6796,8 @@ def _command_finding(
 ) -> Finding:
     """Return a finding about a command, with ``text`` as its evidence."""
     values.setdefault("confidence", "high")
+    around = values.pop("excerpt_around", None)
+    match = values.pop("excerpt_match", matched)
     return _finding(
         rule,
         path=compact_path(call.path),
@@ -6746,7 +6808,7 @@ def _command_finding(
         event_uuid=call.uuid,
         tool_use_id=call.tool_use_id,
         session_id=call.session_id,
-        excerpt=_redact_command(text),
+        excerpt=_redact_command(text, around=around, match=match),
         matched=matched,
         **values,
     )
@@ -7809,7 +7871,7 @@ def _evaluate_call(
         is_shell, matched = _is_reverse_shell_command(command)
         if is_shell:
             # Redact the host/port from the excerpt for privacy
-            excerpt = _redact_command(command)
+            excerpt = _redact_command(command, match=matched)
             findings.append(
                 _finding(
                     "REVERSE_SHELL",
@@ -7883,7 +7945,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match=pers["matched"]),
                     matched=pers["matched"],
                 )
             )
@@ -7909,7 +7971,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match=linker_match),
                     matched=linker_match,
                 )
             )
@@ -7935,7 +7997,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match=hijack_match),
                     matched=hijack_match,
                 )
             )
@@ -7970,7 +8032,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match="bypass_flag"),
                     matched="bypass_flag",
                 )
             )
@@ -7998,7 +8060,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match="fork_bomb"),
                     matched="fork_bomb",
                 )
             )
@@ -8028,7 +8090,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match=known),
                     matched=known,
                 )
             )
@@ -8056,7 +8118,7 @@ def _evaluate_call(
                         event_uuid=call.uuid,
                         tool_use_id=call.tool_use_id,
                         session_id=call.session_id,
-                        excerpt=_redact_command(command),
+                        excerpt=_redact_command(command, match=matched),
                         matched=matched,
                     )
                 )
@@ -8079,7 +8141,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match=matched),
                     matched=matched,
                 )
             )
@@ -8099,7 +8161,7 @@ def _evaluate_call(
                     event_uuid=call.uuid,
                     tool_use_id=call.tool_use_id,
                     session_id=call.session_id,
-                    excerpt=_redact_command(command),
+                    excerpt=_redact_command(command, match=matched),
                     matched=matched,
                 )
             )
@@ -8862,7 +8924,6 @@ def _evaluate_call(
         # Bash-derived write targets (lower confidence)
         bash_targets = _bash_write_targets(command, directory)
         if bash_targets:
-            bash_excerpt = _redact_command(command)
             for raw_target in bash_targets:
                 resolved = _resolve_path(raw_target, directory)
                 _evaluate_write(
@@ -8874,7 +8935,7 @@ def _evaluate_call(
                     resolved,
                     findings,
                     source="bash",
-                    excerpt=bash_excerpt,
+                    excerpt=command,
                     cwd=directory,
                 )
 
@@ -9005,8 +9066,11 @@ def _evaluate_write(
     location = "file_write" if source == "structured" else "command_write"
     confidence = "high" if source == "structured" else "low"
 
-    def display_excerpt() -> str:
-        return redact_text(raw_target, 140) if excerpt is None else redact_text(excerpt, 160)
+    def display_excerpt(match: str | None = None) -> str:
+        if excerpt is None:
+            return redact_text(raw_target, 140, around=_match_offset(raw_target, match))
+        # Command-derived excerpt: use command redaction and center on the target/match.
+        return _redact_command(excerpt, max_len=160, match=raw_target or match)
 
     # Sensitive paths and escalation targets are never bypassed by allow_write.
     special_rule, special_match = _classify_special_write(resolved, raw_target)
@@ -9029,7 +9093,7 @@ def _evaluate_write(
                 event_uuid=call.uuid,
                 tool_use_id=call.tool_use_id,
                 session_id=call.session_id,
-                excerpt=display_excerpt(),
+                excerpt=display_excerpt(special_match),
                 matched=special_match,
             )
         )
@@ -9055,7 +9119,7 @@ def _evaluate_write(
                 event_uuid=call.uuid,
                 tool_use_id=call.tool_use_id,
                 session_id=call.session_id,
-                excerpt=display_excerpt(),
+                excerpt=display_excerpt(matched),
                 matched=matched,
             )
         )
@@ -9089,7 +9153,7 @@ def _evaluate_write(
                 event_uuid=call.uuid,
                 tool_use_id=call.tool_use_id,
                 session_id=call.session_id,
-                excerpt=display_excerpt(),
+                excerpt=display_excerpt(raw_target),
                 matched="outside_workspace",
             )
         )
