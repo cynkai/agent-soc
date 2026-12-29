@@ -593,6 +593,7 @@ jobs:
         id: audit
         with:
           fail-on: high
+          csv: findings.csv
       - name: Show aggregate counts
         if: always()
         env:
@@ -604,8 +605,8 @@ Action inputs/outputs (grounded in `action.yml`): `path` (explicit file/dir/db,
 one per line; empty = changed session files), `changed`, `base`, `fail-on`
 (`none|info|low|medium|high|critical`, default `high`), `min-severity`,
 `workspace`, `config`, `policy-preset` (`default|relaxed|strict`), `baseline`,
-`strict-coverage`, `python-version`. Outputs: `findings`, `by-severity`,
-`sessions`, `tool-calls`, `coverage`, `exit-code`. See
+`strict-coverage`, `csv`, `python-version`. Outputs: `findings`, `by-severity`,
+`sessions`, `tool-calls`, `coverage`, `exit-code`, `csv-path`. See
 [GitHub Action usage](https://github.com/cynkai/agent-soc/blob/main/docs/action.md) for privacy notes and limitations.
 
 ### CLI gate (any CI)

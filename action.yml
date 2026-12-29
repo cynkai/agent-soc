@@ -74,6 +74,11 @@ inputs:
       Fail when records are partial or a session has no recognized tool calls.
     required: false
     default: "false"
+  csv:
+    description: >-
+      Write a CSV report to this path. Empty disables CSV output.
+    required: false
+    default: ""
   python-version:
     description: Python version used to install and run agent-soc.
     required: false
@@ -98,6 +103,9 @@ outputs:
   exit-code:
     description: agent-soc exit code (0 clean, 2 fail-on threshold met, 1 error).
     value: ${{ steps.audit.outputs.exit-code }}
+  csv-path:
+    description: Path to the CSV report, when csv input is set.
+    value: ${{ steps.audit.outputs.csv-path }}
 
 runs:
   using: composite
@@ -123,4 +131,5 @@ runs:
         INPUT_POLICY_PRESET: ${{ inputs.policy-preset }}
         INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_STRICT_COVERAGE: ${{ inputs.strict-coverage }}
+        INPUT_CSV: ${{ inputs.csv }}
       run: python "$GITHUB_ACTION_PATH/scripts/github_action.py"

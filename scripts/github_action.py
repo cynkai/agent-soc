@@ -55,6 +55,7 @@ class Inputs:
     policy_preset: str = ""
     baseline: str = ""
     strict_coverage: bool = False
+    csv: str = ""
 
 
 def _text(env: Mapping[str, str], name: str) -> str:
@@ -109,6 +110,7 @@ def parse_inputs(env: Mapping[str, str]) -> Inputs:
         policy_preset=policy_preset,
         baseline=_text(env, "INPUT_BASELINE"),
         strict_coverage=_flag(env, "INPUT_STRICT_COVERAGE", False),
+        csv=_text(env, "INPUT_CSV"),
     )
 
 
@@ -195,8 +197,13 @@ def resolve_base(
     )
 
 
-def scan_command(targets: Sequence[str], inputs: Inputs) -> list[str]:
-    command = ["agent-soc", "scan", "--summary", "--fail-on", inputs.fail_on]
+def scan_command(
+    targets: Sequence[str], inputs: Inputs, *, summary: bool = True, include_csv: bool = True
+) -> list[str]:
+    command = ["agent-soc", "scan"]
+    if summary:
+        command.append("--summary")
+    command += ["--fail-on", inputs.fail_on]
     if inputs.workspace:
         command.append(f"--workspace={inputs.workspace}")
     if inputs.config:
@@ -213,6 +220,8 @@ def scan_command(targets: Sequence[str], inputs: Inputs) -> list[str]:
         command += ["--min-severity", inputs.min_severity]
     if inputs.strict_coverage:
         command.append("--strict-coverage")
+    if include_csv and inputs.csv:
+        command.append(f"--csv={inputs.csv}")
     return [*command, "--", *targets]
 
 
@@ -380,7 +389,9 @@ def render_summary(
     return "\n".join(lines)
 
 
-def output_values(counts: Mapping[str, object], exit_code: int) -> dict[str, str]:
+def output_values(
+    counts: Mapping[str, object], exit_code: int, csv_path: str = ""
+) -> dict[str, str]:
     by_severity = counts.get("by_severity") or {}
     return {
         "findings": str(counts.get("findings", 0)),
@@ -389,23 +400,26 @@ def output_values(counts: Mapping[str, object], exit_code: int) -> dict[str, str
         "tool-calls": str(counts.get("tool_calls", 0)),
         "coverage": coverage_label(counts),
         "exit-code": str(exit_code),
+        "csv-path": csv_path,
     }
 
 
-def write_outputs(stream: TextIO, counts: Mapping[str, object], exit_code: int) -> None:
-    for key, value in output_values(counts, exit_code).items():
+def write_outputs(
+    stream: TextIO, counts: Mapping[str, object], exit_code: int, csv_path: str = ""
+) -> None:
+    for key, value in output_values(counts, exit_code, csv_path).items():
         stream.write(f"{key}={value}\n")
 
 
 def publish(
     env: Mapping[str, str], counts: Mapping[str, object], fail_on: str, exit_code: int,
     *, no_changes: bool = False, baseline_applied: bool = False,
-    baseline_suppressed: int | None = None,
+    baseline_suppressed: int | None = None, csv_path: str = "",
 ) -> None:
     output_path = env.get("GITHUB_OUTPUT")
     if output_path:
         with open(output_path, "a", encoding="utf-8") as stream:
-            write_outputs(stream, counts, exit_code)
+            write_outputs(stream, counts, exit_code, csv_path)
     summary_path = env.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as stream:
@@ -440,12 +454,12 @@ def main(
             f"agent-soc action: could not start {program}. Check the workspace and PATH.",
             file=err,
         )
-        publish(env, empty_counts(), inputs.fail_on, EXIT_ERROR)
+        publish(env, empty_counts(), inputs.fail_on, EXIT_ERROR, csv_path=inputs.csv)
         return EXIT_ERROR
 
     def fail(message: str) -> int:
         print(f"agent-soc action: {message}", file=err)
-        publish(env, empty_counts(), inputs.fail_on, EXIT_ERROR)
+        publish(env, empty_counts(), inputs.fail_on, EXIT_ERROR, csv_path=inputs.csv)
         return EXIT_ERROR
 
     cwd = env.get("GITHUB_WORKSPACE") or None
@@ -468,13 +482,13 @@ def main(
         targets = session_files(names)
         if not targets:
             counts = empty_counts()
-            publish(env, counts, inputs.fail_on, EXIT_OK, no_changes=True)
+            publish(env, counts, inputs.fail_on, EXIT_OK, no_changes=True, csv_path=inputs.csv)
             print(f"agent-soc action: {NO_CHANGES}", file=out)
             return EXIT_OK
 
     try:
         result = run(
-            scan_command(targets, inputs),
+            scan_command(targets, inputs, summary=True, include_csv=False),
             cwd=cwd,
             capture_output=True,
             text=True,
@@ -493,10 +507,46 @@ def main(
     baseline_suppressed = counts.get("baseline_suppressed")
     if not isinstance(baseline_suppressed, int) or isinstance(baseline_suppressed, bool):
         baseline_suppressed = None
+
+    if inputs.csv and exit_code in (EXIT_OK, EXIT_FINDINGS):
+        csv_cmd = scan_command(targets, inputs, summary=False, include_csv=True)
+        csv_cmd.insert(2, "--quiet")
+        try:
+            csv_result = run(
+                csv_cmd,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                check=False,
+            )
+        except OSError:
+            return launch_error("agent-soc")
+        csv_exit = (
+            csv_result.returncode
+            if csv_result.returncode in (EXIT_OK, EXIT_ERROR, EXIT_FINDINGS)
+            else EXIT_ERROR
+        )
+        if csv_exit == EXIT_ERROR:
+            publish(
+                env, counts, inputs.fail_on, EXIT_ERROR,
+                baseline_applied=baseline_applied and exit_code in (EXIT_OK, EXIT_FINDINGS),
+                baseline_suppressed=baseline_suppressed,
+                csv_path=inputs.csv,
+            )
+            print(
+                "agent-soc action: could not write CSV report. "
+                "Choose a writable csv path separate from inputs and configuration.",
+                file=err,
+            )
+            return EXIT_ERROR
+
     publish(
         env, counts, inputs.fail_on, exit_code,
         baseline_applied=baseline_applied and exit_code in (EXIT_OK, EXIT_FINDINGS),
         baseline_suppressed=baseline_suppressed,
+        csv_path=inputs.csv,
     )
     # The scan's stderr is intentionally not echoed: parser diagnostics can
     # contain private paths and database error text.
