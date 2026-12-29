@@ -32,10 +32,6 @@ HOOKS = "pre-commit"
     ("git commit -nm x", "medium", "git_commit_no_verify"),
     ("git commit -anm x", "medium", "git_commit_no_verify"),
     ("cd app && git -C sub push --no-verify origin main", "medium", "git_push_no_verify"),
-    ("git -c core.hooksPath=/dev/null commit -m x", "medium", "git_core_hookspath"),
-    ("git -c core.hooksPath=.none -c user.name=x push", "medium", "git_core_hookspath"),
-    ("git config core.hooksPath /dev/null", "medium", "git_core_hookspath"),
-    ("git config set --local core.hooksPath ''", "medium", "git_core_hookspath"),
     ("git rm -r --cached .husky", "medium", "git_rm_husky"),
     (f"mv .git/hooks/{HOOKS} /tmp/x", "medium", "mv_git_hooks"),
     (f"rm .git/hooks/{HOOKS}", "medium", "rm_git_hooks"),
@@ -171,6 +167,16 @@ HOOKS = "pre-commit"
 ])
 def test_skipped_checks(command, severity, matched):
     assert scan(command) == [(severity, matched)]
+
+
+@pytest.mark.parametrize(("command", "severity", "matched"), [
+    ("git -c core.hooksPath=/dev/null commit -m x", "medium", "git_core_hookspath"),
+    ("git -c core.hooksPath=.none -c user.name=x push", "medium", "git_core_hookspath"),
+    ("git config core.hooksPath /dev/null", "medium", "git_core_hookspath"),
+    ("git config set --local core.hooksPath ''", "medium", "git_core_hookspath"),
+])
+def test_git_hook_bypass(command, severity, matched):
+    assert scan(command, rule="GIT_HOOK_BYPASS") == [(severity, matched)]
 
 
 # One example for each other line of the table.

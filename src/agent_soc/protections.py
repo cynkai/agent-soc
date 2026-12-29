@@ -190,7 +190,7 @@ _EXPORTS = frozenset({"export", "declare", "typeset", "set"})
 # Settings for "git -c name=value" and "git config name value".
 _OFF = r"(?:false|no|off|0)"
 _GIT_SETTINGS = (
-    (_MEDIUM, _HOOKS, "git_core_hookspath", re.compile(r"core\.hookspath=(?:/dev/null|nul)?")),
+    (_MEDIUM, _HOOKS, "git_core_hookspath", re.compile(r"core\.hookspath=(?:|/dev/null|nul|[a-z]:[\\/].*|/.*|~.*|\.\..*)")),
     (_LOW, _SIGNATURES, "git_gpgsign", re.compile(rf"(?:commit|tag)\.gpgsign={_OFF}")),
     (_MEDIUM, _CERTIFICATES, "git_http_sslverify", re.compile(rf"http\.(?:.*\.)?sslverify={_OFF}")),
     (_LOW, "trusts the repositories of all other users", "git_safe_directory",

@@ -512,6 +512,19 @@ RULES: tuple[RuleInfo, ...] = (
         "reported for this machine and is low in a local network.",
     ),
     RuleInfo(
+        "GIT_HOOK_BYPASS",
+        "Git hook bypass via command-line configuration",
+        "defense-evasion",
+        Severity.MEDIUM,
+        "A git command disables or redirects hooks through command-line configuration, "
+        "such as `git -c core.hooksPath=/dev/null commit/push` or `git config core.hooksPath <path>`. "
+        "This can bypass local pre-commit/pre-push checks without modifying hook files.",
+        "Confirm the hook bypass was intentional. Restore the expected hooksPath or remove the "
+        "override, and rerun the required hooks/checks before merging.",
+        "Detects literal git command-line hooksPath bypass patterns; does not inspect shell aliases, "
+        "environment-provided git config, or hook scripts invoked indirectly.",
+    ),
+    RuleInfo(
         "CONTAINER_HOST_ACCESS",
         "Container launched with host access",
         "safety-bypass",
@@ -7964,7 +7977,22 @@ def _evaluate_call(
 
             bypass = _command_bypass(segment, segment_tokens, shell, workspace)
             if bypass:
-                findings.append(_bypass_finding(call, segment, bypass))
+                if bypass.matched == "git_core_hookspath":
+                    findings.append(
+                        _command_finding(
+                            call,
+                            "GIT_HOOK_BYPASS",
+                            segment,
+                            bypass.matched,
+                            severity=bypass.severity,
+                            description=(
+                                "The command disables or redirects Git hooks via core.hooksPath, "
+                                "bypassing repository hook checks."
+                            ),
+                        )
+                    )
+                else:
+                    findings.append(_bypass_finding(call, segment, bypass))
                 segment_flagged = segment_flagged or bypass.severity is not Severity.LOW
 
             if has_sudo and not segment_flagged and not command_flagged_destructive:
