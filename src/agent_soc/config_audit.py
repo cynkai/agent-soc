@@ -755,6 +755,7 @@ _SANDBOX_OFF_VALUES = frozenset({
 _ALWAYS_ALLOW_KEYS = frozenset({"alwaysallow", "alwaysapprove"})
 # Credential bags are data, not autonomy settings; never recurse into them.
 _SKIP_SUBTREES = frozenset({"env", "environment", "headers"})
+_DANGEROUS_BYPASS_KEY = frozenset({"dangerously_bypass_approvals_and_sandbox"})
 
 
 def _norm_key(key: str) -> str:
@@ -825,6 +826,8 @@ def _classify_entry(
         return "sandbox", _false_render(value)
     if norm in {"disablesandbox", "dangerouslydisablesandbox"} and _is_true_value(value):
         return "sandbox", "true"
+    if norm in _DANGEROUS_BYPASS_KEY and _is_true_value(value):
+        return "approval", "true"
     return None
 
 
