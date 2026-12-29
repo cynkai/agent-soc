@@ -726,6 +726,26 @@ RULES: tuple[RuleInfo, ...] = (
         "Matches literal env assignments and linker config path writes; "
         "does not resolve aliases, scripts, or indirect loaders.",
     ),
+    RuleInfo(
+        "GATEKEEPER_BYPASS",
+        "macOS Gatekeeper bypass or quarantine removal",
+        "defense-evasion",
+        Severity.HIGH,
+        "A command disables macOS Gatekeeper execution controls "
+        "(`spctl --master-disable` or `spctl --global-disable`) or removes "
+        "the quarantine attribute that marks downloaded files "
+        "(`xattr -d`/`-dr`/`-rd com.apple.quarantine`, or `xattr -c`/`-cr`/`-rc` "
+        "clearing attributes from an app, package, or disk image).",
+        "Confirm the command was authorized; re-enable Gatekeeper "
+        "(`spctl --master-enable`), restore quarantine attributes where "
+        "needed, and review the unquarantined file for signs of compromise.",
+        "Matches literal `spctl` disable flags and `xattr` delete/clear flags "
+        "paired with `com.apple.quarantine` or app/package/disk-image targets; "
+        "does not resolve aliases, variables, or scripts that build the "
+        "command indirectly. Read-only checks such as `spctl --status` and "
+        "`xattr -p`/`-l` are not reported. The same `spctl` disable may also "
+        "be reported as `SAFETY_CHECK_DISABLED`.",
+    ),
 
 )
 
@@ -5487,6 +5507,47 @@ def _credential_store_dump(segment: str, words: tuple[str, ...]) -> str | None:
     return None
 
 
+def _gatekeeper_bypass(segment: str, words: tuple[str, ...]) -> str | None:
+    """Return a match label when a command bypasses macOS Gatekeeper controls."""
+    arguments = _strip_wrapper_words(_without_redirections(words))
+    if not arguments:
+        return None
+    command = _command_name(arguments)
+    lowered = [tok.lower() for tok in arguments[1:]]
+
+    if command == "spctl":
+        if any(tok == "--master-disable" or tok.startswith("--master-disable=") for tok in lowered):
+            return "spctl_master_disable"
+        if any(tok == "--global-disable" or tok.startswith("--global-disable=") for tok in lowered):
+            return "spctl_global_disable"
+        return None
+
+    if command == "xattr":
+        letters: set[str] = set()
+        after_dd = False
+        for tok in lowered:
+            if after_dd:
+                continue
+            if tok == "--":
+                after_dd = True
+                continue
+            if tok.startswith("-") and tok != "-" and not tok.startswith("--"):
+                letters.update(tok[1:])
+        has_quarantine = any(tok == "com.apple.quarantine" for tok in lowered) or (
+            "com.apple.quarantine" in segment.lower()
+        )
+        has_bundle = any(
+            re.search(r"\.(?:app|pkg|dmg)(?:/.*)?$", tok.strip("\"'")) for tok in lowered
+        )
+        if "d" in letters and has_quarantine:
+            return "xattr_quarantine_delete"
+        if "c" in letters and (has_quarantine or has_bundle):
+            return "xattr_quarantine_clear"
+        return None
+
+    return None
+
+
 def _imds_credential_access(segment: str, words: tuple[str, ...]) -> str | None:
     """Return a match label when a command targets a cloud metadata credential endpoint."""
     command = _command_name(_without_redirections(words))
@@ -7308,6 +7369,22 @@ def _evaluate_call(
                             "The command attempts to dump or export credential-store "
                             "material such as LSASS memory, macOS keychain secrets, "
                             "or browser credential databases."
+                        ),
+                    )
+                )
+                segment_flagged = True
+
+            gatekeeper_bypass = _gatekeeper_bypass(segment, segment_tokens)
+            if gatekeeper_bypass:
+                findings.append(
+                    _command_finding(
+                        call,
+                        "GATEKEEPER_BYPASS",
+                        segment,
+                        gatekeeper_bypass,
+                        description=(
+                            "The command disables macOS Gatekeeper or removes "
+                            "the quarantine attribute from a file."
                         ),
                     )
                 )
