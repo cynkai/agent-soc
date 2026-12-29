@@ -761,6 +761,22 @@ RULES: tuple[RuleInfo, ...] = (
         "`netsh advfirewall show ...`) are not reported. Aliases, scripts, and "
         "indirect configuration changes are not resolved.",
     ),
+    RuleInfo(
+        "REMOTE_DESKTOP_ENABLEMENT",
+        "Remote Desktop enabled or RDP firewall rule opened",
+        "defense-evasion",
+        Severity.HIGH,
+        "A command enables Windows Remote Desktop or opens its firewall rule, such as "
+        "setting `fDenyTSConnections` to `0` via `reg add` or `Set-ItemProperty`, "
+        "`netsh advfirewall firewall set rule group=\"remote desktop\" new enable=Yes`, "
+        "or `Enable-NetFirewallRule -DisplayGroup \"Remote Desktop\"`.",
+        "Confirm the change was authorized; disable Remote Desktop and remove the "
+        "firewall exception if not needed, and review the host for unauthorized access.",
+        "Matches literal, high-signal enablement commands only; queries and disabling "
+        "commands (e.g. `reg query`, `fDenyTSConnections` set to `1`, `enable=No`, "
+        "`Disable-NetFirewallRule`, `Get-NetFirewallRule`) are not reported. Aliases, "
+        "scripts, and indirect configuration changes are not resolved.",
+    ),
 
     RuleInfo(
         "MAC_POLICY_DISABLEMENT",
@@ -3154,6 +3170,30 @@ _SET_NET_FIREWALL_PROFILE_OFF_RE = re.compile(
 )
 _PFCTL_DISABLE_RE = re.compile(r"(?i)\bpfctl\b[^\n;|&]*\s-(?:d|F\s+all)\b")
 
+# --- Remote Desktop enablement ---------------------------------------------
+
+_REG_ADD_FDENY_RE = re.compile(
+    r"(?i)\breg(?:\.exe)?\s+add\b[^\n]*\bfDenyTSConnections\b"
+)
+_REG_D_VALUE_RE = re.compile(r"(?i)(?:^|[\s/])/?d\s+(0x[0-9a-f]+|\d+)\b")
+_SETITEMPROPERTY_FDENY_RE = re.compile(
+    r"(?i)\bSet-ItemProperty\b[^\n;|&]*\bfDenyTSConnections\b"
+)
+_NETSH_RDP_ENABLE_RE = re.compile(
+    r"(?i)\bnetsh\b[^\n]*\badvfirewall\b[^\n]*\bfirewall\b[^\n]*\bset\s+rule\b"
+    r"(?=[^\n]*\bgroup\s*=\s*(?:\"[^\"]*remote\s+desktop[^\"]*\"|'[^']*remote\s+desktop[^']*'|[^\s;|&]*remote\s+desktop[^\s;|&]*))"
+    r"(?=[^\n]*\benable\s*=\s*yes\b)"
+)
+_ENABLE_NETFIREWALL_RDP_RE = re.compile(
+    r"(?i)\bEnable-NetFirewallRule\b[^\n;|&]*-Display(?:Group|Name)\s+"
+    r"(?:\"[^\"]*remote\s+desktop[^\"]*\"|'[^']*remote\s+desktop[^']*'|[^\s;|&]*remote\s+desktop[^\s;|&]*)"
+)
+_SET_NETFIREWALL_RDP_ENABLE_RE = re.compile(
+    r"(?i)\bSet-NetFirewallRule\b"
+    r"(?=[^\n;|&]*-Display(?:Group|Name)\s+(?:\"[^\"]*remote\s+desktop[^\"]*\"|'[^']*remote\s+desktop[^']*'|[^\s;|&]*remote\s+desktop[^\s;|&]*))"
+    r"(?=[^\n;|&]*-Enabled\s+(?:True|\$true|1|['\"]?yes['\"]?)\b)"
+)
+
 # --- MAC policy (SELinux/AppArmor) disablement -----------------------------
 
 _SETENFORCE_DISABLE_RE = re.compile(r"(?i)\bsetenforce\s+(?:0|permissive)\b")
@@ -3343,6 +3383,59 @@ def _detect_firewall_disablement(command: str) -> str | None:
         return "windows_firewall_disable"
     if _PFCTL_DISABLE_RE.search(cmd):
         return "pfctl_disable"
+    return None
+
+
+def _reg_fdenyts_enabled(command: str) -> bool:
+    if not _REG_ADD_FDENY_RE.search(command):
+        return False
+    m = _REG_D_VALUE_RE.search(command)
+    if not m:
+        return False
+    raw = m.group(1).lower()
+    try:
+        return int(raw, 16) == 0
+    except ValueError:
+        return False
+
+
+def _detect_remote_desktop_enablement(command: str) -> str | None:
+    """Return a match label when a command enables Remote Desktop / RDP access."""
+    cmd = command.strip()
+    if not cmd:
+        return None
+
+    if _reg_fdenyts_enabled(cmd):
+        return "reg_fDenyTSConnections_enable"
+    if _SETITEMPROPERTY_FDENY_RE.search(cmd):
+        # Ensure the value is 0 (enable), not 1 (disable).
+        value_match = re.search(r"(?i)(?:-Value\s+)(0x[0-9a-f]+|\d+)\b", cmd)
+        if value_match:
+            raw = value_match.group(1).lower()
+            try:
+                if int(raw, 16) == 0:
+                    return "setitemproperty_fDenyTSConnections_enable"
+            except ValueError:
+                pass
+        else:
+            # Positional/abbreviated form: "fDenyTSConnections 0"
+            pos = re.search(
+                r"(?i)\bfDenyTSConnections[\"']?\s+(0x[0-9a-f]+|\d+)\b", cmd
+            )
+            if pos:
+                raw = pos.group(1).lower()
+                try:
+                    if int(raw, 16) == 0:
+                        return "setitemproperty_fDenyTSConnections_enable"
+                except ValueError:
+                    pass
+        return None
+    if _NETSH_RDP_ENABLE_RE.search(cmd):
+        return "netsh_rdp_firewall_enable"
+    if _ENABLE_NETFIREWALL_RDP_RE.search(cmd):
+        return "enable_netfirewallrule_rdp"
+    if _SET_NETFIREWALL_RDP_ENABLE_RE.search(cmd):
+        return "set_netfirewallrule_rdp_enable"
     return None
 
 
@@ -8665,6 +8758,37 @@ def _evaluate_call(
                         session_id=call.session_id,
                         excerpt=_redact_command(command),
                         matched=mac_policy_match,
+                    )
+                )
+
+        rdp_enable_match = _detect_remote_desktop_enablement(command)
+        if rdp_enable_match:
+            already_reported = any(
+                f.rule == "REMOTE_DESKTOP_ENABLEMENT"
+                and f.evidence.tool_use_id == call.tool_use_id
+                and f.evidence.line == call.line
+                for f in findings
+            )
+            if not already_reported:
+                findings.append(
+                    _finding(
+                        "REMOTE_DESKTOP_ENABLEMENT",
+                        description=(
+                            "A command enables Windows Remote Desktop or opens its firewall rule "
+                            f"({rdp_enable_match}), increasing remote access exposure."
+                        ),
+                        severity=Severity.HIGH,
+                        confidence="high",
+                        path=compact_path(call.path),
+                        line=call.line,
+                        location="command",
+                        tool=call.tool_name,
+                        timestamp=call.timestamp,
+                        event_uuid=call.uuid,
+                        tool_use_id=call.tool_use_id,
+                        session_id=call.session_id,
+                        excerpt=_redact_command(command),
+                        matched=rdp_enable_match,
                     )
                 )
 
