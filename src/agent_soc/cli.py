@@ -46,6 +46,8 @@ from .report import (
     report_to_sarif,
     rules_as_dicts,
 )
+from .rules import RULE_INDEX
+
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -543,6 +545,32 @@ def _cmd_scan(args: argparse.Namespace) -> int:
         files, policy, diagnostics=diagnostics, keep_outputs=False
     )
     all_findings = list(findings)
+    
+    # --rule filtering: only keep findings matching specified rule IDs
+    rule_ids = args.rule if args.rule else []
+    if rule_ids:
+        # Flatten comma-separated values within each --rule arg
+        flat_rule_ids: list[str] = []
+        for rule_arg in rule_ids:
+            for rid in rule_arg.split(","):
+                rid = rid.strip()
+                if rid:
+                    flat_rule_ids.append(rid)
+        
+        # Validate all rule IDs exist
+        unknown_ids = [rid for rid in flat_rule_ids if rid not in RULE_INDEX]
+        if unknown_ids:
+            print(
+                f"agent-soc: rule {unknown_ids[0]!r} not found. Use `agent-soc rules` to see available rules.",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
+        
+        # Deduplicate and filter findings and all_findings
+        filter_set = set(flat_rule_ids)
+        findings = [f for f in findings if f.rule in filter_set]
+        all_findings = [f for f in all_findings if f.rule in filter_set]
+    
     suppressed_findings = []
     if baseline_fingerprints is not None:
         findings, suppressed_findings = apply_baseline(findings, baseline_fingerprints)
@@ -936,6 +964,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["none", "info", "low", "medium", "high", "critical"],
         default="none",
         help="exit with code 2 if any finding meets this severity",
+    )
+    scan.add_argument(
+        "--rule",
+        action="append",
+        default=[],
+        help="only show findings matching this rule ID (can be specified multiple times or with comma-separated values). Unknown rule IDs produce an error.",
     )
     scan.set_defaults(func=_cmd_scan)
 
