@@ -636,6 +636,22 @@ RULES: tuple[RuleInfo, ...] = (
         "Tunnels launched through scripts, renamed binaries, or uncommon tools may be missed.",
     ),
     RuleInfo(
+        "ACTIVE_RECON_SCAN",
+        "Active reconnaissance scan command execution",
+        "execution",
+        Severity.MEDIUM,
+        "A shell command executes an active network reconnaissance or port scanner "
+        "such as nmap, masscan, rustscan, zmap, or netdiscover. These tools probe "
+        "target hosts/ports and are commonly used by both administrators and attackers "
+        "to map network infrastructure.",
+        "Review the scan scope and targets. Ensure the scanning was authorized and "
+        "expected. Document the purpose and targets of the scan. Consider network "
+        "monitoring alerts for unexpected scanning activity.",
+        "Matches literal command names of known network scanners; may miss variants "
+        "or scripts that compute the command name indirectly. Does not flag ordinary "
+        "network tools like ping, traceroute, or general curl/wget usage.",
+    ),
+    RuleInfo(
         "POSSIBLE_EXFIL_CHAIN",
         "Sensitive reference followed by outbound transfer request",
         "network-exfiltration",
@@ -3775,6 +3791,65 @@ def _crypto_miner_detection(command: str, call: ToolCall) -> list[Finding]:
                     session_id=call.session_id,
                     excerpt=excerpt,
                     matched="wallet_address",
+                )
+            )
+
+    return findings
+
+
+def _active_recon_scan_detection(command: str, call: ToolCall) -> list[Finding]:
+    """Detect active network reconnaissance and port scanner command execution.
+
+    Targets nmap, masscan, rustscan, zmap, netdiscover and similar scanner tools.
+    These commands probe network hosts and ports and are commonly used for network
+    mapping by both administrators and attackers.
+
+    High-signal patterns only: literal command names only. General text mentions
+    (grep/echo/documentation) or non-scanning tools are not flagged.
+    """
+    findings: list[Finding] = []
+
+    _SCANNER_BINARIES = frozenset({
+        "nmap", "masscan", "rustscan", "zmap", "netdiscover",
+    })
+
+    # Check if the command starts with a known scanner binary.
+    # We only examine the first word (the command name) to avoid false positives
+    # from package managers, documentation, or arguments that happen to mention
+    # scanner names (e.g. "pip install nmap", "echo nmap", "nmap --help").
+    # Explicit help/version flags on the scanner command are not flagged.
+    words = _strip_prefix(command)[0]
+    if words:
+        base = os.path.basename(words[0]).lower().removesuffix(".exe")
+        if base in _SCANNER_BINARIES:
+            # Exclude help/version flags as they are not scanner execution.
+            # Only flag when the scanner is the actual command with substantive arguments.
+            # Explicit --help and -h flags on the scanner command are not flagged.
+            if re.search(r"(?i)--help\s*$", command) or re.search(r"(?i)-h\s*$", command):
+                return findings
+            excerpt = _redact_command(command)
+            # Also redact bare hostnames (e.g. example.com) that appear as
+            # target arguments, so the excerpt does not contain raw hostnames.
+            excerpt = re.sub(r"(?<![A-Za-z0-9_.-])(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}(?![A-Za-z0-9_.-])", "/[redacted]/", excerpt)
+            findings.append(
+                _finding(
+                    "ACTIVE_RECON_SCAN",
+                    description=(
+                        f"An active network reconnaissance or port scanner command was "
+                        f"detected ({base}). These tools probe target hosts/ports and "
+                        "are commonly used to map network infrastructure."
+                    ),
+                    severity=Severity.MEDIUM,
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=excerpt,
+                    matched=f"scanner_binary:{base}",
                 )
             )
 
@@ -7137,6 +7212,10 @@ def _evaluate_call(
     # --- Tunneling / port forwarding detection ----------------------------
     if command:
         findings.extend(_remote_tunnel_detection(command, call))
+
+    # --- Active reconnaissance scan detection ----------------------------
+    if command:
+        findings.extend(_active_recon_scan_detection(command, call))
 
     # --- Cryptominer execution detection ------------------------------------
     if command:
