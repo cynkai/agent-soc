@@ -664,6 +664,22 @@ RULES: tuple[RuleInfo, ...] = (
         "or scripts that compute the command name indirectly. Does not flag ordinary "
         "network tools like ping, traceroute, or general curl/wget usage.",
     ),
+
+    RuleInfo(
+        "SCREEN_CAPTURE_COMMAND",
+        "Screen capture command detected",
+        "credential-exfiltration",
+        Severity.MEDIUM,
+        "A shell command captures the screen or a display window, such as macOS "
+        "`screencapture`, `scrot`, `gnome-screenshot`, ImageMagick `import -window`, "
+        "or Wayland capture tools like `grim`/`slurp`. Screen captures can expose "
+        "credentials, tokens, or other sensitive on-screen data.",
+        "Confirm the capture was intended and review the destination file or clipboard; "
+        "avoid capturing screens that display secrets and remove unneeded captures.",
+        "Matches literal screen-capture command names and high-signal ImageMagick "
+        "`import -window` usage; may miss custom scripts, renamed binaries, or "
+        "indirect capture APIs. Plain text mentions of these tool names are not flagged.",
+    ),
     RuleInfo(
         "POSSIBLE_EXFIL_CHAIN",
         "Sensitive reference followed by outbound transfer request",
@@ -3882,6 +3898,85 @@ def _crypto_miner_detection(command: str, call: ToolCall) -> list[Finding]:
                 )
             )
 
+    return findings
+
+
+_SCREEN_CAPTURE_BINARIES = frozenset({
+    "screencapture",
+    "scrot",
+    "gnome-screenshot",
+    "grim",
+    "slurp",
+    "maim",
+    "flameshot",
+    "spectacle",
+    "xfce4-screenshooter",
+    "hyprshot",
+    "wayshot",
+    "ksnip",
+})
+_SCREEN_CAPTURE_HELP_FLAGS = {"--help", "-h", "--version", "-v"}
+
+
+def _screen_capture_detection(command: str, call: ToolCall) -> list[Finding]:
+    """Detect obvious screen-capture commands.
+
+    Matches literal screen-capture tool invocations (macOS screencapture, scrot,
+    gnome-screenshot, grim/slurp, etc.) and ImageMagick `import -window ...`.
+    Command-name matching avoids false positives on plain text mentions.
+    """
+    findings: list[Finding] = []
+    seen: set[str] = set()
+
+    def _scan(words: list[str]) -> str | None:
+        w = _strip_wrapper_words(words)
+        if not w:
+            return None
+        base = os.path.basename(w[0]).lower().removesuffix(".exe")
+        if base in _SCREEN_CAPTURE_BINARIES:
+            if len(w) > 1 and w[1].lower() in _SCREEN_CAPTURE_HELP_FLAGS:
+                return None
+            if base == "flameshot" and len(w) > 1 and w[1].lower() == "config":
+                return None
+            return base
+        if base == "import" and any(a.lower() == "-window" for a in w[1:]):
+            return "import -window"
+        if base == "gm" and len(w) > 1 and os.path.basename(w[1]).lower() == "import":
+            if any(a.lower() == "-window" for a in w[2:]):
+                return "gm import -window"
+        return None
+
+    texts, _ = _shell_texts(command)
+    for text in dict.fromkeys(texts):
+        tokens = list(_tokens(text))
+        if not tokens:
+            continue
+        for _, words in _shell_commands(tokens):
+            matched = _scan(words)
+            if not matched or matched in seen:
+                continue
+            seen.add(matched)
+            findings.append(
+                _finding(
+                    "SCREEN_CAPTURE_COMMAND",
+                    description=(
+                        f"A screen capture command was detected ({matched}). "
+                        "Screen captures can expose credentials or other sensitive on-screen data."
+                    ),
+                    severity=Severity.MEDIUM,
+                    confidence="high",
+                    path=compact_path(call.path),
+                    line=call.line,
+                    location="command",
+                    tool=call.tool_name,
+                    timestamp=call.timestamp,
+                    event_uuid=call.uuid,
+                    tool_use_id=call.tool_use_id,
+                    session_id=call.session_id,
+                    excerpt=_redact_command(command),
+                    matched=matched,
+                )
+            )
     return findings
 
 
@@ -7304,6 +7399,10 @@ def _evaluate_call(
     # --- Active reconnaissance scan detection ----------------------------
     if command:
         findings.extend(_active_recon_scan_detection(command, call))
+
+    # --- Screen capture command detection --------------------------------
+    if command:
+        findings.extend(_screen_capture_detection(command, call))
 
     # --- Cryptominer execution detection ------------------------------------
     if command:
