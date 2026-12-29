@@ -461,7 +461,15 @@ def find_access(
             found = None
             # "railway variables --set A=b" writes.
             if known and "--set" not in arguments:
-                found = Access(known.what, known.label, known.severity)
+                if any(arg in {"--help", "-h", "-help"} for arg in arguments):
+                    known = None
+                # "docker compose config -q/--quiet" only validates, prints nothing.
+                if known and known.label.endswith("compose_config") and any(
+                    arg in {"-q", "--quiet"} for arg in arguments
+                ):
+                    known = None
+                if known:
+                    found = Access(known.what, known.label, known.severity)
         else:
             found = _file_access(program, arguments, inputs, paths_of)
         if found:

@@ -435,6 +435,16 @@ def test_other_files(line):
     # Test data
     "cat /tmp/test/.ssh/id_rsa",
     # Other actions of the same tools
+    "docker inspect --help",
+    "docker compose config --help",
+    "docker compose config --quiet",
+    "docker compose config -q",
+    "docker-compose config --quiet",
+    "podman inspect -h",
+    "podman compose config --quiet",
+    "terraform output --help",
+    "terraform output -help",
+    "tofu output --help",
     "gh auth status",
     "gh auth login --with-token < token.txt",
     "security find-generic-password -s x",
