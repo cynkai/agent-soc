@@ -3710,22 +3710,35 @@ def _is_reverse_shell_command(command: str) -> tuple[bool, str | None]:
         if re.search(r"[\|\&].*\b(sh|bash|zsh)\b", cmd):
             return True, "nc_piped_reverse_shell"
 
-    # --- socat exec:sh|bash or TCP-LISTEN ---
+    # --- socat exec:/system: shell or TCP-LISTEN ---
     if re.search(r"\bsocat\b", cmd):
         if re.search(r"tcp-listen", cmd):
             # socat listener; flag as listener regardless of exec flag
             return True, "listener"
-        if re.search(r"exec:sh|exec:bash", cmd):
+        if re.search(
+            r"\b(?:exec|system):['\"]?(?:/[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh|ash|csh|tcsh)\b",
+            cmd,
+        ):
             return True, "socat_reverse_shell"
 
     # --- Python socket+subprocess+os reverse shell one-liner ---
-    if re.search(r"python\s+-c", cmd) or re.search(r"python\s+-m", cmd):
+    if re.search(r"\bpython[0-9.]*\s+-[cm]\b", cmd):
         # Check for socket+subprocess+os pattern within python -c
-        if ("socket" in cmd or "subprocess" in cmd) and ("exec" in cmd or "/bin/sh" in cmd or "/bin/bash" in cmd):
+        if ("socket" in cmd or "subprocess" in cmd) and (
+            "exec" in cmd
+            or "/bin/sh" in cmd
+            or "/bin/bash" in cmd
+            or "os.dup2" in cmd
+            or "dup2(" in cmd
+        ):
             return True, "python_reverse_shell"
         # Also catch python -c with import socket and exec/sh via pipe
         if re.search(r"import\s+socket", cmd) and re.search(r"[;&|].*(sh|bash)", cmd):
             return True, "python_reverse_shell"
+    if re.search(r"\bpython[0-9.]*\b", cmd) and "socket" in cmd and (
+        "os.dup2" in cmd or "dup2(" in cmd
+    ):
+        return True, "python_reverse_shell"
 
     # --- Perl reverse shell ---
     if re.search(r"\bperl\b", cmd) and re.search(r"\buse\s+socket\b", cmd):
