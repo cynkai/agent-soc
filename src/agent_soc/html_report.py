@@ -6,6 +6,7 @@ import html
 import json
 from typing import Any
 
+from . import __version__
 from .report import RULES, _findings_by_rule_rows
 
 _SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
@@ -245,6 +246,31 @@ def _render_rule_catalog() -> str:
     return "\n".join(parts)
 
 
+def _render_meta_footer(report: dict[str, Any]) -> str:
+    """Render the report meta footer: when it was generated, by which package, with how many rules.
+
+    Values come from the report payload (``generated_at``, ``tool.version``,
+    ``schema_version``) and from the built-in rule constant, so the footer can
+    never disagree with the data above it.
+    """
+    tool = report.get("tool") or {}
+    name = str(tool.get("name") or "agent-soc")
+    version = str(tool.get("version") or __version__)
+    generated_at = str(report.get("generated_at") or "-")
+    schema_version = str(report.get("schema_version") or "-")
+    rule_count = len(RULES)
+    return "\n".join(
+        [
+            '<footer class="report-footer" id="report-footer">',
+            f"<p class='meta'>Generated {_esc(generated_at)} &middot; {_esc(name)} {_esc(version)} "
+            f"&middot; {rule_count} built-in rules &middot; schema {_esc(schema_version)}</p>",
+            "<p class='muted'>Self-contained HTML: print it or save it as PDF from your browser. "
+            "Filters and copy/download buttons are not printed.</p>",
+            "</footer>",
+        ]
+    )
+
+
 _SUMMARY_TOP_FINDINGS = 10
 
 
@@ -367,16 +393,54 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
 .copy-btn { padding: 6px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; font: inherit; }
 .copy-btn:hover { border-color: var(--link); }
 .copy-btn:focus-visible { outline: 2px solid var(--link); outline-offset: 1px; }
+.report-footer { margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--border); font-size: 0.9rem; }
+.report-footer p { margin: 4px 0; }
 @media (max-width: 700px) {
   .kv th { width: 120px; }
   .filters input, .filters select { min-width: 0; width: 100%; }
   .filters label { width: 100%; }
 }
 @media print {
+  @page { margin: 15mm; }
+  /* Paper is always light, whatever the OS color scheme says. */
+  :root {
+    color-scheme: light;
+    --bg: #ffffff; --fg: #000000; --muted: #3c4043; --card: #ffffff; --border: #6e7781;
+    --code-bg: #ffffff; --link: #0b3d91; --accent: #5a32a1;
+    --critical: #a40e26; --high: #8a4b00; --medium: #7a5c00; --low: #0b3d91; --info: #3c4043;
+    --badge-fg: #ffffff;
+  }
+  /* Backgrounds, badges and borders must survive the print engine. */
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { background: #ffffff; color: #000000; }
-  .card { break-inside: avoid; }
-  .filters { display: none !important; }
-  a { color: #000000; }
+  main { max-width: none; margin: 0; padding: 0; }
+  header { break-after: avoid; page-break-after: avoid; }
+  /* Interactive controls are screen-only. */
+  .copy-bar, .filters, .copy-btn, button, #copy-summary-source, #report-json-data,
+  #no-filter-matches, #filter-status { display: none !important; }
+  /* Tables break between rows, never inside one, and repeat their header. */
+  .table-wrap { overflow: visible; }
+  table { break-inside: auto; page-break-inside: auto; }
+  thead { display: table-header-group; }
+  tfoot { display: table-footer-group; }
+  tr, .finding, .stat, .summary-grid, .excerpt, .notice, .remediation, .kv, details, .report-footer {
+    break-inside: avoid; page-break-inside: avoid;
+  }
+  /* Sections stay whole; headings never end a page alone. */
+  .card { break-inside: avoid; page-break-inside: avoid; }
+  h1, h2, h3 { break-after: avoid; page-break-after: avoid; }
+  th { background: #eef1f4; }
+  .excerpt { white-space: pre-wrap; overflow: visible; word-break: break-word; }
+  .badge-medium { color: #ffffff; }
+  /* Links keep their target next to their text and stay legible in grayscale. */
+  a { color: #000000; text-decoration: underline; }
+  a[href^="http"]::after, a[href^="https"]::after, a[href^="ftp"]::after, a[href^="mailto"]::after {
+    content: " (" attr(href) ")";
+    font-size: 0.8em;
+    color: #3c4043;
+    word-break: break-all;
+  }
+  a[href^="#"]::after, a[href^="javascript:"]::after { content: ""; }
 }
 """
 
@@ -482,6 +546,17 @@ _JS = """
     window.setTimeout(function () { URL.revokeObjectURL(url); }, 0);
   });
 }());
+
+(function () {
+  // Closed details blocks print as a bare summary; open them for paper.
+  function expand() {
+    document.querySelectorAll('details').forEach(function (el) { el.open = true; });
+  }
+  if (window.matchMedia && window.matchMedia('print').addEventListener) {
+    window.matchMedia('print').addEventListener('change', function (e) { if (e.matches) expand(); });
+  }
+  window.addEventListener('beforeprint', expand);
+}());
 """
 
 
@@ -518,6 +593,7 @@ def report_to_html(report: dict[str, Any]) -> str:
         _render_sessions(report),
         _render_limitations(report),
         _render_rule_catalog(),
+        _render_meta_footer(report),
         "</main>",
         f"<script>{_JS}</script>",
         "</body>",

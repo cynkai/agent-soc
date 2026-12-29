@@ -7,6 +7,7 @@ from pathlib import Path
 from agent_soc.cli import EXIT_ERROR, EXIT_OK, main
 from agent_soc.html_report import report_to_html
 from agent_soc.report import build_coverage, build_report
+from agent_soc.rules import RULES
 
 
 def _minimal_report(*, findings=None, warnings=None) -> dict:
@@ -354,3 +355,120 @@ def test_html_report_copy_summary_limits_top_findings_to_ten() -> None:
     for i in range(10):
         assert f"- R{i} | T{i} | low | -" in html
     assert "R10 |" not in html
+
+
+def _print_css(html_text: str) -> str:
+    """The print stylesheet: it is the last rule of the inline <style> block."""
+    assert "<style>" in html_text
+    style = html_text.split("<style>", 1)[1].split("</style>", 1)[0]
+    assert "@media print" in style
+    return style.split("@media print", 1)[1]
+
+
+def _rules(css_text: str) -> list[tuple[str, str]]:
+    """Flatten ``selector { body }`` blocks of a stylesheet into pairs."""
+    return [
+        (match.group(1).strip(), match.group(2))
+        for match in re.finditer(r"([^{}]+)\{([^{}]*)\}", css_text)
+    ]
+
+
+def test_html_report_print_css_hides_screen_only_controls() -> None:
+    html = report_to_html(_minimal_report())
+    rules = _rules(_print_css(html))
+    hidden = [body for _, body in rules if "display: none !important" in body]
+    assert hidden, "print must hide the interactive controls"
+    hidden_selectors = " ".join(sel for sel, body in rules if "display: none !important" in body)
+    for selector in (".copy-bar", ".filters", ".copy-btn", "button", "#copy-summary-source", "#report-json-data"):
+        assert selector in hidden_selectors, selector
+    # The controls stay on screen: only the print block hides them.
+    assert '.copy-bar { margin: 0 0 16px; display: flex;' in html
+
+
+def test_html_report_print_css_keeps_colors_borders_and_contrast() -> None:
+    css = _print_css(report_to_html(_minimal_report()))
+    # Backgrounds, badges and borders must not be stripped by the print engine.
+    assert "-webkit-print-color-adjust: exact" in css
+    assert "print-color-adjust: exact" in css
+    assert "color-scheme: light" in css
+    # Explicit light palette: dark-mode variables must not leak onto paper.
+    assert "--bg: #ffffff" in css
+    assert "--card: #ffffff" in css
+    assert "--border: #6e7781" in css
+    # Header row stays distinguishable and stays legible in grayscale.
+    assert "th { background: #eef1f4; }" in css
+    assert ".badge-medium { color: #ffffff; }" in css
+
+
+def test_html_report_print_css_prevents_page_breaks_and_repeats_headers() -> None:
+    css = _print_css(report_to_html(_minimal_report()))
+    # Sections, cards, rows and findings are never split across pages.
+    assert "break-inside: avoid" in css
+    assert "page-break-inside: avoid" in css
+    # Table headers repeat on every page a table spans.
+    assert "thead { display: table-header-group; }" in css
+    assert "tfoot { display: table-footer-group; }" in css
+    assert "table { break-inside: auto; page-break-inside: auto; }" in css
+    # Headings stay with the content they introduce.
+    assert "h1, h2, h3 { break-after: avoid; page-break-after: avoid; }" in css
+    # Horizontal scrolling must not clip printed tables.
+    assert ".table-wrap { overflow: visible; }" in css
+
+
+def test_html_report_print_css_appends_link_targets() -> None:
+    css = _print_css(report_to_html(_minimal_report()))
+    assert 'a[href^="http"]::after' in css
+    assert 'a[href^="https"]::after' in css
+    assert "attr(href)" in css
+    # In-page anchors must not be suffixed with a fragment.
+    assert 'a[href^="#"]::after, a[href^="javascript:"]::after { content: ""; }' in css
+    # Screen rendering keeps plain links; only print appends the URL.
+    assert "attr(href)" not in report_to_html(_minimal_report()).split("@media print", 1)[0]
+
+
+def test_html_report_meta_footer_shows_time_version_and_rule_count() -> None:
+    report = _minimal_report()
+    html = report_to_html(report)
+    assert '<footer class="report-footer" id="report-footer">' in html
+    start = html.index('id="report-footer"')
+    footer = html[start : html.index("</footer>", start)]
+    assert "Generated 2026-01-01T00:00:00Z" in footer
+    assert report["tool"]["version"] in footer
+    assert f"{len(RULES)} built-in rules" in footer
+    assert f"schema {report['schema_version']}" in footer
+    # The footer closes the document, after the last section.
+    assert html.index('id="rule-catalog"') < start < html.index("</main>")
+    assert html.rstrip().endswith("</html>")
+    # The printed rule count is the catalog the report actually renders.
+    catalog = html.split('<section class="card" id="rule-catalog">', 1)[1].split("</section>", 1)[0]
+    assert catalog.split("<tbody>", 1)[1].count("<tr>") == len(RULES)
+
+
+def test_html_report_meta_footer_falls_back_to_package_version() -> None:
+    report = _minimal_report()
+    report["tool"] = {"name": "agent-soc"}
+    html = report_to_html(report)
+    from agent_soc import __version__
+
+    assert __version__ in html.split('id="report-footer"', 1)[1]
+
+
+def test_html_report_meta_footer_escapes_values() -> None:
+    report = _minimal_report()
+    report["generated_at"] = '<script>alert("gen")</script>'
+    html = report_to_html(report)
+    footer = html.split('id="report-footer"', 1)[1]
+    assert '<script>alert("gen")</script>' not in footer
+    assert "&lt;script&gt;alert(&quot;gen&quot;)&lt;/script&gt;" in footer
+
+
+def test_html_report_print_css_is_deterministic() -> None:
+    report = _minimal_report()
+    assert _print_css(report_to_html(report)) == _print_css(report_to_html(report))
+
+
+def test_html_report_print_expands_closed_details() -> None:
+    html = report_to_html(_minimal_report())
+    # Related evidence lives in <details>; print must open it first.
+    assert "window.addEventListener('beforeprint', expand);" in html
+    assert "document.querySelectorAll('details')" in html
