@@ -1,10 +1,12 @@
-"""Report construction (JSON) and Markdown rendering."""
+"""Report construction (JSON) and Markdown/CSV rendering."""
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 from datetime import datetime, timezone
+from io import StringIO
 from typing import Any
 from urllib.parse import quote
 
@@ -772,6 +774,56 @@ def report_to_junit(report: dict[str, Any]) -> str:
     lines.append("  </testsuite>")
     lines.append("</testsuites>")
     text = "\n".join(lines) + "\n"
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+CSV_FIELDS = ("rule_id", "title", "severity", "category", "session", "path", "line", "evidence")
+
+# Spreadsheet apps evaluate a cell that starts with one of these characters
+# as a formula, so such cells are prefixed with a single quote.
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t")
+
+
+def _csv_cell(value: object) -> str:
+    """Coerce one report value to text that is safe inside a CSV cell."""
+    if value is None:
+        return ""
+    text = _plain(mask_credentials(str(value)))
+    if text[:1] in _CSV_FORMULA_PREFIXES:
+        return "'" + text
+    return text
+
+
+def _csv_row(finding: dict[str, Any]) -> list[str]:
+    evidence = finding.get("evidence") or {}
+    excerpt = evidence.get("excerpt") or ""
+    matched = evidence.get("matched") or ""
+    return [
+        _csv_cell(finding.get("rule", "")),
+        _csv_cell(finding.get("title", "")),
+        _csv_cell(finding.get("severity", "")),
+        _csv_cell(finding.get("category", "")),
+        _csv_cell(evidence.get("session_id", "") or ""),
+        _csv_cell(evidence.get("transcript", "") or ""),
+        _csv_cell(evidence.get("line", "")),
+        _csv_cell(excerpt or matched),
+    ]
+
+
+def report_to_csv(report: dict[str, Any]) -> str:
+    """Render a masked agent-soc report as CSV text.
+
+    The header is rule_id,title,severity,category,session,path,line,evidence.
+    csv.QUOTE_MINIMAL keeps commas, quotes and line breaks inside quoted cells.
+    """
+    buffer = StringIO()
+    writer = csv.writer(buffer, lineterminator="\n", quoting=csv.QUOTE_MINIMAL)
+    writer.writerow(CSV_FIELDS)
+    for finding in report.get("findings", []):
+        writer.writerow(_csv_row(finding))
+    text = buffer.getvalue()
+    # Transcript strings can contain lone surrogates, which no UTF-8 writer
+    # can encode. Replace them so the CSV is always writable.
     return text.encode("utf-8", "replace").decode("utf-8")
 
 

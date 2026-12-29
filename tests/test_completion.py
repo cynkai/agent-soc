@@ -26,7 +26,7 @@ def test_completion_scripts_cover_parser_surface() -> None:
     command_names = [c.name for c in commands]
     # Options that matter for user-facing completion.
     expected_flags = {
-        "scan": ["--latest", "--source", "--format", "--fail-on", "--min-severity", "--json", "--md", "--sarif", "--junit", "--baseline", "--write-baseline", "--strict-coverage", "--summary", "--config", "--no-config", "--policy-preset", "--workspace", "--since", "--until"],
+        "scan": ["--latest", "--source", "--format", "--fail-on", "--min-severity", "--json", "--md", "--sarif", "--junit", "--csv", "--baseline", "--write-baseline", "--strict-coverage", "--summary", "--config", "--no-config", "--policy-preset", "--workspace", "--since", "--until"],
         "sessions": ["--source", "--search", "--limit", "--json", "--claude-dir", "--codex-dir", "--opencode-db", "--since", "--until"],
         "rules": ["--json"],
         "replay": ["--demo", "--latest", "--since", "--until", "--source", "--output"],

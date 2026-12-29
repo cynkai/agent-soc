@@ -279,6 +279,8 @@ pytest runs only check the links offline.
 | SARIF | GitHub Code Scanning or other SARIF-compatible tools | `agent-soc scan <path> --format sarif` (stdout) or `--sarif report.sarif`. See [Upload findings to GitHub Code Scanning (SARIF)](#upload-findings-to-github-code-scanning-sarif). |
 | HTML (offline replay) | Step-by-step incident review in a browser (not a `scan` report format) | `agent-soc replay <transcript> -o replay.html`, `agent-soc replay --latest -o incident.html`, or `agent-soc demo -o replay.html`. See [Replay an incident offline](#replay-an-incident-offline). |
 
+`scan --csv report.csv` writes the findings as CSV (header `rule_id,title,severity,category,session,path,line,evidence`); stdout `--format csv` is not supported.
+
 `scan` can write multiple report files in one run (for example `--json report.json --md report.md --sarif report.sarif`). For CI gating, see [Use as a CI/PR gate](#use-as-a-cipr-gate); for full flag details, run `agent-soc scan --help`.
 
 ```bash

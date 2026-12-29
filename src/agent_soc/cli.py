@@ -39,6 +39,7 @@ from .report import (
     build_coverage,
     build_report,
     build_scan_warnings,
+    report_to_csv,
     report_to_json,
     report_to_markdown,
     report_to_junit,
@@ -424,7 +425,16 @@ def _summary(parser, argv):
     with open(os.devnull, "w", encoding="utf-8") as sink, redirect_stdout(sink), redirect_stderr(sink):
         try:
             args = parser.parse_args(argv)
-            if args.summary and not (args.json_out or args.md_out or getattr(args, "sarif_out", None) or getattr(args, "junit_out", None) or getattr(args, "html_out", None) or getattr(args, "write_baseline", None) or args.quiet):
+            has_output_path = bool(
+                args.json_out
+                or args.md_out
+                or getattr(args, "sarif_out", None)
+                or getattr(args, "junit_out", None)
+                or getattr(args, "html_out", None)
+                or getattr(args, "csv_out", None)
+                or getattr(args, "write_baseline", None)
+            )
+            if args.summary and not (has_output_path or args.quiet):
                 code = _cmd_scan(args)
                 counts = getattr(args, "counts", counts)
         except (SystemExit, Exception):
@@ -581,8 +591,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     sarif = report_to_sarif(report) if (args.format == "sarif" or args.sarif_out is not None) else None
     junit = report_to_junit(report) if (args.format == "junit" or args.junit_out is not None) else None
     html = report_to_html(report) if (args.format == "html" or getattr(args, "html_out", None) is not None) else None
+    csv = report_to_csv(report) if getattr(args, "csv_out", None) is not None else None
 
-    if any(path is not None for path in (args.json_out, args.md_out, args.sarif_out, args.junit_out, getattr(args, "html_out", None), args.write_baseline)):
+    if any(path is not None for path in (args.json_out, args.md_out, args.sarif_out, args.junit_out, getattr(args, "html_out", None), getattr(args, "csv_out", None), args.write_baseline)):
         try:
             inputs = list(files)
             if args.baseline is not None:
@@ -603,6 +614,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             if getattr(args, "html_out", None) is not None:
                 assert html is not None
                 outputs.append((args.html_out, html))
+            if getattr(args, "csv_out", None) is not None:
+                assert csv is not None
+                outputs.append((args.csv_out, csv))
             if args.write_baseline is not None:
                 outputs.append((args.write_baseline, render_baseline(all_findings)))
             write_reports(inputs, outputs)
@@ -899,12 +913,13 @@ def build_parser() -> argparse.ArgumentParser:
                            "calls. A triggered --fail-on still exits 2.")
     scan.add_argument("--summary", action="store_true",
                       help="Only JSON counts and coverage status; incompatible with --json, "
-                           "--md, --sarif, --junit, --html, --write-baseline and --quiet. Counts do not guarantee anonymity.")
+                           "--md, --sarif, --junit, --html, --csv, --write-baseline and --quiet. Counts do not guarantee anonymity.")
     scan.add_argument("--json", dest="json_out", default=None, help="write JSON report to file")
     scan.add_argument("--md", dest="md_out", default=None, help="write Markdown report to file")
     scan.add_argument("--sarif", dest="sarif_out", default=None, help="write SARIF 2.1.0 report to file")
     scan.add_argument("--junit", dest="junit_out", default=None, help="write JUnit XML report to file")
     scan.add_argument("--html", dest="html_out", default=None, help="write self-contained HTML report to file")
+    scan.add_argument("--csv", dest="csv_out", default=None, help="write CSV report to file")
     scan.add_argument(
         "--baseline",
         default=None,
