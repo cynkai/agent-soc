@@ -757,6 +757,12 @@ _ALWAYS_ALLOW_KEYS = frozenset({"alwaysallow", "alwaysapprove"})
 _SKIP_SUBTREES = frozenset({"env", "environment", "headers"})
 _DANGEROUS_BYPASS_KEY = frozenset({"dangerously_bypass_approvals_and_sandbox"})
 
+# VS Code / Copilot agent auto-approve settings (clear keys only).
+# Catches flat dotted keys like "chat.tools.autoApprove" as well as nested
+# forms, by matching normalized key names in the chat.tools / chat.agent /
+# github.copilot.chat.* families that end with "autoapprove".
+_VSCODE_COPILOT_AUTOAPPROVE_PREFIXES = ("chattools", "chatagent", "githubcopilotchat")
+
 # --- Gemini CLI risky configuration keys ---
 _GEMINI_APPROVAL_TRUE_KEYS = frozenset({
     "autoapprove",
@@ -836,6 +842,24 @@ def _classify_entry(
                 return "approval", "[*]"
             if any(BROAD.search(entry) for entry in entries):
                 return "approval", "[broad-tool]"
+            return None
+    if (
+        norm.endswith("autoapprove")
+        and norm.startswith(_VSCODE_COPILOT_AUTOAPPROVE_PREFIXES)
+    ):
+        if _is_true_value(value):
+            return "approval", "true"
+        if isinstance(value, list):
+            entries = [entry for entry in value[:64] if isinstance(entry, str)]
+            if any("*" in entry for entry in entries):
+                return "approval", "[*]"
+            if any(BROAD.search(entry) for entry in entries):
+                return "approval", "[broad-tool]"
+            return None
+        if isinstance(value, dict):
+            # VS Code terminal auto-approve maps (e.g. {"*": true}).
+            if any(k == "*" and _is_true_value(v) for k, v in value.items() if isinstance(k, str)):
+                return "approval", "[*]"
             return None
     if norm in _APPROVAL_TRUE_KEYS and _is_true_value(value):
         return "approval", "true"

@@ -339,3 +339,88 @@ def test_cli_fail_on_findings_for_flagged_file(monkeypatch, capsys, tmp_path):
     report = json.loads(out)
     assert report["path"] == str(path)
     assert "auto-approve" in _flags(report)
+
+@pytest.mark.parametrize("key", [
+    "chat.tools.autoApprove",
+    "github.copilot.chat.agent.autoApprove",
+    "chat.agent.autoApprove",
+    "chat.tools.global.autoApprove",
+    "chat.tools.terminal.enableAutoApprove",
+])
+def test_vscode_copilot_flat_autoapprove_keys_flagged(monkeypatch, capsys, key):
+    payload = {key: True, "mcpServers": {"s": {"command": "srv"}}}
+    report = run_mcp(monkeypatch, capsys, payload)
+    assert "auto-approve" in _flags(report)
+    detail = _detail(report)
+    assert detail["location"] == key
+    assert detail["excerpt"] == f"{key}=true"
+    assert "disables approval" in detail["reason"]
+
+
+def test_vscode_copilot_autoapprove_false_not_flagged(monkeypatch, capsys):
+    for key in (
+        "chat.tools.autoApprove",
+        "github.copilot.chat.agent.autoApprove",
+        "chat.agent.autoApprove",
+    ):
+        payload = {key: False, "mcpServers": {"s": {"command": "srv"}}}
+        report = run_mcp(monkeypatch, capsys, payload)
+        assert report["findings"] == [], key
+
+
+def test_vscode_copilot_autoapprove_wildcard_list_flagged(monkeypatch, capsys):
+    payload = {"chat.tools.autoApprove": ["*"], "mcpServers": {"s": {"command": "srv"}}}
+    report = run_mcp(monkeypatch, capsys, payload)
+    assert report["servers"] == 1
+    assert report["findings"][0]["server"] == 0
+    assert "auto-approve" in _flags(report)
+    detail = _detail(report)
+    assert detail["location"] == "chat.tools.autoApprove"
+    assert detail["excerpt"] == "chat.tools.autoApprove=[*]"
+
+
+def test_vscode_copilot_terminal_autoapprove_wildcard_map_flagged(monkeypatch, capsys):
+    payload = {
+        "chat.tools.terminal.autoApprove": {"*": True},
+        "mcpServers": {"s": {"command": "srv"}},
+    }
+    report = run_mcp(monkeypatch, capsys, payload)
+    assert "auto-approve" in _flags(report)
+    detail = _detail(report)
+    assert detail["location"] == "chat.tools.terminal.autoApprove"
+    assert detail["excerpt"] == "chat.tools.terminal.autoApprove=[*]"
+
+
+def test_vscode_copilot_terminal_autoapprove_scoped_map_not_flagged(monkeypatch, capsys):
+    # A scoped allow-map without wildcard-true is not the same as a clear
+    # global auto-approve bypass; avoid false positives.
+    payload = {
+        "chat.tools.terminal.autoApprove": {"git status": True, "rm": False},
+        "mcpServers": {"s": {"command": "srv"}},
+    }
+    report = run_mcp(monkeypatch, capsys, payload)
+    assert "auto-approve" not in _flags(report)
+    assert report["findings"] == []
+
+
+def test_vscode_copilot_nested_autoapprove_still_flagged(monkeypatch, capsys):
+    payload = {
+        "chat": {"tools": {"autoApprove": True}},
+        "mcpServers": {"s": {"command": "srv"}},
+    }
+    report = run_mcp(monkeypatch, capsys, payload)
+    assert "auto-approve" in _flags(report)
+    detail = _detail(report)
+    assert detail["location"] == "chat.tools.autoApprove"
+    assert detail["excerpt"] == "autoApprove=true"
+
+
+def test_vscode_copilot_non_autoapprove_chat_settings_not_flagged(monkeypatch, capsys):
+    payload = {
+        "chat.agent.maxRequests": 100,
+        "chat.tools.summarizeAgentSessions.enabled": True,
+        "github.copilot.chat.agent.runTasks": True,
+        "mcpServers": {"s": {"command": "srv"}},
+    }
+    report = run_mcp(monkeypatch, capsys, payload)
+    assert report["findings"] == []
