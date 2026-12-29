@@ -104,6 +104,12 @@ NEGATIVE_CASES: list[str] = [
     'wget -q https://example.com/x.sh',
     # python socket server (dev use) - no reverse shell pattern
     'python -c \'import socket; s=socket.socket(); s.bind(("0.0.0.0",8080)); s.listen(1)\'',
+    # normal Python log redirection to a local file (no socket)
+    "python3 -c 'import os; log=open(\"/tmp/app.log\",\"a\"); os.dup2(log.fileno(),1); os.dup2(log.fileno(),2)'",
+    # python daemon-style stdio redirection to /dev/null (no socket)
+    "python -c 'import os; fd=os.open(\"/dev/null\", os.O_RDWR); os.dup2(fd,0); os.dup2(fd,1); os.dup2(fd,2)'",
+    # text mentioning python/socket/dup2 is not a reverse shell command
+    "echo 'python socket os.dup2 example'",
     # echo command
     'echo hello world',
     # ifconfig

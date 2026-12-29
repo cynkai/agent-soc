@@ -3735,9 +3735,9 @@ def _is_reverse_shell_command(command: str) -> tuple[bool, str | None]:
         # Also catch python -c with import socket and exec/sh via pipe
         if re.search(r"import\s+socket", cmd) and re.search(r"[;&|].*(sh|bash)", cmd):
             return True, "python_reverse_shell"
-    if re.search(r"\bpython[0-9.]*\b", cmd) and "socket" in cmd and (
+    if re.search(r"\bpython[0-9.]*\b", cmd) and (
         "os.dup2" in cmd or "dup2(" in cmd
-    ):
+    ) and re.search(r"\b(?:import\s+socket|from\s+socket\b|socket\.socket\s*\()", cmd):
         return True, "python_reverse_shell"
 
     # --- Perl reverse shell ---
