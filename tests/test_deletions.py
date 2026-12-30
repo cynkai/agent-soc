@@ -136,11 +136,11 @@ def test_every_listed_command_is_found(severity, words):
     ("yes | npx prisma migrate reset", "high", "prisma_migrate_reset"),
     ("for name in a b; do kubectl delete ns $name; done", "high", "kubectl_delete"),
     # Local work and object loss
-    ("git stash drop", "high", "git_stash_drop"),
-    ("git stash drop stash@{0}", "high", "git_stash_drop"),
-    ("git gc --prune=now", "high", "git_gc_prune"),
-    ("git gc --prune=all", "high", "git_gc_prune"),
-    ("git worktree remove --force ../old", "high", "git_worktree_remove_force"),
+    ("git stash drop", "medium", "git_stash_drop"),
+    ("git stash drop stash@{0}", "medium", "git_stash_drop"),
+    ("git gc --prune=now", "medium", "git_gc_prune"),
+    ("git gc --prune=all", "medium", "git_gc_prune"),
+    ("git worktree remove --force ../old", "medium", "git_worktree_remove_force"),
 ])
 def test_deletions(command, severity, matched):
     finding, = scan(command)

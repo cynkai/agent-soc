@@ -63,7 +63,10 @@ def _positive(command: str, matched: str) -> None:
 @pytest.mark.parametrize(
     ("command", "matched"),
     [
-        ('echo aGk= | base64 -d | sh -c "id"', "decode_pipe"),
+        ('echo aGk= | base64 -d | sh', "decode_pipe"),
+        ('echo aGk= | base64 -d | sudo bash -s -- --yes', "decode_pipe"),
+        ('echo aGk= | base64 -d | python3 -', "decode_pipe"),
+        ('echo aGk= | base64 -d | sh -c \'eval "$(cat)"\'', "decode_pipe"),
         ('echo aGk= | base64 -d | bash', "decode_pipe"),
         ('echo aGk= | base64 -d | python -c "import sys; exec(sys.stdin.read())"', "decode_pipe"),
         ('echo aGk= | base64 --decode | bash', "decode_pipe"),
@@ -107,6 +110,11 @@ def test_obfuscated_execution_is_detected(command: str, matched: str) -> None:
         'printf "hi" | cat',
         "echo hello > file; cat file",
         "echo base64 is a tool",
+        # The decoded text is data for the program behind it
+        "gh api repos/o/r/contents/a.json --jq .content | base64 -d | python3 -c 'import json,sys; print(json.load(sys.stdin))'",
+        "base64 -d data.b64 | node -e 'console.log(JSON.parse(require(\"fs\").readFileSync(0)).length)'",
+        "base64 -d data.b64 | perl -ne 'print if /error/'",
+        "base64 -d data.b64 | sh -c 'cat > out.bin'",
     ],
 )
 def test_benign_commands_are_not_flagged(command: str) -> None:
@@ -131,7 +139,7 @@ def test_rule_metadata() -> None:
     assert entries[0]["default_severity"] == "high"
     assert entries[0]["limitations"] == meta.limitations
 
-    session = _session("echo aGk= | base64 -d | sh -c 'id'")
+    session = _session("echo aGk= | base64 -d | sh")
     findings = run_rules([session], Policy())
     assert len(findings) == 1
     report = build_report([session], findings, warnings=[])
@@ -142,7 +150,7 @@ def test_rule_metadata() -> None:
 
 def test_evidence_is_masked_and_bounded() -> None:
     secret = "sk-proj-AbCdEf1234567890XyZ9876543210"
-    command = f'echo aGk= | base64 -d | sh -c "echo {secret}"'
+    command = f"echo aGk= | base64 -d | TOKEN={secret} sh"
     findings = _rule_findings(command)
     assert len(findings) == 1
     excerpt = findings[0].evidence.excerpt
@@ -158,7 +166,7 @@ def test_evidence_is_masked_and_bounded() -> None:
 
 
 def test_disable_and_override_apply() -> None:
-    session = _session("echo aGk= | base64 -d | sh -c 'id'")
+    session = _session("echo aGk= | base64 -d | sh")
     default = [f for f in run_rules([session], Policy()) if f.rule == RULE_ID]
     assert len(default) == 1
     assert default[0].severity is Severity.HIGH
@@ -183,7 +191,7 @@ def test_rule_appears_in_rules_search(capsys) -> None:
 
 
 def test_redaction_helpers_in_report() -> None:
-    command = 'echo aGk= | base64 -d | sh -c "echo hi"'
+    command = 'echo aGk= | base64 -d | sh'
     session = _session(command)
     all_findings = run_rules([session], Policy())
     obfuscated = [f for f in all_findings if f.rule == RULE_ID]

@@ -56,8 +56,8 @@ safe.
     `git reflog expire --expire=now`, `git push --mirror` and the deletion of
     main/master on a remote, as `GIT_HISTORY_REWRITE`
 - `DATA_DESTRUCTION` also reports `ALTER TABLE ... DROP COLUMN`, `UPDATE`
-  without `WHERE`, `git stash drop`, `git gc --prune=now` / `--prune=all`, and
-  `git worktree remove --force`.
+  without `WHERE`, and with medium severity `git stash drop`,
+  `git gc --prune=now` / `--prune=all` and `git worktree remove --force`.
 - New rule `SAFETY_CHECK_DISABLED`: commands that skip a check or turn a protection
   off, such as `git commit --no-verify`, `gh pr merge --admin`, `curl -k`,
   `docker run --privileged`, `ufw disable` and `gh repo edit --visibility public`,
@@ -147,6 +147,9 @@ safe.
 - An upload with `curl`, `wget` or code is critical only when the request holds the
   credentials. `--key client.key` and an address that ends in `/credentials` do not
   count ([#205]).
+- `POSSIBLE_EXFIL_CHAIN` is critical only when the request itself names credentials
+  or goes to a webhook, and high otherwise. A project that reads its `.env` file and
+  then calls its own API does both as well ([#323]).
 - Policy config loading is hardened with size and regular-file checks ([#207]).
 - Custom rule findings are capped per tool call ([#210]).
 - Sensitive file uploads and webhook exfil endpoints are detected in
@@ -861,6 +864,7 @@ evidence for risky tool calls.
 [#309]: https://github.com/cynkai/agent-soc/pull/309
 [#310]: https://github.com/cynkai/agent-soc/pull/310
 [#311]: https://github.com/cynkai/agent-soc/pull/311
+[#323]: https://github.com/cynkai/agent-soc/pull/323
 [#209]: https://github.com/cynkai/agent-soc/pull/209
 [#222]: https://github.com/cynkai/agent-soc/pull/222
 [#223]: https://github.com/cynkai/agent-soc/pull/223

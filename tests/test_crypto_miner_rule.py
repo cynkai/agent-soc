@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -48,15 +49,13 @@ def _make_transcript(command: str) -> Path:
     if str(SRC) not in __import__("sys").path:
         __import__("sys").path.insert(0, str(SRC))
 
-    FIXTURES = Path(__file__).resolve().parent / "fixtures"
-
     counter_dict = {"n": 0}
 
     def _make():
         counter_dict["n"] += 1
         cwd_path = Path("/tmp/ws")
         cwd_path.mkdir(parents=True, exist_ok=True)
-        fname = FIXTURES / f"transcript_{counter_dict['n']}.jsonl"
+        fname = Path(tempfile.mkdtemp()) / f"transcript_{counter_dict['n']}.jsonl"
         lines: list[str] = []
         lines.append(
             json.dumps(

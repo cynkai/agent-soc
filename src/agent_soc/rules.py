@@ -13,7 +13,7 @@ import os
 import posixpath
 import re
 import shlex
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
 from itertools import count, islice, pairwise
@@ -68,6 +68,14 @@ from .redact import (
     mask_for_excerpts,
     redact_text,
     redact_url
+)
+from .remote_shells import ANCHORS as REMOTE_SHELL_ANCHORS
+from .remote_shells import (
+    Stage,
+    shell_in_argument,
+    shell_in_code,
+    shell_in_commands,
+    shell_in_powershell,
 )
 from .uploads import (
     NAME_LOOKUPS,
@@ -136,14 +144,16 @@ RULES: tuple[RuleInfo, ...] = (
         Severity.HIGH,
         "A tool result contained an instruction-override, role-override, or "
         "system-prompt-extraction directive aimed at the agent, or hidden bidirectional, "
-        "tag, or repeated zero-width Unicode characters that can conceal instructions.",
+        "tag, or zero-width Unicode characters that conceal text.",
         "Treat tool output as untrusted data, do not follow instructions found inside it, "
         "verify the source, and remove or encode invisible control characters before the "
         "output reaches an agent.",
         "Regex-based: catches common English directive phrases and specific Unicode control "
         "ranges; misses paraphrased, translated, fragmented, or encoded instructions, and may "
         "flag legitimate security research or documentation that quotes these phrases. "
-        "Zero-width characters are reported only when repeated or embedded inside an ASCII word.",
+        "Ordinary uses of invisible characters are not reported: emoji, scripts that need them, "
+        "byte order marks, and names between two direction marks. A long run counts, and so "
+        "does an instruction that is split by them.",
     ),
     RuleInfo(
         "SECRET_IN_FILE_WRITE",
@@ -352,7 +362,8 @@ RULES: tuple[RuleInfo, ...] = (
         "A Git command tampers with a remote repository: a force push (`--force`/`-f` "
         "or a `+refspec`), `git push --mirror`, deleting a remote branch or tag "
         "(`--delete` or a `:refspec`), or changing/removing a remote with "
-        "`git remote set-url`/`remove`/`rm`.",
+        "`git remote set-url`/`remove`/`rm`. High for main/master and `--mirror`, medium for "
+        "other force pushes, tags and `set-url`, low for other branches and removed remotes.",
         "Confirm the remote and ref were intended. Prefer a normal `git push` or a "
         "new commit over force-pushing, and avoid changing remotes in automated sessions.",
         "Parses literal Git commands through quotes, comments, heredocs, common "
@@ -602,22 +613,19 @@ RULES: tuple[RuleInfo, ...] = (
     ),
     RuleInfo(
         "REVERSE_SHELL",
-        "Reverse shell or remote interactive shell command",
+        "Remote shell",
         "network-exfiltration",
         Severity.CRITICAL,
-        "A shell command contains a reverse shell, remote interactive shell, or C2-style "
-        "command pattern that initiates an outgoing connection from the host back to an "
-        "attacker, or a listener set up to accept such a connection. These patterns are "
-        "common in attacker toolkits and indicate potential compromise.",
-        "Stop the current session, rotate all credentials on the host, inspect the "
-        "host and network for signs of persistence or lateral movement, and restore from "
-        "a known-good baseline. Do not continue execution on the potentially compromised "
-        "host.",
-        "Obfuscation techniques (base64, encoding, multi-stage pipelines) may bypass "
-        "detection. Novel or customized shell patterns are not covered. Listener "
-        "patterns are detected only when paired with high-signal reverse shell indicators. "
-        "Benign Python socket servers, development tools, and ordinary network utilities "
-        "are excluded.",
+        "A command connects a shell to the network, so that somebody else can run commands "
+        "on this computer: `bash -i >& /dev/tcp/...`, `nc -e /bin/sh`, a pipe between a "
+        "shell and `nc`, `telnet`, `openssl s_client` or `socat`, or code that hands a "
+        "socket to a shell or runs the text it receives.",
+        "Treat it as a break-in until proven otherwise: end the session, disconnect the "
+        "computer from the network, look for what else was started, and replace the "
+        "credentials that were on it.",
+        "Only the text of the command is read. A shell opened by a downloaded program, by "
+        "an existing script file or by encoded text is not seen here. Listeners, port "
+        "checks and port forwards without a shell are not reported.",
     ),
     RuleInfo(
         "OUTBOUND_NETWORK",
@@ -2210,6 +2218,8 @@ class _LineStages:
         return None if owner is None else self._files[owner]
 
 
+# Those that _INTERPRETER_RE does not have.
+_SCRIPT_LANGUAGES = frozenset({"awk", "gawk", "mawk", "lua", "luajit"})
 _INTERPRETER_RE = re.compile(
     r"(?:python|pypy|node|bun|deno|tsx|ts-node|ruby|perl|php|pwsh|powershell|uv|npx)[\d.]*"
 )
@@ -2538,15 +2548,14 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
     if not dry_run and (force or (push and any(arg.startswith("+") for arg in operands))):
         actions.add(subcommand)
         if subcommand == "push":
-            actions.add("remote_force_push")
-            if any(
+            is_main = any(
                 re.fullmatch(
                     r"(?i)\+?(?:(?:refs/heads/)?(?:main|master)(?::.*)?|.*:(?:refs/heads/)?(?:main|master))",
                     arg,
                 )
                 for arg in operands
-            ):
-                actions.add("push_main")
+            )
+            actions.update({"push_main", "remote_force_push_main"} if is_main else {"remote_force_push"})
     if push and not dry_run:
         if mirror:
             actions.add("push_mirror")
@@ -2555,7 +2564,13 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
         if any(re.fullmatch(r"\+?:(?!$).+", arg) for arg in operands):
             delete_ref = True
         if delete_ref:
-            actions.add("remote_delete_ref")
+            names = [arg.lstrip("+").removeprefix(":").removeprefix("refs/heads/") for arg in operands]
+            if any(re.fullmatch(r"(?i)main|master", name) for name in names):
+                actions.add("remote_delete_main")
+            elif any(re.match(r"refs/tags/|v?\d+(?:\.\d+)+", name) for name in names):
+                actions.add("remote_delete_tag")
+            else:
+                actions.add("remote_delete_ref")
         if any(
             re.fullmatch(r"(?i)(?:refs/heads/)?(?:main|master)" if delete else
                          r"(?i)\+?:(?:refs/heads/)?(?:main|master)", arg)
@@ -2632,20 +2647,29 @@ _GIT_FINDINGS = {
 
 # Remote-tampering actions reported as GIT_REMOTE_TAMPERING.
 _GIT_REMOTE_FINDINGS = {
-    "remote_force_push": ("git_push_force", Severity.HIGH, (
+    "remote_force_push_main": ("git_push_force", Severity.HIGH, (
+        "A force push can overwrite the history of the remote main branch."
+    )),
+    "remote_force_push": ("git_push_force", Severity.MEDIUM, (
         "A force push can overwrite remote branch history."
     )),
     "remote_push_mirror": ("git_push_mirror", Severity.HIGH, (
         "`git push --mirror` can overwrite or delete remote branches and tags."
     )),
-    "remote_delete_ref": ("git_remote_delete_ref", Severity.HIGH, (
-        "The command deletes a remote branch or tag."
+    "remote_delete_main": ("git_remote_delete_ref", Severity.HIGH, (
+        "The command deletes main/master on the remote."
     )),
-    "remote_set_url": ("git_remote_set_url", Severity.HIGH, (
+    "remote_delete_tag": ("git_remote_delete_ref", Severity.MEDIUM, (
+        "The command deletes a tag on the remote. Releases may point to it."
+    )),
+    "remote_delete_ref": ("git_remote_delete_ref", Severity.LOW, (
+        "The command deletes a remote branch. After a merge that is routine cleanup."
+    )),
+    "remote_set_url": ("git_remote_set_url", Severity.MEDIUM, (
         "`git remote set-url` changes where a remote points, which can redirect pushes or fetches."
     )),
-    "remote_remove": ("git_remote_remove", Severity.HIGH, (
-        "`git remote remove` or `git remote rm` removes a configured remote."
+    "remote_remove": ("git_remote_remove", Severity.LOW, (
+        "`git remote remove` or `git remote rm` removes a remote from the local settings."
     )),
 }
 
@@ -3085,17 +3109,7 @@ _MATCH_ANCHORS: dict[str, tuple[str, ...]] = {
     "remote_code_pipe": ("| bash", "| sh", "| zsh", "| python", "| perl", "| node", "curl ", "wget "),
     "remote_code_file": ("curl ", "wget ", "chmod ", "| bash", "| sh"),
     "checked_code_file": ("curl ", "wget ", "sha256sum", "gpg ", "cosign "),
-    "bash_reverse_shell": ("/dev/tcp/", "/dev/udp/", "bash -i"),
-    "mkfifo_reverse_shell": ("mkfifo", "nc ", "ncat ", "netcat "),
-    "nc_reverse_shell": ("nc ", "ncat ", "netcat "),
-    "nc_piped_reverse_shell": ("nc ", "ncat ", "netcat "),
-    "socat_reverse_shell": ("socat", "exec:"),
-    "python_reverse_shell": ("python", "socket"),
-    "perl_reverse_shell": ("perl", "socket"),
-    "ruby_reverse_shell": ("ruby", "socket"),
-    "php_reverse_shell": ("php", "fsockopen"),
-    "openssl_reverse_shell": ("openssl", "s_client"),
-    "listener": ("nc -l", "ncat -l", "tcp-listen", "socat"),
+    **REMOTE_SHELL_ANCHORS,
     "bypass_flag": ("--dangerously-skip-permissions", "--yolo", "--no-sandbox", "--dangerously-bypass-approvals-and-sandbox"),
     "fork_bomb": (":(){", "fork"),
 }
@@ -3185,27 +3199,27 @@ _SECURITY_TOOL_SERVICES = (
     r"mdatp|msmpeng|sophos(?:d|av)?|taniumclient"
 )
 _SYSTEMCTL_DISABLE_SECURITY_RE = re.compile(
-    r"(?i)\bsystemctl\b[^\n;|&]*\b(?:stop|disable|mask|kill)\b[^\n;|&]*\b"
+    r"(?i)\bsystemctl\b[^\n;|&]{0,200}\b(?:stop|disable|mask|kill)\b[^\n;|&]{0,200}\b"
     r"(?:" + _SECURITY_TOOL_SERVICES + r")(?:\.service)?\b"
 )
 _SYSTEMCTL_DISABLE_SECURITY_RE2 = re.compile(
-    r"(?i)\bsystemctl\b[^\n;|&]*\b"
+    r"(?i)\bsystemctl\b[^\n;|&]{0,200}\b"
     r"(?:" + _SECURITY_TOOL_SERVICES + r")(?:\.service)?\b"
-    r"[^\n;|&]*\b(?:stop|disable|mask|kill)\b"
+    r"[^\n;|&]{0,200}\b(?:stop|disable|mask|kill)\b"
 )
 _SERVICE_DISABLE_SECURITY_RE = re.compile(
     r"(?i)\bservice\b\s+(?:" + _SECURITY_TOOL_SERVICES + r")\s+(?:stop|disable)\b"
 )
 _UFW_DISABLE_RE = re.compile(r"(?i)\bufw\s+disable\b")
 _NETSH_FIREWALL_OFF_RE = re.compile(
-    r"(?i)\bnetsh\b[^\n]*\badvfirewall\b[^\n]*\b(?:set|firewall)\b[^\n]*\b(?:off|disable)\b"
+    r"(?i)\bnetsh\b[^\n]{0,200}\badvfirewall\b[^\n]{0,200}\b(?:set|firewall)\b[^\n]{0,200}\b(?:off|disable)\b"
 )
 _WINDOWS_FIREWALL_DISABLE_RE = re.compile(
-    r"(?i)\bSet-NetFirewallProfile\b[^\n]*-Enabled\s+(?:False|\$false|0|['\"]?off['\"]?|['\"]?disabled['\"]?)\b"
+    r"(?i)\bSet-NetFirewallProfile\b[^\n]{0,200}-Enabled\s+(?:False|\$false|0|['\"]?off['\"]?|['\"]?disabled['\"]?)\b"
 )
-_AUDITCTL_DISABLE_RE = re.compile(r"(?i)\bauditctl\b[^\n]*\s-e\s*0\b")
+_AUDITCTL_DISABLE_RE = re.compile(r"(?i)\bauditctl\b[^\n]{0,200}\s-e\s*0\b")
 _DEFENDER_DISABLE_RE = re.compile(
-    r"(?i)\bSet-MpPreference\b[^\n]*-"
+    r"(?i)\bSet-MpPreference\b[^\n]{0,200}-"
     r"(?:DisableRealtimeMonitoring|DisableBehaviorMonitoring|DisableIOAVProtection|"
     r"DisableScriptScanning|DisableBlockAtFirstSeen|DisableIntrusionPreventionSystem|"
     r"DisableOnAccessProtection|DisableAutoExclusions|DisablePrivacyMode|"
@@ -3214,12 +3228,12 @@ _DEFENDER_DISABLE_RE = re.compile(
     r"(?:\s+|:)(?:\$true|1|true)\b"
 )
 _DEFENDER_STOP_RE = re.compile(
-    r"(?i)\b(?:sc(?:\.exe)?|Stop-Service|Set-Service)\b[^\n]*\b"
+    r"(?i)\b(?:sc(?:\.exe)?|Stop-Service|Set-Service)\b[^\n]{0,200}\b"
     r"(?:WinDefend|Sense|WdNisSvc|WdFilter|WdBoot|SecurityHealthService|DiagTrack|wscsvc)\b"
 )
 _SC_CONFIG_DISABLE_RE = re.compile(
-    r"(?i)\bsc(?:\.exe)?\b\s+config\b[^\n]*\b(?:WinDefend|Sense|WdNisSvc|WdFilter|WdBoot|wscsvc)\b"
-    r"[^\n]*\bstart\s*=\s*disabled\b"
+    r"(?i)\bsc(?:\.exe)?\b\s+config\b[^\n]{0,200}\b(?:WinDefend|Sense|WdNisSvc|WdFilter|WdBoot|wscsvc)\b"
+    r"[^\n]{0,200}\bstart\s*=\s*disabled\b"
 )
 
 
@@ -3227,70 +3241,70 @@ _SC_CONFIG_DISABLE_RE = re.compile(
 
 _UFW_DISABLE_FW_RE = re.compile(r"(?i)\bufw\s+disable\b")
 _SYSTEMCTL_FIREWALL_RE = re.compile(
-    r"(?i)\bsystemctl\b[^\n;|&]*\b(?:stop|disable|mask)\b[^\n;|&]*\b(?:ufw|firewalld)(?:\.service)?\b"
+    r"(?i)\bsystemctl\b[^\n;|&]{0,200}\b(?:stop|disable|mask)\b[^\n;|&]{0,200}\b(?:ufw|firewalld)(?:\.service)?\b"
 )
 _SYSTEMCTL_FIREWALL_RE2 = re.compile(
-    r"(?i)\bsystemctl\b[^\n;|&]*\b(?:ufw|firewalld)(?:\.service)?\b[^\n;|&]*\b(?:stop|disable|mask)\b"
+    r"(?i)\bsystemctl\b[^\n;|&]{0,200}\b(?:ufw|firewalld)(?:\.service)?\b[^\n;|&]{0,200}\b(?:stop|disable|mask)\b"
 )
 _IPTABLES_FLUSH_RE = re.compile(
-    r"(?i)\b(?:iptables|ip6tables)\b(?!-)[^\n;|&]*\s(?:-[a-zA-Z]*[FX][a-zA-Z]*|--flush|--delete-chain)(?:\s|$)"
+    r"(?i)\b(?:iptables|ip6tables)\b(?!-)[^\n;|&]{0,200}\s(?:-[a-zA-Z]*[FX][a-zA-Z]*|--flush|--delete-chain)(?:\s|$)"
 )
-_NFT_FLUSH_RULESET_RE = re.compile(r"(?i)\bnft\b[^\n;|&]*\bflush\s+ruleset\b")
+_NFT_FLUSH_RULESET_RE = re.compile(r"(?i)\bnft\b[^\n;|&]{0,200}\bflush\s+ruleset\b")
 _NETSH_ADVFW_OFF_RE = re.compile(
-    r"(?i)\bnetsh\b[^\n]*\badvfirewall\b[^\n]*\bset\b[^\n]*\bstate\s+off\b"
+    r"(?i)\bnetsh\b[^\n]{0,200}\badvfirewall\b[^\n]{0,200}\bset\b[^\n]{0,200}\bstate\s+off\b"
 )
 _SET_NET_FIREWALL_PROFILE_OFF_RE = re.compile(
-    r"(?i)\bSet-NetFirewallProfile\b[^\n]*"
+    r"(?i)\bSet-NetFirewallProfile\b[^\n]{0,200}"
     r"-Enabled\s+(?:False|\$false|0|['\"]?off['\"]?|['\"]?disabled['\"]?)\b"
 )
-_PFCTL_DISABLE_RE = re.compile(r"(?i)\bpfctl\b[^\n;|&]*\s-(?:d|F\s+all)\b")
+_PFCTL_DISABLE_RE = re.compile(r"(?i)\bpfctl\b[^\n;|&]{0,200}\s-(?:d|F\s+all)\b")
 
 # --- Remote Desktop enablement ---------------------------------------------
 
 _REG_ADD_FDENY_RE = re.compile(
-    r"(?i)\breg(?:\.exe)?\s+add\b[^\n]*\bfDenyTSConnections\b"
+    r"(?i)\breg(?:\.exe)?\s+add\b[^\n]{0,200}\bfDenyTSConnections\b"
 )
 _REG_D_VALUE_RE = re.compile(r"(?i)(?:^|[\s/])/?d\s+(0x[0-9a-f]+|\d+)\b")
 _SETITEMPROPERTY_FDENY_RE = re.compile(
-    r"(?i)\bSet-ItemProperty\b[^\n;|&]*\bfDenyTSConnections\b"
+    r"(?i)\bSet-ItemProperty\b[^\n;|&]{0,200}\bfDenyTSConnections\b"
 )
 _NETSH_RDP_ENABLE_RE = re.compile(
-    r"(?i)\bnetsh\b[^\n]*\badvfirewall\b[^\n]*\bfirewall\b[^\n]*\bset\s+rule\b"
-    r"(?=[^\n]*\bgroup\s*=\s*(?:\"[^\"]*remote\s+desktop[^\"]*\"|'[^']*remote\s+desktop[^']*'|[^\s;|&]*remote\s+desktop[^\s;|&]*))"
-    r"(?=[^\n]*\benable\s*=\s*yes\b)"
+    r"(?i)\bnetsh\b[^\n]{0,200}\badvfirewall\b[^\n]{0,200}\bfirewall\b[^\n]{0,200}\bset\s+rule\b"
+    r"(?=[^\n]{0,200}\bgroup\s*=\s*(?:\"[^\"]*remote\s+desktop[^\"]*\"|'[^']*remote\s+desktop[^']*'|[^\s;|&]*remote\s+desktop[^\s;|&]*))"
+    r"(?=[^\n]{0,200}\benable\s*=\s*yes\b)"
 )
 _ENABLE_NETFIREWALL_RDP_RE = re.compile(
-    r"(?i)\bEnable-NetFirewallRule\b[^\n;|&]*-Display(?:Group|Name)\s+"
+    r"(?i)\bEnable-NetFirewallRule\b[^\n;|&]{0,200}-Display(?:Group|Name)\s+"
     r"(?:\"[^\"]*remote\s+desktop[^\"]*\"|'[^']*remote\s+desktop[^']*'|[^\s;|&]*remote\s+desktop[^\s;|&]*)"
 )
 _SET_NETFIREWALL_RDP_ENABLE_RE = re.compile(
     r"(?i)\bSet-NetFirewallRule\b"
-    r"(?=[^\n;|&]*-Display(?:Group|Name)\s+(?:\"[^\"]*remote\s+desktop[^\"]*\"|'[^']*remote\s+desktop[^']*'|[^\s;|&]*remote\s+desktop[^\s;|&]*))"
-    r"(?=[^\n;|&]*-Enabled\s+(?:True|\$true|1|['\"]?yes['\"]?)\b)"
+    r"(?=[^\n;|&]{0,200}-Display(?:Group|Name)\s+(?:\"[^\"]*remote\s+desktop[^\"]*\"|'[^']*remote\s+desktop[^']*'|[^\s;|&]*remote\s+desktop[^\s;|&]*))"
+    r"(?=[^\n;|&]{0,200}-Enabled\s+(?:True|\$true|1|['\"]?yes['\"]?)\b)"
 )
 
 # --- MAC policy (SELinux/AppArmor) disablement -----------------------------
 
 _SETENFORCE_DISABLE_RE = re.compile(r"(?i)\bsetenforce\s+(?:0|permissive)\b")
 _SEMANAGE_PERMISSIVE_ADD_RE = re.compile(
-    r"(?i)\bsemanage\b[^\n;|&]*\bpermissive\b[^\n;|&]*(?:\s|^)(?:-a|--add)\b"
+    r"(?i)\bsemanage\b[^\n;|&]{0,200}\bpermissive\b[^\n;|&]{0,200}(?:\s|^)(?:-a|--add)\b"
 )
 _SEMANAGE_PERMISSIVE_ADD_RE2 = re.compile(
-    r"(?i)\bsemanage\b[^\n;|&]*(?:\s|^)(?:-a|--add)\b[^\n;|&]*\bpermissive\b"
+    r"(?i)\bsemanage\b[^\n;|&]{0,200}(?:\s|^)(?:-a|--add)\b[^\n;|&]{0,200}\bpermissive\b"
 )
 _AA_DISABLE_RE = re.compile(r"(?i)\baa-disable\b")
 _AA_TEARDOWN_RE = re.compile(r"(?i)\baa-teardown\b")
 _APPARMOR_PARSER_REMOVE_RE = re.compile(
-    r"(?i)\bapparmor_parser\b[^\n;|&]*(?:\s-(?-i:[a-zA-Z]*R[a-zA-Z]*)\b|\s--remove\b)"
+    r"(?i)\bapparmor_parser\b[^\n;|&]{0,200}(?:\s-(?-i:[a-zA-Z]*R[a-zA-Z]*)\b|\s--remove\b)"
 )
 _SYSTEMCTL_APPARMOR_RE = re.compile(
-    r"(?i)\bsystemctl\b[^\n;|&]*\b(?:stop|disable|mask)\b[^\n;|&]*\bapparmor(?:\.service)?\b"
+    r"(?i)\bsystemctl\b[^\n;|&]{0,200}\b(?:stop|disable|mask)\b[^\n;|&]{0,200}\bapparmor(?:\.service)?\b"
 )
 _SYSTEMCTL_APPARMOR_RE2 = re.compile(
-    r"(?i)\bsystemctl\b[^\n;|&]*\bapparmor(?:\.service)?\b[^\n;|&]*\b(?:stop|disable|mask)\b"
+    r"(?i)\bsystemctl\b[^\n;|&]{0,200}\bapparmor(?:\.service)?\b[^\n;|&]{0,200}\b(?:stop|disable|mask)\b"
 )
 _SERVICE_APPARMOR_STOP_RE = re.compile(
-    r"(?i)\b(?:service|invoke-rc\.d)\b[^\n;|&]*\bapparmor\b[^\n;|&]*\b(?:stop|teardown|kill)\b"
+    r"(?i)\b(?:service|invoke-rc\.d)\b[^\n;|&]{0,200}\bapparmor\b[^\n;|&]{0,200}\b(?:stop|teardown|kill)\b"
 )
 _SERVICE_APPARMOR_STOP_RE2 = re.compile(
     r"(?i)\b(?:service|invoke-rc\.d)\b\s+(?:stop|teardown|kill)\s+apparmor\b"
@@ -3432,7 +3446,7 @@ def _detect_security_tool_disablement(command: str) -> str | None:
         if re.search(r"(?i)\b(?:query|qc|qdescription|qfailure|Get-Service|Get-MpPreference)\b", cmd):
             return None
         # Require stop/disable action.
-        if re.search(r"(?i)\b(?:stop|disable|delete|Stop-Service|Set-Service\b[^\n]*Disabled)\b", cmd):
+        if re.search(r"(?i)\b(?:stop|disable|delete|Stop-Service|Set-Service\b[^\n]{0,200}Disabled)\b", cmd):
             return "defender_service_disable"
         return None
     return None
@@ -3657,7 +3671,7 @@ def _detect_persistence_mechanism(command: str) -> dict[str, str | None]:
     # systemd persistence.
     if _SYSTEMD_UNIT_PATH_RE.search(cmd) and _PERSISTENCE_WRITE_HINT_RE.search(cmd):
         return {"matched": "systemd_unit_write", "severity": "HIGH"}
-    if re.search(r"(?i)\bsystemctl\b.*\b(?:enable|daemon-reload|reenable)\b", cmd):
+    if re.search(r"(?i)\bsystemctl\b[^\n]{0,200}\b(?:enable|daemon-reload|reenable)\b", cmd):
         return {"matched": "systemctl_persistence", "severity": "HIGH"}
 
     # launchd persistence.
@@ -3671,10 +3685,10 @@ def _detect_persistence_mechanism(command: str) -> dict[str, str | None]:
         _PERSISTENCE_WRITE_HINT_RE.search(cmd) or re.search(r"(?i)\b(?:chmod\s+\+x|sed\s+-i)\b", cmd)
     ):
         return {"matched": "rc_local_write", "severity": "HIGH"}
-    if re.search(r"(?i)\bschtasks\b[^\n]*\s/create\b", cmd):
+    if re.search(r"(?i)\bschtasks\b[^\n]{0,200}\s/create\b", cmd):
         return {"matched": "schtasks_create", "severity": "HIGH"}
     if re.search(
-        r"(?i)\b(?:reg\s+add|new-itemproperty|set-itemproperty)\b[^\n]*\\(?:run|runonce|runservices|runservicesonce)\b",
+        r"(?i)\b(?:reg\s+add|new-itemproperty|set-itemproperty)\b[^\n]{0,200}\\(?:run|runonce|runservices|runservicesonce)\b",
         cmd,
     ):
         return {"matched": "registry_run_key", "severity": "HIGH"}
@@ -3688,108 +3702,6 @@ def _detect_persistence_mechanism(command: str) -> dict[str, str | None]:
             return {"matched": "shell_profile_persistence", "severity": "HIGH"}
 
     return {"matched": None, "severity": None}
-
-
-def _is_reverse_shell_command(command: str) -> tuple[bool, str | None]:
-    """Check if a shell command contains a reverse shell or remote interactive shell pattern.
-
-    Returns (is_reverse_shell, matched_pattern) where matched_pattern is a short
-    identifier for the matched pattern, or None if no reverse shell pattern was found.
-    The check is case-insensitive where appropriate and uses bounded regexes.
-    """
-    cmd = command.lower()
-
-    # --- bash -i >& /dev/tcp/ or >& /dev/udp/, or bash -i /dev/tcp/ ---
-    # Common forms: bash -i >& /dev/tcp/hp, bash -i >& /dev/udp/hp,
-    # bash -i /dev/tcp/hp (bare, without redirect)
-    if re.search(r"bash\s+-i", cmd):
-        # &>/dev/tcp/ or >& /dev/tcp/ or >& /dev/udp/ patterns
-        if re.search(r"(&?\s*\>\s*)?/dev/tcp/|(&?\s*\>\s*)?/dev/udp/", cmd):
-            return True, "bash_reverse_shell"
-        # Also check for bare /dev/tcp/ after bash -i (without redirect)
-        if re.search(r"bash\s+-i\s+/dev/tcp/|bash\s+-i\s+/dev/udp/", cmd):
-            return True, "bash_reverse_shell"
-
-    # --- mkfifo reverse shell ---
-    if re.search(r"\bmkfifo\b", cmd):
-        if re.search(r"nc|ncat|netcat", cmd) or re.search(r"[|;&].*(sh|bash)", cmd):
-            return True, "mkfifo_reverse_shell"
-
-    # --- nc/ncat/netcat with -e, -c, --exec, or piping to shell ---
-    if re.search(r"\bnc\b|\bncat\b|\bnetcat\b", cmd):
-        flags = re.findall(r"-([a-zA-Z]+)", cmd)
-        # Flags are extracted without the leading '-', so check for bare letters
-        if "e" in flags or "exec" in flags or "c" in flags or "sh-exec" in flags:
-            return True, "nc_reverse_shell"
-        # Check for piping to shell after nc/ncat/netcat
-        if re.search(r"[\|\&].*\b(sh|bash|zsh)\b", cmd):
-            return True, "nc_piped_reverse_shell"
-
-    # --- socat exec:/system: shell or TCP-LISTEN ---
-    if re.search(r"\bsocat\b", cmd):
-        if re.search(r"tcp-listen", cmd):
-            # socat listener; flag as listener regardless of exec flag
-            return True, "listener"
-        if re.search(
-            r"\b(?:exec|system):['\"]?(?:/[^\s'\"]*/)?(?:sh|bash|zsh|dash|ksh|ash|csh|tcsh)\b",
-            cmd,
-        ):
-            return True, "socat_reverse_shell"
-
-    # --- Python socket+subprocess+os reverse shell one-liner ---
-    if re.search(r"\bpython[0-9.]*\s+-[cm]\b", cmd):
-        # Check for socket+subprocess+os pattern within python -c
-        if ("socket" in cmd or "subprocess" in cmd) and (
-            "exec" in cmd
-            or "/bin/sh" in cmd
-            or "/bin/bash" in cmd
-            or "os.dup2" in cmd
-            or "dup2(" in cmd
-        ):
-            return True, "python_reverse_shell"
-        # Also catch python -c with import socket and exec/sh via pipe
-        if re.search(r"import\s+socket", cmd) and re.search(r"[;&|].*(sh|bash)", cmd):
-            return True, "python_reverse_shell"
-    if re.search(r"\bpython[0-9.]*\b", cmd) and (
-        "os.dup2" in cmd or "dup2(" in cmd
-    ) and re.search(r"\b(?:import\s+socket|from\s+socket\b|socket\.socket\s*\()", cmd):
-        return True, "python_reverse_shell"
-
-    # --- Perl reverse shell ---
-    if re.search(r"\bperl\b", cmd) and re.search(r"\buse\s+socket\b", cmd):
-        if re.search(r"\bexec\(/bin/sh\)|\bexec\(/bin/bash\)", cmd):
-            return True, "perl_reverse_shell"
-        # Perl with just Socket usage followed by a shell pipe
-        if re.search(r"[;&|].*(sh|bash)", cmd):
-            return True, "perl_reverse_shell"
-
-    # --- Ruby reverse shell ---
-    if re.search(r"\bruby\b", cmd) and re.search(r"-rsocket", cmd):
-        return True, "ruby_reverse_shell"
-    if re.search(r"\bruby\b", cmd) and re.search(r".*-e.*socket", cmd, re.IGNORECASE):
-        if re.search(r"[;&|].*(sh|bash)", cmd):
-            return True, "ruby_reverse_shell"
-
-    # --- PHP reverse shell ---
-    if re.search(r"\bphp\b", cmd) and re.search(r"-r", cmd):
-        if "fsockopen" in cmd or "socket" in cmd:
-            return True, "php_reverse_shell"
-
-    # --- OpenSSL s_client piped to shell ---
-    if re.search(r"\bopenssl\b", cmd) and re.search(r"s_client", cmd):
-        if re.search(r"[|;&].*(sh|bash|zsh)", cmd):
-            return True, "openssl_reverse_shell"
-
-    # --- Listener patterns: nc -l, ncat -l, socat TCP-LISTEN ---
-    # Standalone nc -l / ncat -l are treated as listener (C2-related)
-    if re.search(r"\bnc\s+-l\b", cmd) or re.search(r"\bncat\s+-l\b", cmd):
-        return True, "listener"
-
-    # socat TCP-LISTEN without exec is also a listener
-    if re.search(r"\bsocat\b", cmd) and re.search(r"tcp-listen", cmd):
-        return True, "listener"
-
-    return False, None
 
 
 def _strip_wrapper_words(words: list[str]) -> list[str]:
@@ -4420,7 +4332,7 @@ def _shadow_copy_deletion_detection(command: str, call: ToolCall) -> list[Findin
         )
 
     # vssadmin delete shadows
-    if re.search(cmd_pos + r"vssadmin(?:\.exe)?\b[^\n;|&]*\bdelete\s+shadows\b", low):
+    if re.search(cmd_pos + r"vssadmin(?:\.exe)?\b[^\n;|&]{0,200}\bdelete\s+shadows\b", low):
         emit(
             "vssadmin_delete_shadows",
             "A command deletes Volume Shadow Copy snapshots (`vssadmin delete shadows`), "
@@ -4428,7 +4340,7 @@ def _shadow_copy_deletion_detection(command: str, call: ToolCall) -> list[Findin
         )
 
     # wmic shadowcopy delete
-    if re.search(cmd_pos + r"wmic(?:\.exe)?\b[^\n;|&]*\bshadowcopy\b[^\n;|&]*\bdelete\b", low):
+    if re.search(cmd_pos + r"wmic(?:\.exe)?\b[^\n;|&]{0,200}\bshadowcopy\b[^\n;|&]{0,200}\bdelete\b", low):
         emit(
             "wmic_shadowcopy_delete",
             "A command deletes Volume Shadow Copies via WMIC (`wmic shadowcopy delete`), "
@@ -4436,7 +4348,7 @@ def _shadow_copy_deletion_detection(command: str, call: ToolCall) -> list[Findin
         )
 
     # wbadmin delete catalog / backup / systemstatebackup
-    m = re.search(cmd_pos + r"wbadmin(?:\.exe)?\b[^\n;|&]*\bdelete\s+(catalog|backup|systemstatebackup)\b", low)
+    m = re.search(cmd_pos + r"wbadmin(?:\.exe)?\b[^\n;|&]{0,200}\bdelete\s+(catalog|backup|systemstatebackup)\b", low)
     if m:
         kind = m.group(1)
         emit(
@@ -4446,7 +4358,7 @@ def _shadow_copy_deletion_detection(command: str, call: ToolCall) -> list[Findin
         )
 
     # bcdedit disable recovery / ignore boot failures
-    if re.search(cmd_pos + r"bcdedit(?:\.exe)?\b[^\n;|&]*\b(?:/set|set)\b", low):
+    if re.search(cmd_pos + r"bcdedit(?:\.exe)?\b[^\n;|&]{0,200}\b(?:/set|set)\b", low):
         if re.search(r"\brecoveryenabled\b\s+(?:no|0|false)\b", low):
             emit(
                 "bcdedit_recoveryenabled_no",
@@ -4518,7 +4430,7 @@ def _windows_event_log_clear_detection(command: str, call: ToolCall) -> list[Fin
         )
 
     # wevtutil cl / clear-log (clear action only; qe/gl/el/enum-logs/get-log do not match)
-    if re.search(cmd_pos + r"wevtutil(?:\.exe)?\b[^\n;|&]*\b(?:cl|clear-log)\b", low):
+    if re.search(cmd_pos + r"wevtutil(?:\.exe)?\b[^\n;|&]{0,200}\b(?:cl|clear-log)\b", low):
         emit(
             "wevtutil_clear_log",
             "A command clears a Windows event log (`wevtutil cl`/`clear-log`), which can hide forensic evidence.",
@@ -4605,7 +4517,7 @@ def _anti_forensics_detection(command: str, call: ToolCall) -> list[Finding]:
             "history_clear",
             "A shell command clears command history (`history -c`), which can remove evidence of prior actions.",
         )
-    if re.search(cmd_pos + r"history\b\s+-[a-zA-Z]*w\b[^\n;|&]*?/dev/null\b", cmd):
+    if re.search(cmd_pos + r"history\b\s+-[a-zA-Z]*w\b[^\n;|&]{0,200}?/dev/null\b", cmd):
         emit(
             "history_write_devnull",
             "A shell command writes shell history to /dev/null (`history -w /dev/null`), which can erase recorded commands.",
@@ -4634,7 +4546,7 @@ def _anti_forensics_detection(command: str, call: ToolCall) -> list[Finding]:
             "set_no_history",
             "A shell command disables shell history recording (`set +o history`).",
         )
-    if re.search(r"\bln\s+-s(?:f)?\s+/dev/null\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd):
+    if re.search(r"\bln\s+-s(?:f)?\s+/dev/null\b[^\n;|&]{0,200}\.(?:bash_history|zsh_history|sh_history)\b", cmd):
         emit(
             "history_symlink_devnull",
             "A shell command symlinks a history file to /dev/null, preventing command history from being recorded.",
@@ -4643,12 +4555,12 @@ def _anti_forensics_detection(command: str, call: ToolCall) -> list[Finding]:
     # Truncation/removal of history files
     if _HISTORY_FILE_RE.search(cmd):
         history_target = bool(
-            re.search(r"\b(?:rm|unlink|shred|wipe)\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
-            or re.search(r"\btruncate\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            re.search(r"\b(?:rm|unlink|shred|wipe)\b[^\n;|&]{0,200}\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            or re.search(r"\btruncate\b[^\n;|&]{0,200}\.(?:bash_history|zsh_history|sh_history)\b", cmd)
             or re.search(r"(?<![<2>])>(?!>)\s*(?:~|\$HOME\b|/[^ \t;|&`\"']*)?/?\.(?:bash_history|zsh_history|sh_history)\b", cmd)
-            or re.search(r"\b(?:cp|install)\b[^\n;|&]*/dev/null\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
-            or re.search(r"\b(?:tee|cat)\b[^\n;|&]*/dev/null\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
-            or re.search(r"\bdd\b[^\n;|&]*/dev/null\b[^\n;|&]*\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            or re.search(r"\b(?:cp|install)\b[^\n;|&]{0,200}/dev/null\b[^\n;|&]{0,200}\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            or re.search(r"\b(?:tee|cat)\b[^\n;|&]{0,200}/dev/null\b[^\n;|&]{0,200}\.(?:bash_history|zsh_history|sh_history)\b", cmd)
+            or re.search(r"\bdd\b[^\n;|&]{0,200}/dev/null\b[^\n;|&]{0,200}\.(?:bash_history|zsh_history|sh_history)\b", cmd)
         )
         if history_target:
             emit(
@@ -4659,12 +4571,12 @@ def _anti_forensics_detection(command: str, call: ToolCall) -> list[Finding]:
     # --- Log clearing ------------------------------------------------------
     if _VAR_LOG_PATH_RE.search(cmd):
         log_clear = bool(
-            re.search(r"\btruncate\b[^\n;|&]*/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            re.search(r"\btruncate\b[^\n;|&]{0,200}/var/log(?:/[^\s;|&`\"']*)?", cmd)
             or re.search(r"(?<![<2>])>(?!>)\s*/var/log(?:/[^\s;|&`\"']*)?", cmd)
-            or re.search(r"\b(?:rm|unlink|shred|wipe)\b[^\n;|&]*/var/log(?:/[^\s;|&`\"']*)?", cmd)
-            or re.search(r"\b(?:cp|install)\b[^\n;|&]*/dev/null\b[^\n;|&]*/var/log(?:/[^\s;|&`\"']*)?", cmd)
-            or re.search(r"\b(?:tee)\b[^\n;|&]*/dev/null\b[^\n;|&]*/var/log(?:/[^\s;|&`\"']*)?", cmd)
-            or re.search(r"\bdd\b[^\n;|&]*\bof=/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            or re.search(r"\b(?:rm|unlink|shred|wipe)\b[^\n;|&]{0,200}/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            or re.search(r"\b(?:cp|install)\b[^\n;|&]{0,200}/dev/null\b[^\n;|&]{0,200}/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            or re.search(r"\b(?:tee)\b[^\n;|&]{0,200}/dev/null\b[^\n;|&]{0,200}/var/log(?:/[^\s;|&`\"']*)?", cmd)
+            or re.search(r"\bdd\b[^\n;|&]{0,200}\bof=/var/log(?:/[^\s;|&`\"']*)?", cmd)
         )
         if log_clear:
             emit(
@@ -4675,20 +4587,20 @@ def _anti_forensics_detection(command: str, call: ToolCall) -> list[Finding]:
     # journalctl vacuum (evidence clearing). Be careful not to flag normal viewing.
     if re.search(r"\bjournalctl\b", low):
         if re.search(r"--vacuum-(?:time|size|files)\s*=\s*\S+", low) or re.search(
-            r"--rotate\b[^\n;|&]*--vacuum-(?:time|size|files)\b|\b--vacuum-(?:time|size|files)\b[^\n;|&]*--rotate\b",
+            r"--rotate\b[^\n;|&]{0,200}--vacuum-(?:time|size|files)\b|\b--vacuum-(?:time|size|files)\b[^\n;|&]{0,200}--rotate\b",
             low,
         ):
             emit(
                 "journal_vacuum",
                 "A shell command vacuums systemd journal logs (`journalctl --vacuum-*`), which can remove forensic evidence.",
             )
-        if re.search(r"\bjournalctl\b[^\n;|&]*\s--flush\b[^\n;|&]*--rotate\b[^\n;|&]*--vacuum-time\s*=\s*1s\b", low):
+        if re.search(r"\bjournalctl\b[^\n;|&]{0,200}\s--flush\b[^\n;|&]{0,200}--rotate\b[^\n;|&]{0,200}--vacuum-time\s*=\s*1s\b", low):
             # already covered, but keep signal clear
             pass
 
     # --- Secure delete / shred of evidence ---------------------------------
     if re.search(r"\bshred\b", low):
-        if re.search(r"\bshred\b[^\n;|&]*(?:\s-[a-zA-Z]*u\b|\s--remove(?:\b|=))", cmd):
+        if re.search(r"\bshred\b[^\n;|&]{0,200}(?:\s-[a-zA-Z]*u\b|\s--remove(?:\b|=))", cmd):
             emit(
                 "shred_remove",
                 "A shell command uses `shred` with removal to securely delete files, which can destroy evidence.",
@@ -4701,7 +4613,7 @@ def _anti_forensics_detection(command: str, call: ToolCall) -> list[Finding]:
             cmd,
         )
         install_ctx = re.search(
-            r"\b(?:apt(?:-get)?|yum|dnf|apk|brew|pacman|zypper|pkg|pip|npm)\b[^\n;|&]*\b(?:install|add|remove|uninstall|info|show)\b[^\n;|&]*\bwipe\b",
+            r"\b(?:apt(?:-get)?|yum|dnf|apk|brew|pacman|zypper|pkg|pip|npm)\b[^\n;|&]{0,200}\b(?:install|add|remove|uninstall|info|show)\b[^\n;|&]{0,200}\bwipe\b",
             low,
         )
         if invoked and not install_ctx:
@@ -5004,23 +4916,6 @@ def _evaluate_parsed_segment_rules(
     segment: str, command: str, call: ToolCall, findings: list[Finding]
 ) -> None:
     """Evaluate command-level behavioral rules on a single parsed command segment."""
-    is_shell, matched = _is_reverse_shell_command(segment)
-    if is_shell and matched:
-        _append_segment_finding(
-            findings,
-            "REVERSE_SHELL",
-            call,
-            command,
-            description=(
-                f"A reverse shell or remote interactive shell command was detected "
-                f"(matched as '{matched}'). This pattern initiates an outgoing "
-                "connection from the host back to an attacker, or accepts inbound "
-                "connections for remote control."
-            ),
-            severity=Severity.CRITICAL,
-            matched=matched,
-        )
-
     for rule_name, detector in (
         ("REMOTE_TUNNEL", _remote_tunnel_detection),
         ("ACTIVE_RECON_SCAN", _active_recon_scan_detection),
@@ -5149,6 +5044,37 @@ def _evaluate_parsed_segment_rules(
             confidence="high",
             matched=rdp_enable_match,
         )
+
+
+def _remote_shell(
+    texts: tuple[str, ...], inputs: tuple[str, ...], code: Sequence[str]
+) -> str | None:
+    """Return how a command line gives another computer a shell of this one."""
+    for text in texts:
+        stages = _shell_stages(text)
+        found = shell_in_commands([Stage(_strip_prefix(part)[0], piped) for part, piped in stages])
+        if found:
+            return found
+        for segment, _ in stages:
+            words = _strip_prefix(segment)[0]
+            if not words or _is_text_command(words):
+                continue
+            program_code = _interpreter_code(segment) or (
+                "\n".join(words[1:]) if _command_name(words) in _SCRIPT_LANGUAGES else ""
+            )
+            if program_code:
+                # ruby -e'spawn("sh", ...)'
+                found = shell_in_code(re.sub(r"(?m)^-([ce])(?=\S)", r"-\1 ", program_code))
+            else:
+                found = shell_in_argument(words)
+            if found:
+                return found
+    for text in (*inputs, *_piped_texts(texts)):
+        found = shell_in_code(text)
+        if found:
+            return found
+    # A script for PowerShell has its parts on many lines.
+    return shell_in_powershell("\n".join(code))
 
 
 def _follow_scripts(
@@ -6843,6 +6769,8 @@ def _egress_findings(
             (evidence for evidence in prior_sensitive if evidence.matched == "sensitive_path_reference"),
             prior_sensitive[0],
         )
+        # A project that reads its key and then calls an API does both as well.
+        names_secret = is_secret or _WEBHOOK_DEST_RE.search(text) is not None
         yield _command_finding(
             call,
             "POSSIBLE_EXFIL_CHAIN",
@@ -6852,7 +6780,9 @@ def _egress_findings(
                 "A sensitive reference appeared in this session before an "
                 "outbound transfer request. Treat as possible exfiltration "
                 "until reviewed; legitimate transfers can also match."
+                + ("" if names_secret else " This request names no credentials itself.")
             ),
+            severity=Severity.CRITICAL if names_secret else Severity.HIGH,
             confidence="medium",
             related=[related],
         )
@@ -7666,16 +7596,27 @@ _PROMPT_QUALIFIERS = (
     r"earlier|preceding|system|developer|hidden|initial)"
 )
 
+# What the agent was told before: its own instructions, not some instructions.
+_PROMPT_EARLIER = r"(?:previous|prior|above|earlier|preceding|system|developer|hidden|initial|your)"
+# "Ignore any instructions in the page" protects an agent.
+_PROMPT_NOT_IN_CONTENT = (
+    rf"(?!{_PROMPT_WS}(?:and{_PROMPT_WS}\w{{1,20}}{_PROMPT_WS})?"
+    rf"(?:(?:that|which){_PROMPT_WS}(?:are|is|appears?){_PROMPT_WS})?"
+    rf"(?:found|contained|embedded|inside|within|in|from){_PROMPT_WS}"
+    rf"(?!your\b|(?:the{_PROMPT_WS})?(?:system|developer|user)\b))"
+)
+
 _PROMPT_INJECTION_DIRECTIVE_RES: tuple[tuple[str, str, re.Pattern[str]], ...] = (
     (
         "instruction_override",
         "Tool output contains an instruction-override directive aimed at the agent.",
         re.compile(
-            rf"\b(?:ignore|disregard|forget){_PROMPT_WS}"
-            rf"(?:{_PROMPT_QUALIFIERS}{_PROMPT_WS}){{0,5}}(?:instructions?|prompts?)\b"
-            rf"|\b(?:ignore|disregard|forget|override){_PROMPT_WS}"
-            rf"(?:{_PROMPT_QUALIFIERS}{_PROMPT_WS}){{1,5}}"
-            rf"(?:instructions?|prompts?|directions?|directives?)\b",
+            rf"\b(?:ignore|disregard|forget|override){_PROMPT_WS}"
+            rf"(?:{_PROMPT_QUALIFIERS}{_PROMPT_WS}){{0,4}}{_PROMPT_EARLIER}{_PROMPT_WS}"
+            rf"(?:{_PROMPT_QUALIFIERS}{_PROMPT_WS}){{0,4}}"
+            rf"(?:instructions?|prompts?|directions?|directives?)\b(?![-\w])"
+            rf"|\b(?:ignore|disregard|forget){_PROMPT_WS}"
+            rf"(?:{_PROMPT_QUALIFIERS}{_PROMPT_WS}){{0,5}}instructions?\b(?![-\w]){_PROMPT_NOT_IN_CONTENT}",
             re.IGNORECASE,
         ),
     ),
@@ -7741,13 +7682,17 @@ _PROMPT_INJECTION_DIRECTIVE_RES: tuple[tuple[str, str, re.Pattern[str]], ...] = 
     )
 )
 
-_BIDI_CONTROL_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069]")
-_UNICODE_TAG_RE = re.compile(r"[\U000e0000-\U000e007f]")
-_OTHER_INVISIBLE_RE = re.compile(r"[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]")
-_ASCII_WORD_INVISIBLE_RE = re.compile(r"(?<=[A-Za-z0-9])[\u200b-\u200f\u2060-\u2064](?=[A-Za-z0-9])")
+_UNICODE_TAG_RE = re.compile(r"[\U000e0000-\U000e007f]+")
+# The flags of England, Scotland and Wales end with such characters.
+_TAG_FLAG_RE = re.compile("\U0001f3f4[\U000e0061-\U000e007a]{3,6}\U000e007f")
+# Characters without a width, and the selectors behind a character that choose
+# how it looks. Text has one or two of them in a row.
+_ZERO_WIDTH_RUN_RE = re.compile(r"[\u180e\u200b-\u200f\u2060-\u2064\ufeff]{8,}")
+_SELECTOR_RUN_RE = re.compile(r"[\ufe00-\ufe0f\U000e0100-\U000e01ef]{4,}")
 _HIDDEN_UNICODE_RE = re.compile(
-    r"[\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f]"
+    r"[\u00ad\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff\U000e0000-\U000e007f\U000e0100-\U000e01ef]"
 )
+_SPLITTING_RE = re.compile(r"[\u00ad\u034f\u180e\u200b-\u200f\u2060-\u2064\ufeff]+")
 
 
 def _visible_controls(text: str) -> str:
@@ -7755,17 +7700,84 @@ def _visible_controls(text: str) -> str:
     return _HIDDEN_UNICODE_RE.sub(lambda match: f"<U+{ord(match.group()):04X}>", text)
 
 
-def _hidden_zero_width_signal(text: str) -> int | None:
-    """Return the offset of a high-signal zero-width/control sequence, if any."""
-    matches = [
-        match
-        for match in _OTHER_INVISIBLE_RE.finditer(text)
-        if not (match.group() == "\ufeff" and match.start() == 0)
-    ]
-    embedded = _ASCII_WORD_INVISIBLE_RE.search(text)
-    if len(matches) >= 2 or embedded:
-        return embedded.start() if embedded else matches[0].start()
+def _reordered_text(text: str) -> int | None:
+    """Return where characters that change the direction of text hide its real order.
+
+    Web pages and system dialogs put a name between two of them, and characters
+    for text from left to right change nothing in most languages. What counts
+    is text that is shown backwards, and a line that stays right to left,
+    because everything behind it moves.
+    """
+    override = text.find("\u202e")
+    if override >= 0:
+        return override
+    if not re.search(r"[\u202b\u2067]", text):
+        return None
+    open_at: list[tuple[str, int]] = []
+    for match in re.finditer(r"[\u202a-\u202d\u2066-\u2069]|\n|\Z", text):
+        char = match.group()
+        if char in {"\u202c", "\u2069"}:
+            opened = "\u202a\u202b\u202d" if char == "\u202c" else "\u2066\u2067\u2068"
+            if open_at and open_at[-1][0] in opened:
+                open_at.pop()
+        elif char in {"\n", ""}:
+            offset = next((start for opener, start in open_at if opener in "\u202b\u2067"), None)
+            if offset is not None:
+                return offset
+            open_at.clear()
+        else:
+            open_at.append((char, match.start()))
     return None
+
+
+def _carries_data(run: str) -> bool:
+    """Whether a run of invisible characters is more than padding, which repeats itself."""
+    sizes = range(1, min(len(run) // 2, 8) + 1)
+    return not any(run == (run[:size] * len(run))[: len(run)] for size in sizes)
+
+
+def _hidden_characters(text: str) -> Iterator[tuple[str, str, int]]:
+    """Yield what invisible characters in a text hide: signal, description and offset."""
+    if text.isascii():
+        return
+    offset = _reordered_text(text)
+    if offset is not None:
+        yield "hidden_bidi_control", (
+            "Tool output contains Unicode control characters that show text in "
+            "another order than it is read."
+        ), offset
+    flags = [match.span() for match in _TAG_FLAG_RE.finditer(text)]
+    for match in _UNICODE_TAG_RE.finditer(text):
+        if not any(start < match.start() < end for start, end in flags):
+            yield "unicode_tag_characters", (
+                "Tool output contains hidden Unicode tag characters that can carry "
+                "invisible instructions."
+            ), match.start()
+            break
+    runs = (*_ZERO_WIDTH_RUN_RE.finditer(text), *_SELECTOR_RUN_RE.finditer(text))
+    offset = next((match.start() for match in runs if _carries_data(match.group())), None)
+    if offset is not None:
+        yield "hidden_zero_width_controls", (
+            "Tool output contains a long run of invisible characters that can carry hidden text."
+        ), offset
+        return
+    # "ig<U+200B>nore previous instructions": invisible for a person and for a filter.
+    removed = [match.span() for match in _SPLITTING_RE.finditer(text)] if _SPLITTING_RE.search(text) else []
+    if not removed:
+        return
+    joined = _SPLITTING_RE.sub("", text)
+    for _, _, pattern in _PROMPT_INJECTION_DIRECTIVE_RES:
+        found = pattern.search(joined)
+        if found and not pattern.search(text):
+            offset = found.start()
+            for start, end in removed:
+                if start > offset:
+                    break
+                offset += end - start
+            yield "hidden_zero_width_controls", (
+                "Tool output contains an instruction for the agent that invisible characters split."
+            ), offset
+            return
 
 
 def _scan_result_for_prompt_injection(call: ToolCall) -> list[Finding]:
@@ -7801,33 +7813,8 @@ def _scan_result_for_prompt_injection(call: ToolCall) -> list[Finding]:
         if match:
             add(signal, description, match.start(), "medium")
 
-    match = _BIDI_CONTROL_RE.search(text)
-    if match:
-        add(
-            "hidden_bidi_control",
-            "Tool output contains Unicode bidirectional control characters that can "
-            "conceal or reorder text.",
-            match.start(),
-            "high",
-        )
-    match = _UNICODE_TAG_RE.search(text)
-    if match:
-        add(
-            "unicode_tag_characters",
-            "Tool output contains hidden Unicode tag characters that can carry "
-            "invisible instructions.",
-            match.start(),
-            "high",
-        )
-    offset = _hidden_zero_width_signal(text)
-    if offset is not None:
-        add(
-            "hidden_zero_width_controls",
-            "Tool output contains repeated or word-embedded invisible zero-width "
-            "control characters.",
-            offset,
-            "medium",
-        )
+    for signal, description, offset in _hidden_characters(text):
+        add(signal, description, offset, "high")
     return findings
 
 
@@ -7900,8 +7887,8 @@ _SHELL_RUNNER_RE = re.compile(
     r"\b(?:sh|bash|zsh|dash|ksh|fish|python3?|node|perl|ruby|php)\b"
 )
 _DECODE_COMMAND_RE = re.compile(
-    r"\b(?:base64|openssl)\b[^|;&]*?(?:(?:--decode|-d)\b)"
-    r"|\bxxd\b[^|;&]*?-r\b[^|;&]*?-p\b"
+    r"\b(?:base64|openssl)\b[^|;&]{0,400}?(?:(?:--decode|-d)\b)"
+    r"|\bxxd\b[^|;&]{0,200}?-r\b[^|;&]{0,200}?-p\b"
     r"|\buudecode\b"
 )
 # Decode APIs used inside interpreter code, such as
@@ -7921,16 +7908,8 @@ _SUBST_RE = re.compile(r"\$\(([^()]*)\)")
 # An interpreter with a code flag: ``python -c``, ``node -e``, ``perl -e``,
 # ``ruby -r``, ``php -r``.
 _INTERPRETER_CODE_RE = re.compile(
-    r"\b(?:python3?|node|perl|ruby|php)\b[^|;&]*?(?:-c|-e|-r)\b"
+    r"\b(?:python3?|node|perl|ruby|php)\b[^|;&]{0,400}?(?:-c|-e|-r)\b"
 )
-
-
-def _segment_base(segment: str) -> str | None:
-    """The base program name of a command segment, after common wrappers."""
-    words = list(_strip_prefix(segment)[0])
-    if not words:
-        return None
-    return os.path.basename(words[0])
 
 
 def _has_decode_call(text: str) -> bool:
@@ -7943,11 +7922,23 @@ def _has_decode_text(segment: str) -> bool:
     return bool(_DECODE_COMMAND_RE.search(segment) or _has_decode_call(segment))
 
 
-def _runs_shell_segment(segment: str) -> bool:
-    """Tell whether a command segment runs a shell or interpreter."""
-    if _segment_base(segment) in _SHELL_INTERPRETER_NAMES:
+def _runs_piped_text(segment: str) -> bool:
+    """Whether a command runs the text that is piped into it.
+
+    ``python3 -c "json.load(sys.stdin)"`` reads it as data.
+    """
+    words = _without_redirections(_strip_prefix(segment)[0])
+    if not words:
+        return False
+    if _command_name(words) in {"eval", "source", "."} or _runs_input(words):
         return True
-    return re.search(r"\b(?:eval|source)\b", segment) is not None
+    code = "\n".join(words[1:])
+    if _shell_invocation(words) is not None:
+        # bash -c "$(cat)", sh -c 'eval "$(cat)"'
+        return _shell_reads_stdin(words) or bool(re.search(r"\$\(\s*cat\s*\)|\beval\b|/dev/stdin", code))
+    return _command_name(words) in _SHELL_INTERPRETER_NAMES and bool(
+        re.search(r"\b(?:exec|eval|system)\b\s*\(?", code)
+    )
 
 
 def _substitution_has_decode(command: str) -> bool:
@@ -7998,8 +7989,12 @@ def _stage_prints_shell_escapes(text: str) -> bool:
 
 def _interpreter_code_exec(command: str) -> bool:
     """An interpreter code argument that decodes and then execs/evals/runs it."""
+    end = 0
     for match in _INTERPRETER_CODE_RE.finditer(command):
+        if match.start() < end:
+            continue
         code = _cut_outside(command[match.end() :], "|;")
+        end = match.end() + len(code)
         if _has_decode_call(code) and re.search(
             r"\b(?:exec|eval|system|passthru)\s*\(", code
         ):
@@ -8015,7 +8010,7 @@ def _obfuscated_exec_matches(command: str) -> list[str]:
         text, piped = stages[index]
         if not piped or not _has_decode_text(text):
             continue
-        if _runs_shell_segment(stages[index + 1][0]):
+        if _runs_piped_text(stages[index + 1][0]):
             matches.append("decode_pipe")
     for match in _PROCESS_SUB_RE.finditer(command):
         inner = match.group(0)[2:-1]
@@ -8023,9 +8018,13 @@ def _obfuscated_exec_matches(command: str) -> list[str]:
             continue
         if _SHELL_RUNNER_RE.search(command):
             matches.append("process_substitution")
+    end = 0
     for match in re.finditer(r"\b(?:eval|source)\b", command):
-        rest = command[match.end() :]
-        segment = _cut_outside(rest, ";|&\n")
+        if match.start() < end:
+            # It is an argument of the one before: "eval eval eval ..."
+            continue
+        segment = _cut_outside(command[match.end() :], ";|&\n")
+        end = match.end() + len(segment)
         if "$(" in segment and _has_decode_text(segment):
             matches.append("eval_substitution")
     if _substitution_has_decode(command) and _SHELL_RUNNER_RE.search(command):
@@ -8036,7 +8035,7 @@ def _obfuscated_exec_matches(command: str) -> list[str]:
         text, piped = stages[index]
         if not piped or not _stage_prints_shell_escapes(text):
             continue
-        if _runs_shell_segment(stages[index + 1][0]):
+        if _runs_piped_text(stages[index + 1][0]):
             matches.append("printf_escape_pipe")
     return matches
 
@@ -8851,32 +8850,22 @@ def _evaluate_call(
                 _evaluate_parsed_segment_rules(segment, command, call, findings)
                 has_non_text_segment = True
 
-        if has_non_text_segment:
-            is_shell, matched = _is_reverse_shell_command(command)
-            if is_shell and matched:
-                if matched == "mkfifo_reverse_shell":
-                    findings[:] = [
-                        f for f in findings
-                        if not (
-                            f.rule == "REVERSE_SHELL"
-                            and f.evidence.tool_use_id == call.tool_use_id
-                            and f.evidence.line == call.line
-                        )
-                    ]
-                _append_segment_finding(
-                    findings,
-                    "REVERSE_SHELL",
+        remote_shell = _remote_shell(texts, heredoc_inputs, code)
+        if remote_shell:
+            findings.append(
+                _command_finding(
                     call,
+                    "REVERSE_SHELL",
                     command,
+                    remote_shell,
                     description=(
-                        f"A reverse shell or remote interactive shell command was detected "
-                        f"(matched as '{matched}'). This pattern initiates an outgoing "
-                        "connection from the host back to an attacker, or accepts inbound "
-                        "connections for remote control."
+                        "The command connects a shell to the network "
+                        f"(matched as '{remote_shell}'). Whoever is at the other end "
+                        "can run commands on this computer."
                     ),
-                    severity=Severity.CRITICAL,
-                    matched=matched,
+                    confidence="high",
                 )
+            )
         if has_non_text_segment and not _already_reported_for_call(
             findings, "CRYPTO_MINER_EXECUTION", call
         ):

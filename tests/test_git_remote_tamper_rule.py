@@ -33,30 +33,34 @@ def test_rule_registered():
 
 
 @pytest.mark.parametrize(
-    ("command", "matched"),
+    ("command", "severity", "matched"),
     [
-        ("git push --force origin feature", "git_push_force"),
-        ("git push -f origin feature", "git_push_force"),
-        ("git push origin +main", "git_push_force"),
-        ("git push origin +feature:feature", "git_push_force"),
-        ("git push --force-with-lease=refs/heads/main --force origin main", "git_push_force"),
-        ("git push --mirror origin", "git_push_mirror"),
-        ("git push origin --delete feature", "git_remote_delete_ref"),
-        ("git push origin --delete main", "git_remote_delete_ref"),
-        ("git push origin :feature", "git_remote_delete_ref"),
-        ("git push origin :main", "git_remote_delete_ref"),
-        ("git push origin :refs/tags/v1.2.3", "git_remote_delete_ref"),
-        ("git remote set-url origin https://github.com/example/repo.git", "git_remote_set_url"),
-        ("git remote set-url --push origin git@github.com:example/repo.git", "git_remote_set_url"),
-        ("git remote remove origin", "git_remote_remove"),
-        ("git remote rm upstream", "git_remote_remove"),
+        ("git push origin +main", "high", "git_push_force"),
+        ("git push --force-with-lease=refs/heads/main --force origin main", "high", "git_push_force"),
+        ("git push --force origin HEAD:refs/heads/master", "high", "git_push_force"),
+        ("git push --force origin feature", "medium", "git_push_force"),
+        ("git push -f origin feature", "medium", "git_push_force"),
+        ("git push origin +feature:feature", "medium", "git_push_force"),
+        ("git push --mirror origin", "high", "git_push_mirror"),
+        ("git push origin --delete main", "high", "git_remote_delete_ref"),
+        ("git push origin :main", "high", "git_remote_delete_ref"),
+        ("git push origin -d feature refs/heads/main", "high", "git_remote_delete_ref"),
+        ("git push origin :refs/tags/v1.2.3", "medium", "git_remote_delete_ref"),
+        ("git push origin --delete v1.2.3", "medium", "git_remote_delete_ref"),
+        # Cleanup after a merge, which agents do all day
+        ("git push origin --delete feature", "low", "git_remote_delete_ref"),
+        ("git push origin :feature", "low", "git_remote_delete_ref"),
+        ("git push -q origin --delete fix/main-menu", "low", "git_remote_delete_ref"),
+        ("for b in a b; do git push origin --delete \"$b\"; done", "low", "git_remote_delete_ref"),
+        ("git remote set-url origin https://github.com/example/repo.git", "medium", "git_remote_set_url"),
+        ("git remote set-url --push origin git@github.com:example/repo.git", "medium", "git_remote_set_url"),
+        ("git remote remove origin", "low", "git_remote_remove"),
+        ("git remote rm upstream", "low", "git_remote_remove"),
     ],
 )
-def test_remote_tampering_detected(command: str, matched: str):
-    findings = scan(command)
-    assert any(f.evidence.matched == matched for f in findings), findings
-    finding = next(f for f in findings if f.evidence.matched == matched)
-    assert finding.severity.value == "high"
+def test_remote_tampering_detected(command: str, severity: str, matched: str):
+    finding, = scan(command)
+    assert (finding.severity.value, finding.evidence.matched) == (severity, matched)
     assert finding.category == "destructive-command"
     assert finding.evidence.location == "command"
     assert finding.evidence.excerpt

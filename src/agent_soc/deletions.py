@@ -109,7 +109,8 @@ _COMMANDS: tuple[tuple[Severity, str, str], ...] = (
         npm|pnpm|vsce unpublish
         gem yank
     """),
-    (_HIGH, "uncommitted work or unreachable objects", """
+    # As much as "git reset --hard" and "git clean -f", which are medium as well.
+    (_MEDIUM, "uncommitted work or unreachable objects", """
         git stash drop
         git gc --prune=now|--prune=all
         git worktree remove --force|-f
