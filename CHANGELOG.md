@@ -35,6 +35,8 @@ safe.
 
 - Cline and Roo Code sessions are found in their default VS Code folders on Linux and
   Windows, not only on macOS.
+- Passwords passed to `zip -P`, `unzip -P`, `7z -p`, `ldapsearch -w`, `htpasswd -b`, and
+  `smbclient -U user%...` are now detected and masked in commands and reports.
 
 ## 0.5.1 - 2026-12-31
 

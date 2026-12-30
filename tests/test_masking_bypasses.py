@@ -188,3 +188,37 @@ def test_compound_credential_detection_still_matches_real_keys(make_transcript) 
         )
         _, findings, _ = analyze([path], Policy())
         assert any(f.rule == "SECRET_IN_FILE_WRITE" for f in findings), key
+
+
+def test_command_password_flags_are_masked_and_detected() -> None:
+    cases = [
+        "zip -P S3cretPassw0rd! archive.zip notes.txt",
+        "unzip -P S3cretPassw0rd! archive.zip",
+        "7z a -pS3cretPassw0rd! archive.7z notes.txt",
+        "7za x -pS3cretPassw0rd! archive.7z",
+        "ldapsearch -x -H ldap://localhost -w S3cretPassw0rd! -D cn=admin,dc=example,dc=com",
+        "smbclient //files.example.internal/share -U alice%S3cretPassw0rd!",
+        "htpasswd -nbB alice S3cretPassw0rd!",
+        "htpasswd -b /tmp/.htpasswd alice S3cretPassw0rd!",
+    ]
+
+    for command in cases:
+        masked = mask_credentials(command)
+        assert "S3cretPassw0rd!" not in masked, command
+        assert "REDACTED" in masked, command
+        names = [match.name for match in find_secrets(command)]
+        assert "generic_credential_assignment" in names, command
+
+
+def test_command_password_flags_leave_safe_forms_alone() -> None:
+    safe = [
+        "7z a archive.7z notes.txt",
+        "zip archive.zip notes.txt",
+        "unzip archive.zip",
+        "ldapsearch -x -H ldap://localhost -D cn=admin,dc=example,dc=com",
+        "smbclient //files.example.internal/share -U alice",
+        "htpasswd -n alice",
+    ]
+
+    for command in safe:
+        assert mask_credentials(command) == command, command

@@ -127,7 +127,11 @@ _COMMAND_RE = re.compile(
     rf"""(?:sshpass[ \t]+-p[ \t]*|m(?:ysql|ariadb)[\w-]*{_WORDS}-p(?=[^\s-])"""
     rf"""|mongo\w*{_WORDS}-p[ \t]+|docker[ \t]+login{_WORDS}-p[ \t]+|redis-cli{_WORDS}-a[ \t]+"""
     rf"""|curl{_WORDS}-[a-zA-Z]{{0,5}}u[\w.@%+-]{{1,64}}:"""
-    rf"""|config(?:ure)?[ \t]+set[ \t]+[^\s"'=]{{0,100}}?(?i:{_NAME_END})[ \t]+){_ARGUMENT}"""
+    rf"""|config(?:ure)?[ \t]+set[ \t]+[^\s"'=]{{0,100}}?(?i:{_NAME_END})[ \t]+"""
+    rf"""|(?:zip|unzip)(?:cloak)?{_WORDS}-P[ \t]+"""
+    rf"""|7z[0-9A-Za-z]{{0,2}}{_WORDS}-p(?=[^\s-])"""
+    rf"""|ldap(?:search|modify|add|delete|whoami|passwd|compare){_WORDS}-w[ \t]+"""
+    rf"""|smbclient{_WORDS}-[a-zA-Z]{{0,5}}U[ \t]*[^\s"'`;|&<>()%]{{1,200}}%){_ARGUMENT}"""
 )
 # `<password>VALUE</password>`, `<string name="api_key">VALUE</string>` in an Android app, and
 # `<key>API_KEY</key> <string>VALUE</string>` in a property list.
@@ -215,9 +219,19 @@ def _option_values(text: str) -> Iterator[tuple[int, int, int]]:
         yield name, start, end
 
 
+# `htpasswd -b[opts] ... <password>` puts the password as the last argument.
+_HTPASSWD_RE = re.compile(
+    r"""htpasswd\b[^\r\n;|&]*-[A-Za-z]*b[A-Za-z]*[^\r\n;|&]*[ \t]""" + _ARGUMENT + r"""(?=[ \t]*(?:$|[\r\n;|&]))"""
+)
+
 # The forms of credentials without an operator, and words of which a text has one with each form.
 _FORMS = (
-    (_COMMAND_RE, ("sshpass", "mysql", "mariadb", "mongo", "docker", "redis-cli", "curl", "config")),
+    (_COMMAND_RE, (
+        "sshpass", "mysql", "mariadb", "mongo", "docker", "redis-cli", "curl", "config",
+        "zip", "unzip", "7z", "ldapsearch", "ldapmodify", "ldapadd", "ldapdelete",
+        "ldapwhoami", "ldappasswd", "ldapcompare", "smbclient",
+    )),
+    (_HTPASSWD_RE, ("htpasswd",)),
     (_STATEMENT_RE, ("password", "identified")),
     (_ELEMENT_RE, ("</",)),
 )
