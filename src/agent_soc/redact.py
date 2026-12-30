@@ -548,11 +548,11 @@ def redact_url(url: str) -> str:
         netloc = f"[{netloc}]"
     if port is not None:
         netloc = f"{netloc}:{port}"
-    # A shortened token may no longer match its credential pattern.
-    path = redact_text(parts.path, max_len=60)
+    # Mask first, because a shortened token may no longer match its pattern. The address of
+    # a webhook is a secret from the host on.
+    host = urlunsplit((scheme, netloc, "", "", ""))
     query_marker = "?[redacted]" if parts.query else ""
-    out = urlunsplit((scheme, netloc, path, "", "")) + query_marker
-    return _replace(out, ((*m.span(), f"[REDACTED:{name}]") for name, _, m, _ in _known_keys(out)))
+    return redact_text(host + parts.path, max_len=len(host) + 60) + query_marker
 
 
 def compact_path(path: str | None) -> str:

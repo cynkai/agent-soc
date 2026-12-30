@@ -222,6 +222,18 @@ def test_the_address_of_the_telegram_api_holds_the_token():
     assert not shows(redact_url(url), token)
 
 
+@pytest.mark.parametrize("example", [
+    "https://hooks.slack.com/services/T<U10>/B<U10>/<x24>",
+    "https://ptb.discord.com/api/webhooks/<d18>/<x68>?wait=true",
+    "https://git.example/api/v4/projects/group%2Fproject/with/a/long/path/glpat-<x20>",
+])
+def test_a_key_is_masked_before_an_address_is_shortened(example):
+    url = make(example)
+    token = url.split("?")[0].split("/")[-1]
+    assert not shows(redact_url(url), token)
+    assert not shows(redact_text(f"curl -d @- {url}"), token)
+
+
 def test_a_key_of_openrouter_has_its_own_name():
     match, = find_secrets(make("sk-or-v1-<h64>"))
     assert match.name == "openrouter_api_key"
