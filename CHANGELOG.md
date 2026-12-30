@@ -11,6 +11,15 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
+## Unreleased
+
+### Added
+
+- Running `agent-soc` with no arguments in a terminal reads the last 30 days of local
+  agent sessions and prints a shareable summary: session count, exposed keys and their
+  services, signs of data sent out, signs of deletions, and the next command to run. In a
+  pipe or CI it still prints help.
+
 ## 0.5.1 - 2026-12-31
 
 Secret detection knows the keys of over 70 services instead of seven. Until now, many

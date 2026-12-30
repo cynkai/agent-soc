@@ -8,6 +8,8 @@ from pathlib import Path
 import pytest
 
 from agent_soc import __version__
+import sys
+
 from agent_soc.cli import EXIT_ERROR, EXIT_FINDINGS, EXIT_OK, build_parser, main
 
 
@@ -839,3 +841,68 @@ def test_completion_includes_since(capsys) -> None:
     for shell in ("bash", "zsh", "fish"):
         script = completion_for(shell)
         assert "--since" in script or "-l 'since'" in script
+
+
+def test_no_args_non_tty_prints_help(capsys, monkeypatch) -> None:
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+    rc = main([])
+    assert rc == EXIT_OK
+    out = capsys.readouterr().out
+    assert "scan" in out
+    assert "demo" in out
+    assert "Sessions read:" not in out
+
+
+def test_no_args_tty_no_logs_points_to_demo(capsys, monkeypatch) -> None:
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr("agent_soc.cli.discover_latest", lambda **kw: [])
+    rc = main([])
+    assert rc == EXIT_OK
+    out = capsys.readouterr().out
+    assert "No agent sessions were found on this computer." in out
+    assert "agent-soc demo" in out
+    assert "Sessions read:" not in out
+
+
+def test_no_args_tty_old_logs_only_points_to_scan(capsys, monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    old = tmp_path / "old.jsonl"
+    old.write_text("{}\n")
+
+    def fake_discover(**kw):
+        if kw.get("since_ns") is not None:
+            return []
+        return [old]
+
+    monkeypatch.setattr("agent_soc.cli.discover_latest", fake_discover)
+    rc = main([])
+    assert rc == EXIT_OK
+    out = capsys.readouterr().out
+    assert "No agent sessions from the last 30 days were found on this computer." in out
+    assert "agent-soc scan --source all" in out
+    assert "Sessions read:" not in out
+
+
+def test_no_args_tty_shows_shareable_summary(capsys, monkeypatch, suspicious_fixture: Path) -> None:
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    def fake_discover(**kw):
+        return [suspicious_fixture]
+
+    monkeypatch.setattr("agent_soc.cli.discover_latest", fake_discover)
+    rc = main([])
+    assert rc == EXIT_OK
+    out = capsys.readouterr().out
+    assert "agent-soc" in out
+    assert "last 30 days" in out
+    assert "Sessions read:" in out
+    assert "Keys printed in commands or output:" in out
+    assert "Data sent out:" in out
+    assert "Data deleted:" in out
+    assert "Full report:" in out
+    assert "agent-soc scan --since 30d --source all" in out
+    assert "agent-soc demo" in out
+    # Shareable: no transcript path, no user name, no secret value.
+    assert str(suspicious_fixture) not in out
+    assert suspicious_fixture.name not in out
+    assert "/Users/" not in out

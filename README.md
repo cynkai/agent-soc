@@ -17,8 +17,8 @@ it runs. Nothing leaves your computer, and the secrets it finds are masked in al
 ## Try it
 
 ```sh
-# your last week, all agents
-uvx agent-soc scan --since 7d --source all
+# your last 30 days, all agents
+uvx agent-soc
 
 # the made-up session in the picture
 uvx agent-soc demo
@@ -108,11 +108,10 @@ A change is progress if it makes the tool, in this order:
 What comes next, the most important first. The
 [roadmap](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md) says for each when it is done:
 
-1. **An answer without arguments.** `uvx agent-soc` alone only prints its help today.
-2. **What to do about a printed key.** Name the service, the time and the page to revoke it.
-3. **Keys in messages.** A key that was pasted into the chat is missed today.
-4. **More agents that can be stopped.** The hook works in Claude Code only.
-5. **One action, one finding.** Some commands are reported twice.
+1. **What to do about a printed key.** Name the service, the time and the page to revoke it.
+2. **Keys in messages.** A key that was pasted into the chat is missed today.
+3. **More agents that can be stopped.** The hook works in Claude Code only.
+4. **One action, one finding.** Some commands are reported twice.
 
 **Not now:** rules for attacks that nobody has seen in a real session, more report formats,
 and anything that needs a server.

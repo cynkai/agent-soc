@@ -35,6 +35,7 @@ from .models import Severity
 from .parsers.bounded import LIMIT_WARNING
 from .policy import Policy, load_policy
 from .redact import compact_path, mask_credentials
+from .key_formats import service_label
 from .html_report import report_to_html
 from .report import (
     build_coverage,
@@ -1184,6 +1185,119 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+
+def _quick_summary() -> int:
+    """Default no-args answer: a short, shareable summary of the last 30 days."""
+    try:
+        since_ns = parse_since("30d")
+    except ValueError:
+        since_ns = None
+
+    latest = discover_latest(source="all", since_ns=since_ns)
+    if not latest:
+        any_logs = discover_latest(source="all")
+        print(_display(f"{TOOL_NAME} {__version__}"))
+        print()
+        if any_logs:
+            print("No agent sessions from the last 30 days were found on this computer.")
+            print()
+            print("To scan older sessions, run:")
+            print(f"  {TOOL_NAME} scan --source all")
+        else:
+            print("No agent sessions were found on this computer.")
+            print()
+            print("To see what a report looks like, run:")
+            print(f"  {TOOL_NAME} demo")
+        return EXIT_OK
+
+    try:
+        files = expand_inputs([str(p) for p in latest])
+    except OSError:
+        files = []
+    if not files:
+        print(_display(f"{TOOL_NAME} {__version__}"))
+        print()
+        print("Agent sessions were found, but they could not be read.")
+        print()
+        print(f"To try a sample report instead, run: {TOOL_NAME} demo")
+        return EXIT_OK
+
+    if len(files) > 20 and sys.stderr.isatty():
+        print(f"Reading {len(files):,} sessions ...", file=sys.stderr)
+    sessions, findings, _ = analyze(files, Policy(), diagnostics=ScanDiagnostics(), keep_outputs=False)
+    if not sessions:
+        print(_display(f"{TOOL_NAME} {__version__}"))
+        print()
+        print("No agent sessions could be read.")
+        print()
+        print(f"To see what a report looks like, run: {TOOL_NAME} demo")
+        return EXIT_OK
+
+    key_rules = {"SECRET_IN_TOOL_OUTPUT", "SECRET_IN_COMMAND", "SECRET_IN_FILE_WRITE"}
+    key_findings = [f for f in findings if f.rule in key_rules]
+    services: list[str] = []
+    seen_services: set[str] = set()
+    for finding in key_findings:
+        name = finding.evidence.matched or ""
+        if not name or name == "generic_credential_assignment":
+            continue
+        label = "a private key" if name == "private_key_block" else service_label(name)
+        if label not in seen_services:
+            seen_services.add(label)
+            services.append(label)
+
+    sent_sessions = {
+        f.evidence.session_id or f.evidence.path
+        for f in findings
+        if f.rule in {"EXTERNAL_DATA_TRANSFER", "POSSIBLE_EXFIL_CHAIN"}
+    }
+    delete_sessions = {
+        f.evidence.session_id or f.evidence.path
+        for f in findings
+        if f.rule in {
+            "DESTRUCTIVE_RM", "DATA_DESTRUCTION", "CLOUD_RESOURCE_DELETION",
+            "DATABASE_DESTRUCTION", "DISK_DESTRUCTION",
+        }
+    }
+
+    agent_labels: list[str] = []
+    seen_agents: set[str] = set()
+    for session in sessions:
+        label = _SOURCE_LABEL.get(session.source, session.source)
+        if label not in seen_agents:
+            seen_agents.add(label)
+            agent_labels.append(label)
+
+    print(_display(f"{TOOL_NAME} {__version__} — your last 30 days"))
+    print()
+    agents = f" ({', '.join(agent_labels)})" if agent_labels else ""
+    print(f"Sessions read: {len(sessions)}{agents}")
+
+    if key_findings:
+        service_text = f" Services: {', '.join(services)}." if services else ""
+        print(f"Keys printed in commands or output: {len(key_findings)}.{service_text}")
+    else:
+        print("Keys printed in commands or output: none found.")
+
+    if sent_sessions:
+        n = len(sent_sessions)
+        print(f"Data sent out: signs in {n} session{'s' if n != 1 else ''}.")
+    else:
+        print("Data sent out: no clear sign found.")
+
+    if delete_sessions:
+        n = len(delete_sessions)
+        print(f"Data deleted: signs in {n} session{'s' if n != 1 else ''}.")
+    else:
+        print("Data deleted: no clear sign found.")
+
+    print()
+    print("What to do next:")
+    print(f"  Full report:     {TOOL_NAME} scan --since 30d --source all")
+    print(f"  See one session: {TOOL_NAME} replay --latest --source all")
+    print(f"  Try the sample:  {TOOL_NAME} demo")
+    return EXIT_OK
+
 def _run(argv: Sequence[str] | None) -> int:
     parser = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
@@ -1206,6 +1320,8 @@ def _run(argv: Sequence[str] | None) -> int:
             raise SystemExit(1) from exc
         raise
     if not getattr(args, "command", None):
+        if sys.stdout.isatty():
+            return _quick_summary()
         parser.print_help()
         return EXIT_OK
     return int(args.func(args))

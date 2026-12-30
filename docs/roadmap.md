@@ -6,20 +6,7 @@ all of it is for. The examples were checked on 2026-12-31 with version 0.5.1.
 Take the first item that nobody works on. When it is done, take it off this page and off the
 list in both READMEs in the same pull request.
 
-## 1. An answer without arguments
-
-**Today:** `agent-soc` alone prints its help. A newcomer has to choose one of ten commands
-before anything happens.
-
-**Done when:** `uvx agent-soc` reads the last 30 days of every agent that it finds, and one
-screen says in plain words how many sessions there were, how many keys were printed and for
-which services, what was sent and what was deleted, and which command to run next. It shows
-no path, no name and no value, so that the screen can be shared. Without any log it says so
-and points to `agent-soc demo`. A thousand sessions take less than a minute.
-
-**Careful:** without a terminal (a pipe, CI) the help has to stay, because scripts may rely on it.
-
-## 2. What to do about a printed key
+## 1. What to do about a printed key
 
 **Today:** the report says `Credential-like value in tool output`. The advice to replace the
 key is only in `--format md`, and it names no service, although `key_formats.py` knows it.
@@ -30,7 +17,7 @@ a test asks for one per service.
 
 **Careful:** show no part of a key, and never ask the service whether the key still works.
 
-## 3. Keys in messages
+## 2. Keys in messages
 
 **Today:** only tool calls and their results are read. A key that the user pasted into the
 chat, or that another tool carried over from an older chat, is neither reported nor counted.
@@ -41,7 +28,7 @@ bring no finding.
 
 **Careful:** start with the known formats. Prose is full of words such as `password:`.
 
-## 4. More agents that can be stopped
+## 3. More agents that can be stopped
 
 **Today:** `agent-soc hook` understands Claude Code only.
 
@@ -49,7 +36,7 @@ bring no finding.
 that it offers such a hook. The example in `docs/hooks.md` is run by a test, like the one for
 Claude Code.
 
-## 5. One action, one finding
+## 4. One action, one finding
 
 - `history -c`, `wevtutil cl System` and `vssadmin delete shadows /all` are reported by
   two rules each.
