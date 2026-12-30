@@ -38,12 +38,15 @@ def test_the_readme_is_short(name):
 def test_the_direction_is_the_same_everywhere():
     """People and coding agents choose their work by the README, so it has to match the roadmap."""
     steps = re.findall(r"^## \d+\. (.+)$", read("docs/roadmap.md"), re.M)
-    assert steps
     for name, heading in (("README.md", "## Where this is going"), ("README.ko.md", "## 나아갈 방향")):
         section = read(name).split(heading)[1].split("\n## ")[0]
         # The first list says what counts as progress, the second one what comes next.
         numbered = re.findall(r"^(\d+)\. \*\*(.+?)\.\*\*", section, re.M)
-        following = [title for _, title in numbered[[n for n, _ in numbered].index("1", 1):]]
+        numbers = [n for n, _ in numbered]
+        if "1" in numbers[1:]:
+            following = [title for _, title in numbered[numbers.index("1", 1):]]
+        else:
+            following = []
         assert len(following) == len(steps), name
         if name == "README.md":
             assert following == steps

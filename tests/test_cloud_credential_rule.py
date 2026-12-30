@@ -92,3 +92,11 @@ def test_cloud_credential_harvest_commands_are_reported(command, matched):
 )
 def test_benign_or_non_harvest_commands_do_not_trigger(command):
     assert not scan(command)
+
+def test_captured_gh_auth_token_is_not_reported_as_printed():
+    finding, = scan("TOKEN=$(gh auth token)")
+    assert finding.rule == RULE
+    assert finding.evidence.matched == "gh_auth_token"
+    assert finding.severity.value == "medium"
+    assert "without printing" in finding.description
+    assert "prints or dumps" not in finding.description
