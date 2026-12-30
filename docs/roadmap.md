@@ -17,18 +17,7 @@ a test asks for one per service.
 
 **Careful:** show no part of a key, and never ask the service whether the key still works.
 
-## 2. Keys in messages
-
-**Today:** only tool calls and their results are read. A key that the user pasted into the
-chat, or that another tool carried over from an older chat, is neither reported nor counted.
-
-**Done when:** known key formats in messages of the user and of the agent are reported by a
-rule of their own. The message itself is never printed. Messages that only talk about keys
-bring no finding.
-
-**Careful:** start with the known formats. Prose is full of words such as `password:`.
-
-## 3. More agents that can be stopped
+## 2. More agents that can be stopped
 
 **Today:** `agent-soc hook` understands Claude Code only.
 
@@ -36,7 +25,7 @@ bring no finding.
 that it offers such a hook. The example in `docs/hooks.md` is run by a test, like the one for
 Claude Code.
 
-## 4. One action, one finding
+## 3. One action, one finding
 
 - `history -c`, `wevtutil cl System` and `vssadmin delete shadows /all` are reported by
   two rules each.

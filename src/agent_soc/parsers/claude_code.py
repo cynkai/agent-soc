@@ -20,7 +20,7 @@ from typing import Any
 
 import zstandard
 
-from ..models import Session
+from ..models import Message, Session
 from .bounded import lines, numbered_lines
 from .base import CallIndex, ParseError, ParsedCall, StringPool, retain_output
 from .agents import transcript_stream
@@ -84,6 +84,28 @@ def _stringify_tool_use_result(value: Any) -> str:
                 parts.append(_stringify_result_content(item))
         return "\n".join(parts)
     return ""
+
+
+def _message_text(content: Any) -> str | None:
+    """Collect the text of a user or assistant message.
+
+    A message content is a string, or a list of blocks. Only text blocks hold
+    message text; tool calls and tool results do not.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and block.get("type") == "text":
+                text = block.get("text")
+                if isinstance(text, str):
+                    parts.append(text)
+        if parts:
+            return "\n".join(parts)
+    return None
 
 
 def detect_claude_code(path: str | os.PathLike[str]) -> bool:
@@ -195,6 +217,20 @@ class ClaudeCodeParser:
                     if not isinstance(message, dict):
                         continue
                     content = message.get("content")
+
+                    if obj_type in ("user", "assistant"):
+                        text = _message_text(content)
+                        if text:
+                            session.messages.append(
+                                Message(
+                                    source=self.source,
+                                    path=path_str,
+                                    line=line_no,
+                                    role=obj_type,
+                                    text=text,
+                                    timestamp=ts,
+                                )
+                            )
 
                     if obj_type == "assistant" and isinstance(content, list):
                         for block in content:

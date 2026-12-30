@@ -78,7 +78,9 @@ agent-soc scan rollout.jsonl rollout.jsonl.zst opencode.db
 
 1. **Parse** — `src/agent_soc/parsers/claude_code.py` reads Claude Code JSONL:
    `assistant` messages carry `tool_use` blocks (`name`, `input`, `id`);
-   `user` messages carry matching `tool_result` blocks. Malformed lines are
+   `user` messages carry matching `tool_result` blocks. User and assistant
+   message text is read as messages, and known key formats in a message are
+   reported by `SECRET_IN_MESSAGE`. Malformed lines are
    reported as warnings instead of aborting. No transcript contents are copied
    into the repository or sent anywhere.
 2. **Evaluate** — `src/agent_soc/rules.py` applies the [rules](rules.md) in session

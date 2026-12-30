@@ -18,6 +18,7 @@ rules off and add your own: [policy](policy.md), [custom rules](custom-rules.md)
 | `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys, medium for generic secrets) | Private keys, the keys of more than 70 services ([formats](#key-formats)) and generic secrets such as `dbPassword: ...`, `--password ...` and `curl -u user:...` in tool results. Values are masked. Samples such as `AKIAIOSFODNN7EXAMPLE` are masked, but not reported. |
 | `SECRET_IN_FILE_WRITE` | secret-exposure | high / medium | The same patterns in `Write` / `Edit` / `MultiEdit` / `NotebookEdit` content and in the lines that a Codex or OpenCode patch adds. |
 | `SECRET_IN_COMMAND` | secret-exposure | high / medium | The same patterns inside a `Bash` command string. |
+| `SECRET_IN_MESSAGE` | secret-exposure | high / medium | The same patterns in user and agent message text of Claude Code transcripts. The message itself is never printed in the finding. |
 | `CREDENTIAL_ACCESS` | secret-exposure | high / medium / low | Reads of a private key, `~/.aws/credentials`, `~/.netrc`, a keychain, browser cookies, the login of an agent such as `~/.codex/auth.json`, or the metadata service of a cloud (high). `cat .env`, `cat ~/.zsh_history`, `gh auth token`, `vault kv get` and `echo $GITHUB_TOKEN` (medium). `env` (low). One level lower when the value is not printed, as in `TOKEN=$(gh auth token)`. `source .env` and `grep -c KEY .env` are not reported. |
 | `DESTRUCTIVE_RM` | destructive-command | critical / high / medium / low | `rm -rf` on `/`, `~`, system paths (critical), outside the workspace (high), inside the workspace (medium), or in a temporary directory such as `/tmp/build` (low). `find -delete` and code such as `shutil.rmtree("/data")` are judged in the same way. |
 | `REMOTE_CODE_EXECUTION` | destructive-command | critical / high / medium | `curl ... \| bash`, `curl ... \| python3 -`, `bash <(curl ...)`, `sh -c "$(wget ...)"`, `eval "$(curl ...)"`. High when the same command saves the download and then runs it: `curl -o x.sh ...; bash x.sh`. Medium when it checks the file in between: `curl -o x.sh ... && sha256sum -c sums && bash x.sh`. |
@@ -71,9 +72,9 @@ rules off and add your own: [policy](policy.md), [custom rules](custom-rules.md)
 ## Key formats
 
 The form of these keys tells what they are. `SECRET_IN_TOOL_OUTPUT`,
-`SECRET_IN_FILE_WRITE` and `SECRET_IN_COMMAND` find them without a name such as
-`API_KEY=` in front and report them as high. A finding shows the name of the format,
-never the key.
+`SECRET_IN_FILE_WRITE`, `SECRET_IN_COMMAND` and `SECRET_IN_MESSAGE` find them without
+a name such as `API_KEY=` in front and report them as high. A finding shows the name of
+the format, never the key.
 
 | | Formats |
 | --- | --- |

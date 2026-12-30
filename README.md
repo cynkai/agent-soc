@@ -47,7 +47,7 @@ agent-soc reports all 16.
 | **Ways in** for somebody else | a remote shell, a tunnel, a new cron job |
 | **Orders to the agent** in pages and files | "ignore previous instructions", also when invisible characters split it |
 
-[All 52 rules](https://github.com/cynkai/agent-soc/blob/main/docs/rules.md) with their levels and examples.
+[All 53 rules](https://github.com/cynkai/agent-soc/blob/main/docs/rules.md) with their levels and examples.
 
 **How noisy is it?** In December 2026 all rules ran over the real logs of one developer:
 5,027 sessions with 297,264 tool calls. Apart from sessions that work on agent-soc itself,
@@ -109,9 +109,8 @@ What comes next, the most important first. The
 [roadmap](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md) says for each when it is done:
 
 1. **What to do about a printed key.** Name the service, the time and the page to revoke it.
-2. **Keys in messages.** A key that was pasted into the chat is missed today.
-3. **More agents that can be stopped.** The hook works in Claude Code only.
-4. **One action, one finding.** Some commands are reported twice.
+2. **More agents that can be stopped.** The hook works in Claude Code only.
+3. **One action, one finding.** Some commands are reported twice.
 
 **Not now:** rules for attacks that nobody has seen in a real session, more report formats,
 and anything that needs a server.

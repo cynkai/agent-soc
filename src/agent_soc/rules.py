@@ -48,7 +48,7 @@ from .deletions import (
     overwrites_disk,
     trees_removed_by_code
 )
-from .models import Evidence, Finding, Session, Severity, ToolCall
+from .models import Evidence, Finding, Message, Session, Severity, ToolCall
 from .policy import Policy
 from .protections import (
     HOOK_VARIABLES,
@@ -177,6 +177,18 @@ RULES: tuple[RuleInfo, ...] = (
         "variables rather than inline command text.",
         "Regex-based; shell expansion, command substitution, and values read from "
         "files are not resolved.",
+    ),
+    RuleInfo(
+        "SECRET_IN_MESSAGE",
+        "Credential-like value in a message",
+        "secret-exposure",
+        Severity.HIGH,
+        "A user or agent message contained a value matching a known credential format.",
+        "Rotate the exposed credential if it is real, remove it from logs/artifacts, "
+        "and keep secrets out of files the agent reads.",
+        "Regex-based: catches known token prefixes in message text; "
+        "misses novel formats, partial values, and encoded secrets. Samples are skipped, "
+        "and the message itself is never printed in the finding.",
     ),
     RuleInfo(
         "CREDENTIAL_ACCESS",
@@ -7805,6 +7817,37 @@ def _scan_result_for_prompt_injection(call: ToolCall) -> list[Finding]:
 # ---------------------------------------------------------------------------
 
 
+def _message_findings(message: Message, session: Session) -> list[Finding]:
+    """Report known key formats that a user or agent message contains.
+
+    The message itself is never printed: the finding shows the transcript
+    position and the name of the matched key format, not the message text or
+    the secret value.
+    """
+    findings: list[Finding] = []
+    for match in find_secrets(message.text):
+        role = "user" if message.role == "user" else "agent"
+        article = "a" if message.role == "user" else "an"
+        findings.append(
+            _finding(
+                "SECRET_IN_MESSAGE",
+                description=(
+                    f"Credential-like value ({match.name}) appeared in {article} {role} message."
+                ),
+                severity=match.severity,
+                confidence="high" if match.name != GENERIC_CREDENTIAL_NAME else "low",
+                path=compact_path(message.path),
+                line=message.line,
+                location="message",
+                session_id=session.session_id,
+                timestamp=message.timestamp,
+                excerpt="",
+                matched=match.name,
+            )
+        )
+    return findings
+
+
 def _scan_text_for_secrets(
     text: str,
     call: ToolCall,
@@ -9282,6 +9325,8 @@ def run_rules(sessions: Iterable[Session], policy: Policy) -> list[Finding]:
                 copies.append((call.session_id, found))
             else:
                 findings.extend(found)
+        for message in session.messages:
+            findings.extend(_message_findings(message, session))
     # Inherited history always counts as context for later calls, but is
     # reported from the original session when this scan fully read it.
     for session_id, found in copies:

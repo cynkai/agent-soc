@@ -61,6 +61,18 @@ class ToolCall:
 
 
 @dataclass(slots=True)
+class Message:
+    """A user or agent message from a transcript, with its text."""
+
+    source: str
+    path: str
+    line: int
+    role: str
+    text: str
+    timestamp: str | None = None
+
+
+@dataclass(slots=True)
 class Session:
     """A parsed agent session (one transcript file)."""
 
@@ -72,6 +84,7 @@ class Session:
     ended_at: str | None = None
     event_count: int = 0
     tool_calls: list[ToolCall] = field(default_factory=list)
+    messages: list[Message] = field(default_factory=list)
     parse_warnings: list[str] = field(default_factory=list)
 
 
