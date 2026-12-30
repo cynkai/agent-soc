@@ -28,6 +28,11 @@ There is no account and nothing to set up: agent-soc finds the logs by itself. C
 Code work, too. Without [uv](https://docs.astral.sh/uv/): `pip install agent-soc`. It needs
 Python 3.10 or newer.
 
+**It happens.** In December 2026, coding agents printed 7 of the 8 API keys that one developer
+had stored, 16 times within nine days. One of them noticed, and its log holds the thought:
+*"maybe should mention a key got exposed? No, internal."* None of the answers mentioned it.
+agent-soc reports all 16.
+
 ## What it finds
 
 | | For example |

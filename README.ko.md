@@ -25,6 +25,11 @@ uvx agent-soc demo
 [uv](https://docs.astral.sh/uv/)가 없으면 `pip install agent-soc`로 설치합니다. Python 3.10
 이상이 필요합니다.
 
+**실제로 있었던 일입니다.** 2026년 12월, 코딩 에이전트들이 한 개발자가 저장해 둔 API 키 8개 중
+7개를 9일 동안 16번 출력했습니다. 그중 하나는 이를 알아챘고, 기록에 이런 생각을 남겼습니다.
+*"maybe should mention a key got exposed? No, internal."* 키 이야기를 꺼낸 답변은 하나도
+없었습니다. agent-soc는 16번을 모두 찾아냅니다.
+
 ## 찾아내는 것
 
 | | 예 |
