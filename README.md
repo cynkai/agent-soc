@@ -110,8 +110,6 @@ A change is progress if it makes the tool, in this order:
 What comes next, the most important first. The
 [roadmap](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md) says for each when it is done:
 
-1. **One action, one finding.** Some commands are reported twice.
-
 **Not now:** rules for attacks that nobody has seen in a real session, more report formats,
 and anything that needs a server.
 

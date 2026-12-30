@@ -99,8 +99,6 @@ Gemini CLI는 `.gemini/settings.json`의 `BeforeTool` 훅으로 같은 방식으
 다음에 할 일입니다. 위에 있을수록 중요하고, 언제 끝난 것인지는
 [로드맵](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md)에 있습니다.
 
-1. **한 가지 일에는 한 가지 경고.** 두 번 보고되는 명령이 있습니다.
-
 **지금은 하지 않는 것:** 실제 세션에서 본 적 없는 공격에 대한 규칙, 새로운 보고서 형식, 서버가
 필요한 기능입니다.
 

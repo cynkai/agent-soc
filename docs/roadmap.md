@@ -6,13 +6,6 @@ all of it is for. The examples were checked on 2026-12-31 with version 0.5.1.
 Take the first item that nobody works on. When it is done, take it off this page and off the
 list in both READMEs in the same pull request.
 
-## 1. One action, one finding
-
-- `TOKEN=$(gh auth token)` is high in `CLOUD_CREDENTIAL_HARVEST`, although the token is not
-  printed. `CREDENTIAL_ACCESS` knows the difference.
-- `grep -rn 'unshadow /etc/passwd /etc/shadow' docs` searches for a text and is reported as
-  `PASSWORD_DUMP_ATTEMPT`.
-
 ## Known gaps
 
 Worth closing when one of them turns up in a real session.

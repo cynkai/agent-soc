@@ -8453,14 +8453,23 @@ def _evaluate_call(
 
             cloud_harvest = _cloud_credential_harvest(segment, segment_tokens)
             if cloud_harvest:
+                access = Access(
+                    "cloud credentials or access tokens", cloud_harvest, Severity.HIGH
+                )
+                adjusted = _shown_access(access, segment, texts)
+                severity = adjusted.severity if adjusted is not None else Severity.MEDIUM
+                printed = severity is Severity.HIGH
                 findings.append(
                     _command_finding(
                         call,
                         "CLOUD_CREDENTIAL_HARVEST",
                         segment,
                         cloud_harvest,
+                        severity=severity,
                         description=(
                             "The command prints or dumps cloud credentials or access tokens."
+                            if printed
+                            else "The command captures cloud credentials or access tokens without printing them."
                         ),
                     )
                 )

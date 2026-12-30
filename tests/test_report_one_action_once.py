@@ -42,7 +42,7 @@ def _rules_for(command: str) -> list[tuple[str, str]]:
         (
             "TOKEN=$(gh auth token)",
             "CLOUD_CREDENTIAL_HARVEST",
-            "high",
+            "medium",
             {"CREDENTIAL_ACCESS"},
         ),
         (
