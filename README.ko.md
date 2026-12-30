@@ -14,8 +14,11 @@ Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI는 모든 세션의 기록
 ## 써 보기
 
 ```sh
-uvx agent-soc scan --since 7d --source all  # 내 지난 일주일, 모든 에이전트
-uvx agent-soc demo                          # 그림에 나온 예시 세션
+# 내 지난 일주일, 모든 에이전트
+uvx agent-soc scan --since 7d --source all
+
+# 그림에 나온 예시 세션
+uvx agent-soc demo
 ```
 
 계정도 설정도 필요 없습니다. 기록은 agent-soc가 알아서 찾고, Cline과 Roo Code도 읽습니다.

@@ -17,8 +17,11 @@ it runs. Nothing leaves your computer, and the secrets it finds are masked in al
 ## Try it
 
 ```sh
-uvx agent-soc scan --since 7d --source all  # your last week, all agents
-uvx agent-soc demo                          # the made-up session in the picture
+# your last week, all agents
+uvx agent-soc scan --since 7d --source all
+
+# the made-up session in the picture
+uvx agent-soc demo
 ```
 
 There is no account and nothing to set up: agent-soc finds the logs by itself. Cline and Roo
