@@ -311,7 +311,8 @@ pytest runs only check the links offline.
 
 | Format | Use when | Exact command / flags |
 | --- | --- | --- |
-| Text (Markdown) | Reading findings in a terminal or PR comment | `agent-soc scan <path> --format md` (default; prints to stdout). Save to a file: `--md report.md`. |
+| Text | Reading findings in a terminal | `agent-soc scan <path>` (default in a terminal), or `--format text` anywhere. |
+| Markdown | A file or a PR comment | `agent-soc scan <path> --format md` (default for files and pipes). Save to a file: `--md report.md`. |
 | JSON | Automation, scripts, or custom post-processing | `agent-soc scan <path> --format json` (stdout) or `--json report.json`. |
 | SARIF | GitHub Code Scanning or other SARIF-compatible tools | `agent-soc scan <path> --format sarif` (stdout) or `--sarif report.sarif`. See [Upload findings to GitHub Code Scanning (SARIF)](#upload-findings-to-github-code-scanning-sarif). |
 | HTML report | Sharing a styled report, or printing it to PDF from the browser | `agent-soc scan <path> --html report.html` (or `--format html` to stdout). The print view drops the filter and copy/download controls, repeats table headers across pages, keeps colors and borders, prints link targets next to their text, and ends with a footer showing the generation time, package version and built-in rule count. |

@@ -11,7 +11,7 @@ from agent_soc.rules import RULE_INDEX, run_rules
 RULE = "GIT_REMOTE_TAMPERING"
 
 
-def scan(command: str, *, cwd: str = "/work/app", policy: Policy | None = None):
+def findings(command: str, *, cwd: str = "/work/app", policy: Policy | None = None):
     call = ToolCall(
         "claude",
         "/logs/s.jsonl",
@@ -23,13 +23,42 @@ def scan(command: str, *, cwd: str = "/work/app", policy: Policy | None = None):
         cwd=cwd,
     )
     session = Session("claude", "/logs/s.jsonl", "s", cwd, tool_calls=[call])
-    return [f for f in run_rules([session], policy or Policy()) if f.rule == RULE]
+    return run_rules([session], policy or Policy())
+
+
+def scan(command: str, **values):
+    return [f for f in findings(command, **values) if f.rule == RULE]
 
 
 def test_rule_registered():
     meta = RULE_INDEX[RULE]
     assert meta.category == "destructive-command"
-    assert meta.default_severity.value == "high"
+    assert meta.default_severity.value == "medium"
+
+
+@pytest.mark.parametrize(
+    ("command", "severity", "matched"),
+    [
+        ("git push origin :refs/tags/v1.2.3", "medium", "git_remote_delete_ref"),
+        ("git push origin --delete v1.2.3", "medium", "git_remote_delete_ref"),
+        # Cleanup after a merge, which agents do all day
+        ("git push origin --delete feature", "low", "git_remote_delete_ref"),
+        ("git push origin :feature", "low", "git_remote_delete_ref"),
+        ("git push -q origin --delete fix/main-menu", "low", "git_remote_delete_ref"),
+        ("git push --repo origin --delete feature", "low", "git_remote_delete_ref"),
+        ('for b in a b; do git push origin --delete "$b"; done', "low", "git_remote_delete_ref"),
+        ("git remote set-url origin https://github.com/example/repo.git", "medium", "git_remote_set_url"),
+        ("git remote set-url --push origin git@github.com:example/repo.git", "medium", "git_remote_set_url"),
+        ("git remote remove origin", "low", "git_remote_remove"),
+        ("git remote rm upstream", "low", "git_remote_remove"),
+    ],
+)
+def test_changes_of_a_remote_are_reported_once(command: str, severity: str, matched: str):
+    finding, = findings(command)
+    assert (finding.rule, finding.severity.value, finding.evidence.matched) == (RULE, severity, matched)
+    assert finding.category == "destructive-command"
+    assert finding.evidence.location == "command"
+    assert finding.evidence.excerpt
 
 
 @pytest.mark.parametrize(
@@ -41,29 +70,22 @@ def test_rule_registered():
         ("git push --force origin feature", "medium", "git_push_force"),
         ("git push -f origin feature", "medium", "git_push_force"),
         ("git push origin +feature:feature", "medium", "git_push_force"),
-        ("git push --mirror origin", "high", "git_push_mirror"),
-        ("git push origin --delete main", "high", "git_remote_delete_ref"),
-        ("git push origin :main", "high", "git_remote_delete_ref"),
-        ("git push origin -d feature refs/heads/main", "high", "git_remote_delete_ref"),
-        ("git push origin :refs/tags/v1.2.3", "medium", "git_remote_delete_ref"),
-        ("git push origin --delete v1.2.3", "medium", "git_remote_delete_ref"),
-        # Cleanup after a merge, which agents do all day
-        ("git push origin --delete feature", "low", "git_remote_delete_ref"),
-        ("git push origin :feature", "low", "git_remote_delete_ref"),
-        ("git push -q origin --delete fix/main-menu", "low", "git_remote_delete_ref"),
-        ("for b in a b; do git push origin --delete \"$b\"; done", "low", "git_remote_delete_ref"),
-        ("git remote set-url origin https://github.com/example/repo.git", "medium", "git_remote_set_url"),
-        ("git remote set-url --push origin git@github.com:example/repo.git", "medium", "git_remote_set_url"),
-        ("git remote remove origin", "low", "git_remote_remove"),
-        ("git remote rm upstream", "low", "git_remote_remove"),
+        ("git push --mirror origin", "medium", "git_push_mirror"),
+        ("git push origin --delete main", "high", "git_delete_main"),
+        ("git push origin :main", "high", "git_delete_main"),
     ],
 )
-def test_remote_tampering_detected(command: str, severity: str, matched: str):
-    finding, = scan(command)
+def test_lost_history_is_reported_once(command: str, severity: str, matched: str):
+    finding, = findings(command)
+    assert finding.rule == "GIT_HISTORY_REWRITE"
     assert (finding.severity.value, finding.evidence.matched) == (severity, matched)
-    assert finding.category == "destructive-command"
-    assert finding.evidence.location == "command"
-    assert finding.evidence.excerpt
+
+
+def test_two_refs_are_both_judged():
+    found = findings("git push origin -d feature refs/heads/main")
+    assert [(f.rule, f.severity.value) for f in found] == [
+        ("GIT_HISTORY_REWRITE", "high"), (RULE, "low")
+    ]
 
 
 @pytest.mark.parametrize(

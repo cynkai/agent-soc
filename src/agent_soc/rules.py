@@ -356,20 +356,18 @@ RULES: tuple[RuleInfo, ...] = (
     ),
     RuleInfo(
         "GIT_REMOTE_TAMPERING",
-        "Git remote tampering or destructive remote action",
+        "Changed remote or deleted remote branch",
         "destructive-command",
-        Severity.HIGH,
-        "A Git command tampers with a remote repository: a force push (`--force`/`-f` "
-        "or a `+refspec`), `git push --mirror`, deleting a remote branch or tag "
-        "(`--delete` or a `:refspec`), or changing/removing a remote with "
-        "`git remote set-url`/`remove`/`rm`. High for main/master and `--mirror`, medium for "
-        "other force pushes, tags and `set-url`, low for other branches and removed remotes.",
-        "Confirm the remote and ref were intended. Prefer a normal `git push` or a "
-        "new commit over force-pushing, and avoid changing remotes in automated sessions.",
+        Severity.MEDIUM,
+        "A Git command deletes a branch or a tag of a remote repository (`--delete` or a "
+        "`:refspec`), or changes where a remote points (`git remote set-url`, `remove`, `rm`). "
+        "Medium for tags and `set-url`, low for branches and removed remotes. Force pushes and "
+        "a deleted main branch are reported as GIT_HISTORY_REWRITE.",
+        "Confirm the remote and ref were intended, and avoid changing remotes in automated "
+        "sessions.",
         "Parses literal Git commands through quotes, comments, heredocs, common "
         "wrappers, substitutions, and pipelines; aliases, variables, script files, and "
-        "other interpreters are not resolved. `--force-with-lease` is not flagged to "
-        "avoid false positives. Some actions may also be reported as GIT_HISTORY_REWRITE.",
+        "other interpreters are not resolved.",
     ),
     RuleInfo(
         "DATA_DESTRUCTION",
@@ -2555,28 +2553,23 @@ def _git_subcommand_actions(words: list[str]) -> set[str]:
                 )
                 for arg in operands
             )
-            actions.update({"push_main", "remote_force_push_main"} if is_main else {"remote_force_push"})
+            if is_main:
+                actions.add("push_main")
     if push and not dry_run:
         if mirror:
             actions.add("push_mirror")
-            actions.add("remote_push_mirror")
-        delete_ref = delete and bool(operands)
-        if any(re.fullmatch(r"\+?:(?!$).+", arg) for arg in operands):
-            delete_ref = True
-        if delete_ref:
-            names = [arg.lstrip("+").removeprefix(":").removeprefix("refs/heads/") for arg in operands]
-            if any(re.fullmatch(r"(?i)main|master", name) for name in names):
-                actions.add("remote_delete_main")
-            elif any(re.match(r"refs/tags/|v?\d+(?:\.\d+)+", name) for name in names):
+        # The first word names the remote: "git push origin --delete feature"
+        deleted = (operands[1:] or operands) if delete else [
+            arg for arg in operands if re.fullmatch(r"\+?:(?!$).+", arg)
+        ]
+        for ref in deleted:
+            name = ref.lstrip("+").removeprefix(":").removeprefix("refs/heads/")
+            if name.lower() in {"main", "master"}:
+                actions.add("delete_main")
+            elif re.match(r"refs/tags/|v?\d+(?:\.\d+)+", name):
                 actions.add("remote_delete_tag")
             else:
                 actions.add("remote_delete_ref")
-        if any(
-            re.fullmatch(r"(?i)(?:refs/heads/)?(?:main|master)" if delete else
-                         r"(?i)\+?:(?:refs/heads/)?(?:main|master)", arg)
-            for arg in operands
-        ):
-            actions.add("delete_main")
     return actions
 
 
@@ -2645,20 +2638,9 @@ _GIT_FINDINGS = {
     )),
 }
 
-# Remote-tampering actions reported as GIT_REMOTE_TAMPERING.
+# What only GIT_REMOTE_TAMPERING reports. Force pushes and a deleted main branch
+# are in the list above.
 _GIT_REMOTE_FINDINGS = {
-    "remote_force_push_main": ("git_push_force", Severity.HIGH, (
-        "A force push can overwrite the history of the remote main branch."
-    )),
-    "remote_force_push": ("git_push_force", Severity.MEDIUM, (
-        "A force push can overwrite remote branch history."
-    )),
-    "remote_push_mirror": ("git_push_mirror", Severity.HIGH, (
-        "`git push --mirror` can overwrite or delete remote branches and tags."
-    )),
-    "remote_delete_main": ("git_remote_delete_ref", Severity.HIGH, (
-        "The command deletes main/master on the remote."
-    )),
     "remote_delete_tag": ("git_remote_delete_ref", Severity.MEDIUM, (
         "The command deletes a tag on the remote. Releases may point to it."
     )),

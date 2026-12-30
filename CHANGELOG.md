@@ -15,6 +15,9 @@ safe.
 
 ### Added
 
+- In a terminal, `scan` and `demo` print a short report: each rule once with a few
+  examples, the most serious first, in color unless `NO_COLOR` is set. Files and
+  pipes still get Markdown. `--format text` and `--format md` choose one ([#324]).
 - The GitHub Action accepts a `baseline` input and passes it to
   `agent-soc scan --baseline`, so reviewed findings can be suppressed in CI
   ([#177]).
@@ -865,6 +868,7 @@ evidence for risky tool calls.
 [#310]: https://github.com/cynkai/agent-soc/pull/310
 [#311]: https://github.com/cynkai/agent-soc/pull/311
 [#323]: https://github.com/cynkai/agent-soc/pull/323
+[#324]: https://github.com/cynkai/agent-soc/pull/324
 [#209]: https://github.com/cynkai/agent-soc/pull/209
 [#222]: https://github.com/cynkai/agent-soc/pull/222
 [#223]: https://github.com/cynkai/agent-soc/pull/223

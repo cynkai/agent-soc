@@ -1829,7 +1829,7 @@ def test_policy_preset_with_config_matches_cli_precedence(
     code = action.main(env=env, run=run_cli, out=io.StringIO(), err=io.StringIO())
     assert code == cli.returncode
     values = outputs(output)
-    assert int(values["findings"]) == counts["findings"] == 18
+    assert int(values["findings"]) == counts["findings"] == 17
     assert json.loads(values["by-severity"]) == counts["by_severity"]
 
     relaxed_only = run_cli(
@@ -1848,7 +1848,7 @@ def test_policy_preset_with_config_matches_cli_precedence(
         capture_output=True,
         text=True,
     )
-    assert json.loads(relaxed_only.stdout)["findings"] == 16
+    assert json.loads(relaxed_only.stdout)["findings"] == 15
 
 
 def test_project_policy_file_stays_ignored_when_preset_set(
@@ -1893,7 +1893,7 @@ def test_project_policy_file_stays_ignored_when_preset_set(
     code = action.main(env=env, run=run_cli, out=io.StringIO(), err=io.StringIO())
     assert code == cli.returncode
     values = outputs(output)
-    assert int(values["findings"]) == counts["findings"] == 18
+    assert int(values["findings"]) == counts["findings"] == 17
     assert json.loads(values["by-severity"]) == counts["by_severity"]
 
 

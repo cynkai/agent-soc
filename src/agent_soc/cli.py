@@ -221,6 +221,23 @@ def _cmd_rules(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _human_report(report: dict[str, Any], chosen: str | None = None) -> str:
+    """Return the report as text in a terminal, and as Markdown for files and pipes."""
+    terminal = sys.stdout.isatty()
+    if chosen != "text" and (chosen is not None or not terminal):
+        return _display(report_to_markdown(report))
+    from .text_report import report_to_text
+
+    # Colors need a terminal that knows them: https://no-color.org
+    color = terminal and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+    if os.name == "nt" and "WT_SESSION" not in os.environ:
+        color = False
+    text = report_to_text(report, width=shutil.get_terminal_size().columns if terminal else 80)
+    if not color or _display(text) != text:
+        return _display(text)
+    return report_to_text(report, width=shutil.get_terminal_size().columns, color=True)
+
+
 def _cmd_demo(args: argparse.Namespace) -> int:
     from .replay import demo, replay
     from .rules import run_rules
@@ -233,7 +250,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         coverage=_coverage(sessions),
     )
     print("Synthetic demo: no local sessions read or sample commands executed.")
-    print(_display(report_to_markdown(report)))
+    print(_human_report(report))
     print("Ready for a local audit? List file metadata only: agent-soc sessions --source all")
     print('Choose a trusted file: agent-soc scan "PATH" (replace PATH with its full path).')
     print("An OpenCode database can include multiple sessions. Keep paths and reports private.")
@@ -704,7 +721,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             out = html or report_to_html(report)
             sys.stdout.write(out)
         else:
-            sys.stdout.write(_display(md))
+            sys.stdout.write(_human_report(report, args.format))
 
     for warning in warnings:
         print(f"agent-soc: warning: {warning}", file=sys.stderr)
@@ -959,9 +976,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan.add_argument(
         "--format",
-        choices=["md", "json", "sarif", "junit", "html"],
-        default="md",
-        help="stdout report format (default: md)",
+        choices=["text", "md", "json", "sarif", "junit", "html"],
+        default=None,
+        help="stdout report format (default: text in a terminal, md for files and pipes)",
     )
     scan.add_argument("--strict-coverage", action="store_true",
                       help="Exit 1 for partial records or any session without recognized tool "
