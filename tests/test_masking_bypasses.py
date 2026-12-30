@@ -188,3 +188,20 @@ def test_compound_credential_detection_still_matches_real_keys(make_transcript) 
         )
         _, findings, _ = analyze([path], Policy())
         assert any(f.rule == "SECRET_IN_FILE_WRITE" for f in findings), key
+
+
+def test_cli_password_flags_are_masked() -> None:
+    secret = "SuperSecret123!"
+    cases = [
+        f"zip -P {secret} archive.zip file.txt",
+        f"unzip -P {secret} archive.zip",
+        f"7z a -p{secret} archive.7z file.txt",
+        f"ldapsearch -x -w {secret} -D cn=admin -b dc=example,dc=com",
+        f"htpasswd -b /etc/nginx/.htpasswd user {secret}",
+        f"smbclient //server/share -U user%{secret}",
+    ]
+    for command in cases:
+        masked = mask_credentials(command)
+        assert secret not in masked, command
+        assert "[REDACTED" in masked, command
+        assert secret not in redact_text(command), command
