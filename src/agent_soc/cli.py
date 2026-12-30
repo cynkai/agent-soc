@@ -31,7 +31,7 @@ from .catalog import (
 )
 from .outputs import ReportBackupError, write_reports
 from .engine import ScanDiagnostics, analyze, default_claude_dir, discover_latest, expand_inputs
-from .models import Severity
+from .models import AGENT_LABELS, Severity
 from .parsers.bounded import LIMIT_WARNING
 from .policy import Policy, load_policy
 from .redact import compact_path, mask_credentials
@@ -55,15 +55,7 @@ EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_FINDINGS = 2
 
-_SOURCE_LABEL = {
-    "claude-code": "Claude Code",
-    "codex": "Codex",
-    "gemini": "Gemini CLI",
-    "copilot": "Copilot CLI",
-    "opencode": "OpenCode",
-    "cline": "Cline or Roo Code",
-    "all": "Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI, or Cline",
-}
+_SOURCE_LABEL = AGENT_LABELS
 
 
 def _load_policy(args: argparse.Namespace) -> Policy:

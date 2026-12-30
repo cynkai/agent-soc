@@ -48,7 +48,8 @@ from .deletions import (
     overwrites_disk,
     trees_removed_by_code
 )
-from .models import Evidence, Finding, Session, Severity, ToolCall
+from .key_formats import REVOCATION_URLS, service_label
+from .models import Evidence, Finding, Session, Severity, ToolCall, agent_label
 from .policy import Policy
 from .protections import (
     HOOK_VARIABLES,
@@ -976,6 +977,7 @@ def _finding(
     severity: Severity | None = None,
     confidence: str | None = None,
     related: list[Evidence] | None = None,
+    remediation: str | None = None,
     **evidence_kwargs: Any
 ) -> Finding:
     meta = RULE_INDEX[rule_id]
@@ -986,7 +988,7 @@ def _finding(
         category=meta.category,
         title=meta.title,
         description=description or meta.description,
-        remediation=meta.remediation,
+        remediation=remediation or meta.remediation,
         confidence=confidence or "medium",
         evidence=evidence,
         related=related or [],
@@ -7805,6 +7807,37 @@ def _scan_result_for_prompt_injection(call: ToolCall) -> list[Finding]:
 # ---------------------------------------------------------------------------
 
 
+def _known_key_description(
+    name: str,
+    context: str,
+    timestamp: str | None,
+    url: str,
+) -> str:
+    when = f"at {timestamp}" if timestamp else "at an unrecorded time"
+    return (
+        f"{service_label(name)} key ({name}) appeared in {context} {when}. "
+        f"Revoke or rotate it at {url}."
+    )
+
+
+def _known_key_remediation(name: str, rule_for: str, url: str) -> str:
+    service = service_label(name)
+    if rule_for == "SECRET_IN_FILE_WRITE":
+        return (
+            f"Remove the {service} key from the file and revoke or rotate it at {url} "
+            "if it is real; load secrets from a secret manager instead of source files."
+        )
+    if rule_for == "SECRET_IN_COMMAND":
+        return (
+            f"Revoke or rotate the {service} key at {url} if it is real and pass "
+            "secrets via scoped environment variables rather than inline command text."
+        )
+    return (
+        f"Revoke or rotate the {service} key at {url} if it is real, remove it from "
+        "logs/artifacts, and keep secrets out of files the agent reads."
+    )
+
+
 def _scan_text_for_secrets(
     text: str,
     call: ToolCall,
@@ -7821,12 +7854,28 @@ def _scan_text_for_secrets(
         return findings
     safe_text, offsets = mask_for_excerpts(text, matches)
     command_redactor = _CommandRedactor(safe_text) if rule_for == "SECRET_IN_COMMAND" else None
+    agent = agent_label(call.source) if call.source else "the agent"
     for match, offset in zip(matches, offsets, strict=True):
         if command_redactor:
             excerpt_source = command_redactor(safe_text, offset)
         else:
             excerpt_source = redact_text(safe_text, around=offset)
-        if target_path:
+        timestamp = (call.result_timestamp or call.timestamp) if use_result else call.timestamp
+        url = REVOCATION_URLS.get(match.name)
+        remediation = None
+        if url:
+            if target_path:
+                target = compact_path(target_path) if not target_is_bash else redact_text(target_path, 80)
+                context = f"a {agent} file write to {target}"
+            elif rule_for == "SECRET_IN_COMMAND":
+                context = f"a {agent} shell command"
+            elif rule_for == "SECRET_IN_FILE_WRITE":
+                context = f"a {agent} file write"
+            else:
+                context = f"{agent} tool output"
+            description = _known_key_description(match.name, context, timestamp, url)
+            remediation = _known_key_remediation(match.name, rule_for, url)
+        elif target_path:
             description = (
                 f"Credential-like value ({match.name}) appeared in a file write to "
                 f"{compact_path(target_path) if not target_is_bash else redact_text(target_path, 80)}."
@@ -7841,11 +7890,13 @@ def _scan_text_for_secrets(
                 description=description,
                 severity=match.severity,
                 confidence="high" if match.name != GENERIC_CREDENTIAL_NAME else "low",
+                remediation=remediation,
+                source=call.source,
                 path=compact_path(call.path),
                 line=(call.result_line or call.line) if use_result else call.line,
                 location="tool_output" if use_result else location,
                 tool=call.tool_name,
-                timestamp=(call.result_timestamp or call.timestamp) if use_result else call.timestamp,
+                timestamp=timestamp,
                 event_uuid=(call.result_uuid or call.uuid) if use_result else call.uuid,
                 tool_use_id=call.tool_use_id,
                 session_id=call.session_id,

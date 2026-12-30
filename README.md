@@ -108,10 +108,9 @@ A change is progress if it makes the tool, in this order:
 What comes next, the most important first. The
 [roadmap](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md) says for each when it is done:
 
-1. **What to do about a printed key.** Name the service, the time and the page to revoke it.
-2. **Keys in messages.** A key that was pasted into the chat is missed today.
-3. **More agents that can be stopped.** The hook works in Claude Code only.
-4. **One action, one finding.** Some commands are reported twice.
+1. **Keys in messages.** A key that was pasted into the chat is missed today.
+2. **More agents that can be stopped.** The hook works in Claude Code only.
+3. **One action, one finding.** Some commands are reported twice.
 
 **Not now:** rules for attacks that nobody has seen in a real session, more report formats,
 and anything that needs a server.

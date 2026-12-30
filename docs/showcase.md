@@ -47,23 +47,26 @@ agent-soc scan tests/fixtures/claude_code_suspicious.jsonl
 **Real output excerpt**
 
 ```text
-### [HIGH] ASOC-0006 · SECRET_IN_TOOL_OUTPUT — Credential-like value in tool output [tool: completed]
+### [HIGH] ASOC-0006 · SECRET_IN_TOOL_OUTPUT — Credential-like value in tool output \[tool: completed\]
 
 - **Category:** secret-exposure
 - **Confidence:** high
 - **Evidence location:** `tests/fixtures/claude_code_suspicious.jsonl:3` (tool_output, tool `Bash`)
+- **Agent:** Claude Code
 - **Transcript timestamp:** 2026-01-15T10:00:03.000Z
 - **Session ID:** `sess-suspicious-0001`
 - **Match:** `openai_api_key`
 
-Credential-like value (openai_api_key) appeared in tool output. Tool status: completed. Side effects are unverified.
+OpenAI key (openai_api_key) appeared in Claude Code tool output at 2026-01-15T10:00:03.000Z. Revoke or rotate it at https://platform.openai.com/api-keys. Tool status: completed. Side effects are unverified.
 
 OPENAI_API_KEY=[REDACTED:credential] DEBUG=true
+
+**Remediation:** Revoke or rotate the OpenAI key at https://platform.openai.com/api-keys if it is real, remove it from logs/artifacts, and keep secrets out of files the agent reads.
 ```
 
 **What agent-soc detected (grounded in this run)**
 
-- `SECRET_IN_TOOL_OUTPUT` (high) at `tests/fixtures/claude_code_suspicious.jsonl:3`: an OpenAI API key pattern appeared in `Bash` tool output (`match: openai_api_key`). The reported excerpt masks the value as `[REDACTED:credential]`.
+- `SECRET_IN_TOOL_OUTPUT` (high) at `tests/fixtures/claude_code_suspicious.jsonl:3`: an OpenAI API key pattern appeared in `Bash` tool output (`match: openai_api_key`) from Claude Code at 2026-01-15T10:00:03.000Z. The finding names OpenAI and links the revocation page `https://platform.openai.com/api-keys`; the reported excerpt masks the value as `[REDACTED:credential]`.
 
 ## 3) Destructive deletion + remote code execution
 

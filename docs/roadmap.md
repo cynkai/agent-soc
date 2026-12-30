@@ -6,18 +6,7 @@ all of it is for. The examples were checked on 2026-12-31 with version 0.5.1.
 Take the first item that nobody works on. When it is done, take it off this page and off the
 list in both READMEs in the same pull request.
 
-## 1. What to do about a printed key
-
-**Today:** the report says `Credential-like value in tool output`. The advice to replace the
-key is only in `--format md`, and it names no service, although `key_formats.py` knows it.
-
-**Done when:** a finding with a known key format names the service, the agent and the time,
-and gives the page where the key is revoked. The pages stand in the table of key formats, and
-a test asks for one per service.
-
-**Careful:** show no part of a key, and never ask the service whether the key still works.
-
-## 2. Keys in messages
+## 1. Keys in messages
 
 **Today:** only tool calls and their results are read. A key that the user pasted into the
 chat, or that another tool carried over from an older chat, is neither reported nor counted.
@@ -28,7 +17,7 @@ bring no finding.
 
 **Careful:** start with the known formats. Prose is full of words such as `password:`.
 
-## 3. More agents that can be stopped
+## 2. More agents that can be stopped
 
 **Today:** `agent-soc hook` understands Claude Code only.
 
@@ -36,7 +25,7 @@ bring no finding.
 that it offers such a hook. The example in `docs/hooks.md` is run by a test, like the one for
 Claude Code.
 
-## 4. One action, one finding
+## 3. One action, one finding
 
 - `history -c`, `wevtutil cl System` and `vssadmin delete shadows /all` are reported by
   two rules each.

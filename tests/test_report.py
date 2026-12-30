@@ -5,6 +5,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 from agent_soc.engine import analyze
+from agent_soc.key_formats import REVOCATION_URLS
 from agent_soc.models import Severity
 from agent_soc.report import (
     LIMITATIONS,
@@ -461,9 +462,16 @@ def test_remediation_guidance_is_rule_specific_and_surfaces_in_outputs(suspiciou
         assert "remediation" in finding
         assert finding["remediation"].strip()
         static = rule_remediation[finding["rule"]]
-        # Guidance is deterministic: either the static rule guidance or a known
-        # rule-specific deterministic override.
-        assert finding["remediation"] in {static, "Verify which paths, if any, were deleted and check backups."}
+        matched = finding["evidence"].get("matched") or ""
+        if finding["rule"].startswith("SECRET_IN_") and matched in REVOCATION_URLS:
+            # Known key findings add the service and the revocation page.
+            assert REVOCATION_URLS[matched] in finding["remediation"]
+            assert REVOCATION_URLS[matched] in finding["description"]
+            assert len(finding["description"]) > 0
+        else:
+            # Guidance is deterministic: either the static rule guidance or a known
+            # rule-specific deterministic override.
+            assert finding["remediation"] in {static, "Verify which paths, if any, were deleted and check backups."}
 
     md = report_to_markdown(report)
     for finding in report["findings"]:

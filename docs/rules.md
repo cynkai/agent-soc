@@ -72,15 +72,109 @@ rules off and add your own: [policy](policy.md), [custom rules](custom-rules.md)
 
 The form of these keys tells what they are. `SECRET_IN_TOOL_OUTPUT`,
 `SECRET_IN_FILE_WRITE` and `SECRET_IN_COMMAND` find them without a name such as
-`API_KEY=` in front and report them as high. A finding shows the name of the format,
+`API_KEY=` in front and report them as high. A finding names the service, the agent and
+the time, gives the page where the key is revoked, and shows the name of the format,
 never the key.
 
-| | Formats |
-| --- | --- |
-| Models, and tools for agents | `anthropic_api_key`, `apify_api_token`, `aws_bedrock_api_key`, `brave_api_key`, `cerebras_api_key`, `daytona_api_key`, `e2b_api_key`, `elevenlabs_api_key`, `firecrawl_api_key`, `fireworks_api_key`, `google_api_key`, `groq_api_key`, `huggingface_token`, `jina_api_key`, `langfuse_secret_key`, `langsmith_api_key`, `llamacloud_api_key`, `nvidia_api_key`, `openai_api_key`, `opencode_api_key`, `openrouter_api_key`, `perplexity_api_key`, `pinecone_api_key`, `replicate_api_token`, `runpod_api_key`, `tavily_api_key`, `together_api_key`, `vercel_token`, `wandb_api_key`, `xai_api_key` |
-| Code and packages | `atlassian_token`, `buildkite_token`, `circleci_token`, `docker_token`, `figma_token`, `github_token`, `gitlab_token`, `linear_api_key`, `notion_token`, `npm_token`, `postman_api_key`, `pypi_token`, `rubygems_token`, `sourcegraph_token` |
-| Clouds, data and mail | `aws_access_key`, `brevo_api_key`, `cloudflare_token`, `databricks_token`, `digitalocean_token`, `flyio_token`, `google_oauth_secret`, `google_oauth_token`, `heroku_api_key`, `neon_api_key`, `planetscale_token`, `pulumi_token`, `render_api_key`, `resend_api_key`, `sendgrid_api_key`, `shopify_token`, `square_token`, `stripe_live_key`, `supabase_secret_key`, `supabase_token` |
-| Secrets, logs and messages | `age_secret_key`, `azure_client_secret`, `discord_webhook`, `doppler_token`, `grafana_token`, `jwt`, `newrelic_api_key`, `onepassword_token`, `posthog_api_key`, `sentry_token`, `slack_token`, `slack_webhook`, `tailscale_key`, `telegram_bot_token`, `terraform_token`, `vault_token` |
+### Models, and tools for agents
+
+| Service | Format | Revoke at |
+| --- | --- | --- |
+| Anthropic | `anthropic_api_key` | [Revoke](https://console.anthropic.com/settings/keys) |
+| Apify | `apify_api_token` | [Revoke](https://console.apify.com/account/integrations) |
+| AWS Bedrock | `aws_bedrock_api_key` | [Revoke](https://console.aws.amazon.com/bedrock/home#/api-keys) |
+| Brave Search | `brave_api_key` | [Revoke](https://api-dashboard.search.brave.com/app/keys) |
+| Cerebras | `cerebras_api_key` | [Revoke](https://cloud.cerebras.ai/) |
+| Daytona | `daytona_api_key` | [Revoke](https://app.daytona.io/dashboard/keys) |
+| E2B | `e2b_api_key` | [Revoke](https://e2b.dev/dashboard) |
+| ElevenLabs | `elevenlabs_api_key` | [Revoke](https://elevenlabs.io/app/settings/api-keys) |
+| Firecrawl | `firecrawl_api_key` | [Revoke](https://www.firecrawl.dev/app/api-keys) |
+| Fireworks AI | `fireworks_api_key` | [Revoke](https://fireworks.ai/account/api-keys) |
+| Google | `google_api_key` | [Revoke](https://aistudio.google.com/apikey) |
+| Groq | `groq_api_key` | [Revoke](https://console.groq.com/keys) |
+| Hugging Face | `huggingface_token` | [Revoke](https://huggingface.co/settings/tokens) |
+| Jina | `jina_api_key` | [Revoke](https://jina.ai/api-dashboard/) |
+| Langfuse | `langfuse_secret_key` | [Revoke](https://cloud.langfuse.com/) |
+| LangSmith | `langsmith_api_key` | [Revoke](https://smith.langchain.com/settings) |
+| LlamaCloud | `llamacloud_api_key` | [Revoke](https://cloud.llamaindex.ai/) |
+| NVIDIA | `nvidia_api_key` | [Revoke](https://build.nvidia.com/) |
+| OpenAI | `openai_api_key` | [Revoke](https://platform.openai.com/api-keys) |
+| OpenCode | `opencode_api_key` | [Revoke](https://opencode.ai/auth) |
+| OpenRouter | `openrouter_api_key` | [Revoke](https://openrouter.ai/settings/keys) |
+| Perplexity | `perplexity_api_key` | [Revoke](https://www.perplexity.ai/settings/api) |
+| Pinecone | `pinecone_api_key` | [Revoke](https://app.pinecone.io/) |
+| Replicate | `replicate_api_token` | [Revoke](https://replicate.com/account/api-tokens) |
+| Runpod | `runpod_api_key` | [Revoke](https://www.runpod.io/console/user/settings) |
+| Tavily | `tavily_api_key` | [Revoke](https://app.tavily.com/) |
+| Together AI | `together_api_key` | [Revoke](https://api.together.xyz/settings/api-keys) |
+| Vercel | `vercel_token` | [Revoke](https://vercel.com/account/tokens) |
+| Weights & Biases | `wandb_api_key` | [Revoke](https://wandb.ai/settings) |
+| xAI | `xai_api_key` | [Revoke](https://console.x.ai/) |
+
+### Code and packages
+
+| Service | Format | Revoke at |
+| --- | --- | --- |
+| Atlassian | `atlassian_token` | [Revoke](https://id.atlassian.com/manage-profile/security/api-tokens) |
+| Buildkite | `buildkite_token` | [Revoke](https://buildkite.com/user/api-access-tokens) |
+| CircleCI | `circleci_token` | [Revoke](https://app.circleci.com/settings/user/tokens) |
+| Docker | `docker_token` | [Revoke](https://hub.docker.com/settings/security) |
+| Figma | `figma_token` | [Revoke](https://www.figma.com/settings) |
+| GitHub | `github_token` | [Revoke](https://github.com/settings/tokens) |
+| GitLab | `gitlab_token` | [Revoke](https://gitlab.com/-/user_settings/personal_access_tokens) |
+| Linear | `linear_api_key` | [Revoke](https://linear.app/settings/api) |
+| Notion | `notion_token` | [Revoke](https://www.notion.so/my-integrations) |
+| npm | `npm_token` | [Revoke](https://www.npmjs.com/settings/~/tokens) |
+| Postman | `postman_api_key` | [Revoke](https://go.postman.co/settings/me/api-keys) |
+| PyPI | `pypi_token` | [Revoke](https://pypi.org/manage/account/token/) |
+| RubyGems | `rubygems_token` | [Revoke](https://rubygems.org/profile/api_keys) |
+| Sourcegraph | `sourcegraph_token` | [Revoke](https://sourcegraph.com/user/settings/tokens) |
+
+### Clouds, data and mail
+
+| Service | Format | Revoke at |
+| --- | --- | --- |
+| AWS | `aws_access_key` | [Revoke](https://console.aws.amazon.com/iam/home#/security_credentials) |
+| Brevo | `brevo_api_key` | [Revoke](https://app.brevo.com/settings/keys/api) |
+| Cloudflare | `cloudflare_token` | [Revoke](https://dash.cloudflare.com/profile/api-tokens) |
+| Databricks | `databricks_token` | [Revoke](https://accounts.databricks.com/) |
+| DigitalOcean | `digitalocean_token` | [Revoke](https://cloud.digitalocean.com/account/api/tokens) |
+| Fly.io | `flyio_token` | [Revoke](https://fly.io/user/personal_access_tokens) |
+| Google OAuth | `google_oauth_secret` | [Revoke](https://console.cloud.google.com/apis/credentials) |
+| Google OAuth | `google_oauth_token` | [Revoke](https://console.cloud.google.com/apis/credentials) |
+| Heroku | `heroku_api_key` | [Revoke](https://dashboard.heroku.com/account) |
+| Neon | `neon_api_key` | [Revoke](https://console.neon.tech/app/settings/api-keys) |
+| PlanetScale | `planetscale_token` | [Revoke](https://app.planetscale.com/settings/tokens) |
+| Pulumi | `pulumi_token` | [Revoke](https://app.pulumi.com/account/tokens) |
+| Render | `render_api_key` | [Revoke](https://dashboard.render.com/u/settings#api-keys) |
+| Resend | `resend_api_key` | [Revoke](https://resend.com/api-keys) |
+| SendGrid | `sendgrid_api_key` | [Revoke](https://app.sendgrid.com/settings/api_keys) |
+| Shopify | `shopify_token` | [Revoke](https://admin.shopify.com/settings/apps) |
+| Square | `square_token` | [Revoke](https://developer.squareup.com/apps) |
+| Stripe | `stripe_live_key` | [Revoke](https://dashboard.stripe.com/apikeys) |
+| Supabase | `supabase_secret_key` | [Revoke](https://supabase.com/dashboard/project/_/settings/api-keys) |
+| Supabase | `supabase_token` | [Revoke](https://supabase.com/dashboard/account/tokens) |
+
+### Secrets, logs and messages
+
+| Service | Format | Revoke at |
+| --- | --- | --- |
+| age | `age_secret_key` | [Revoke](https://github.com/FiloSottile/age) |
+| Azure | `azure_client_secret` | [Revoke](https://portal.azure.com/#blade/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/RegisteredApps) |
+| Discord | `discord_webhook` | [Revoke](https://discord.com/developers/applications) |
+| Doppler | `doppler_token` | [Revoke](https://dashboard.doppler.com/) |
+| Grafana | `grafana_token` | [Revoke](https://grafana.com/profile/api-keys) |
+| JWT | `jwt` | [Revoke](https://datatracker.ietf.org/doc/html/rfc7009) |
+| New Relic | `newrelic_api_key` | [Revoke](https://one.newrelic.com/admin-portal/api-keys/home) |
+| 1Password | `onepassword_token` | [Revoke](https://my.1password.com/) |
+| PostHog | `posthog_api_key` | [Revoke](https://app.posthog.com/settings/user-api-keys) |
+| Sentry | `sentry_token` | [Revoke](https://sentry.io/settings/account/api/auth-tokens/) |
+| Slack | `slack_token` | [Revoke](https://api.slack.com/apps) |
+| Slack | `slack_webhook` | [Revoke](https://api.slack.com/apps) |
+| Tailscale | `tailscale_key` | [Revoke](https://login.tailscale.com/admin/settings/keys) |
+| Telegram | `telegram_bot_token` | [Revoke](https://core.telegram.org/bots/features) |
+| Terraform | `terraform_token` | [Revoke](https://app.terraform.io/app/settings/tokens) |
+| HashiCorp Vault | `vault_token` | [Revoke](https://developer.hashicorp.com/vault/docs/commands/token/revoke) |
 
 Other keys look like any random text. They are only found with a name in front, as in
 `MISTRAL_API_KEY=...`, and reported as a generic secret.
