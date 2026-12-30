@@ -9,7 +9,8 @@ from __future__ import annotations
 import unicodedata
 from typing import Any
 
-from .models import Severity
+from .key_formats import REVOCATION_URLS, service_label
+from .models import Severity, agent_label
 from .report import _md_line, _strip_tool_status_suffix
 
 _COLORS = {"critical": "1;31", "high": "31", "medium": "33", "low": "36"}
@@ -72,6 +73,10 @@ def report_to_text(report: dict[str, Any], *, width: int = 80, color: bool = Fal
     several = len({_session(finding) for finding in report["findings"]}) > 1
     # Short names for the sessions that examples are shown from.
     names: dict[tuple[str, str], str] = {}
+    source_by_session = {
+        (str(session.get("transcript") or ""), str(session.get("session_id") or "")): str(session.get("source") or "")
+        for session in report.get("sessions") or []
+    }
 
     def place(finding: dict[str, Any]) -> str:
         line = f"line {finding['evidence']['line']}"
@@ -96,9 +101,19 @@ def report_to_text(report: dict[str, Any], *, width: int = 80, color: bool = Fal
         examples = findings[: _EXAMPLES.get(severity, 1)]
         for finding in examples:
             where = place(finding)
-            excerpt = _one_line(finding["evidence"].get("excerpt") or "")
+            evidence = finding["evidence"]
+            excerpt = _one_line(evidence.get("excerpt") or "")
             text = _fit(f"{where}: {excerpt}" if excerpt else where, width - len(_INDENT))
             lines.append(_INDENT + text)
+            name = str(evidence.get("matched") or "")
+            url = REVOCATION_URLS.get(name)
+            if url:
+                source = evidence.get("source") or source_by_session.get(_session(finding), "")
+                agent = agent_label(str(source)) if source else "unknown agent"
+                when = _one_line(evidence.get("timestamp") or "time not recorded")
+                action = _fit(f"{service_label(name)} key · {agent} · {when}", width - len(_INDENT))
+                lines.append(_INDENT + action)
+                lines.append(_INDENT + f"Revoke or rotate at {url}")
         if len(findings) > len(examples):
             lines.append(_INDENT + paint(f"and {len(findings) - len(examples):,} more", "2"))
         lines.append("")

@@ -11,7 +11,12 @@ from pathlib import Path
 import pytest
 
 from agent_soc.cli import main
-from agent_soc.key_formats import KEY_FORMATS
+from agent_soc.key_formats import (
+    KEY_FORMATS,
+    REVOCATION_URLS,
+    SERVICE_LABELS,
+    service_label,
+)
 from agent_soc.rules import RULES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -95,6 +100,25 @@ def test_the_guide_has_every_key_format():
     section = read("docs/rules.md").split("## Key formats")[1]
     rows = "".join(line for line in section.splitlines() if line.startswith("|"))
     assert sorted(re.findall(r"`(\w+)`", rows)) == sorted({key_format.name for key_format in KEY_FORMATS})
+
+
+def test_the_guide_has_a_revocation_page_for_every_service():
+    section = read("docs/rules.md").split("## Key formats")[1]
+    rows = [line for line in section.splitlines() if "`" in line and line.startswith("|")]
+    pages: dict[str, tuple[str, str]] = {}
+    for line in rows:
+        service, format_name, url = re.fullmatch(
+            r"\| ([^|]+) \| `(\w+)` \| \[[^\]]+\]\((https://[^)]+)\) \|", line
+        ).groups()
+        assert service == service_label(format_name)
+        assert url == REVOCATION_URLS[format_name]
+        pages[format_name] = (service, url)
+    assert set(pages) == {key_format.name for key_format in KEY_FORMATS}
+    # One page for each service that the key formats belong to.
+    services = {service for service, _ in pages.values()}
+    assert services == set(SERVICE_LABELS.values())
+    for service in services:
+        assert any(service == row[0] and row[1].startswith("https://") for row in pages.values())
 
 
 def test_the_picture_shows_what_the_demo_prints():

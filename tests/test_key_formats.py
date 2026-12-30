@@ -1,5 +1,6 @@
 """Keys that their own start gives away: in a field, in a sentence, and next to other letters."""
 
+import json
 import random
 import re
 import string
@@ -8,11 +9,24 @@ import time
 import pytest
 
 from agent_soc.engine import analyze
-from agent_soc.key_formats import KEY_FORMATS
-from agent_soc.models import Severity
+from agent_soc.html_report import report_to_html
+from agent_soc.key_formats import (
+    KEY_FORMATS,
+    REVOCATION_URLS,
+    SERVICE_LABELS,
+    service_label,
+)
+from agent_soc.models import Session, Severity, ToolCall, agent_label
 from agent_soc.policy import Policy
 from agent_soc.redact import find_secrets, redact_text, redact_url
-from agent_soc.report import build_report, report_to_json, report_to_markdown
+from agent_soc.report import (
+    build_report,
+    report_to_json,
+    report_to_junit,
+    report_to_markdown,
+    report_to_sarif,
+)
+from agent_soc.rules import run_rules
 
 # The keys are made here, so that no file of the repository holds one. "<x52>" stands for 52
 # random letters and digits, and the other letters for a part of them.
@@ -264,3 +278,121 @@ def test_long_texts_take_linear_time(unit):
     start = time.perf_counter()
     find_secrets(text)
     assert time.perf_counter() - start < 10
+
+
+def test_every_service_has_a_revocation_page():
+    names = {key_format.name for key_format in KEY_FORMATS}
+    assert set(REVOCATION_URLS) == names
+    assert {service_label(name) for name in REVOCATION_URLS} == set(SERVICE_LABELS.values())
+    assert all(url.startswith("https://") and " " not in url for url in REVOCATION_URLS.values())
+
+
+@pytest.mark.parametrize(
+    ("name", "example"),
+    sorted({name: example for name, example in EXAMPLES}.items()),
+)
+def test_a_known_key_finding_names_service_agent_time_and_page(make_transcript, name, example):
+    printed = make(example, 1)
+    path = make_transcript([
+        {"tool": "Bash", "input": {"command": "printenv"}, "result": f"{printed}\n"},
+    ])
+    sessions, findings, _ = analyze([path], Policy())
+    finding = next(
+        finding
+        for finding in findings
+        if finding.rule == "SECRET_IN_TOOL_OUTPUT" and finding.evidence.matched == name
+    )
+    service = service_label(name)
+    agent = agent_label("claude-code")
+    stamp = "2026-01-01T00:01:01.000Z"
+    url = REVOCATION_URLS[name]
+    assert f"{service} key ({name})" in finding.description
+    assert f"in {agent} tool output at {stamp}" in finding.description
+    assert url in finding.description and url in finding.remediation
+    assert service in finding.remediation
+    assert len(finding.remediation) <= 240 and "\n" not in finding.remediation
+    assert finding.evidence.source == "claude-code"
+    assert finding.evidence.timestamp == stamp
+    assert not shows(finding.description, printed) and not shows(finding.remediation, printed)
+
+
+def test_a_printed_key_finding_shows_service_agent_time_and_page_in_every_output(suspicious_fixture):
+    sessions, findings, warnings = analyze([suspicious_fixture])
+    report = build_report(sessions, findings, warnings=warnings, generated_at="2026-01-15T10:00:15Z")
+    finding = next(
+        finding
+        for finding in report["findings"]
+        if finding["rule"] == "SECRET_IN_TOOL_OUTPUT"
+        and finding["evidence"].get("matched") == "openai_api_key"
+    )
+    stamp = "2026-01-15T10:00:03.000Z"
+    url = "https://platform.openai.com/api-keys"
+    assert finding["description"].startswith(
+        f"OpenAI key (openai_api_key) appeared in Claude Code tool output at {stamp}."
+    )
+    assert url in finding["description"] and url in finding["remediation"]
+    assert finding["evidence"]["source"] == "claude-code"
+    assert finding["evidence"]["timestamp"] == stamp
+
+    markdown = report_to_markdown(report)
+    assert "- **Agent:** Claude Code" in markdown
+    assert url in markdown
+
+    sarif = json.loads(report_to_sarif(report))
+    result = next(item for item in sarif["runs"][0]["results"] if item["properties"]["findingId"] == finding["id"])
+    assert "OpenAI key (openai_api_key)" in result["message"]["text"]
+    assert url in result["message"]["text"]
+    assert result["properties"]["agent"] == "Claude Code"
+    assert result["properties"]["source"] == "claude-code"
+
+    junit = report_to_junit(report)
+    assert "Agent: Claude Code" in junit
+    assert f"Description: {finding['description']}" in junit
+    assert url in junit
+
+    html = report_to_html(report)
+    assert "<th>Agent</th><td>Claude Code</td>" in html
+    assert url in html
+
+    secret = "sk-proj-AbCdEf1234567890XyZ9876543210"
+    for output in (report_to_json(report), markdown, report_to_sarif(report), junit, html):
+        assert not shows(output, secret)
+
+
+def test_a_key_in_a_command_or_file_write_names_the_context(make_transcript):
+    printed = make("sk-proj-<x60>", 1)
+    path = make_transcript([
+        {"tool": "Bash", "input": {"command": f"./login {printed}"}, "result": "ok"},
+        {"tool": "Write", "input": {"file_path": "/tmp/config.ts", "content": f"const key = '{printed}';\n"}},
+    ])
+    sessions, findings, _ = analyze([path], Policy())
+    by_rule = {finding.rule: finding for finding in findings}
+    command = by_rule["SECRET_IN_COMMAND"]
+    assert "appeared in a Claude Code shell command at 2026-01-01T00:00:01.000Z." in command.description
+    assert "https://platform.openai.com/api-keys" in command.description
+    write = by_rule["SECRET_IN_FILE_WRITE"]
+    assert "appeared in a Claude Code file write to" in write.description
+    assert "at 2026-01-01T00:00:02.000Z." in write.description
+    assert "https://platform.openai.com/api-keys" in write.description
+    assert "Remove the OpenAI key from the file" in write.remediation
+
+
+def test_a_key_without_a_timestamp_says_so():
+    printed = make("sk-proj-<x60>", 1)
+    call = ToolCall(
+        "claude-code",
+        "/tmp/transcript.jsonl",
+        1,
+        1,
+        "Bash",
+        {"command": "echo hi"},
+        result_text=f"{printed}\n",
+    )
+    session = Session("claude-code", "/tmp/transcript.jsonl", "sess-test", tool_calls=[call])
+    finding = next(
+        finding
+        for finding in run_rules([session], Policy())
+        if finding.rule == "SECRET_IN_TOOL_OUTPUT"
+    )
+    assert "at an unrecorded time" in finding.description
+    assert not shows(finding.description, printed)

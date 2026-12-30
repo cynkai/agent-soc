@@ -7,6 +7,7 @@ import json
 from typing import Any
 
 from . import __version__
+from .models import agent_label
 from .report import RULES, _findings_by_rule_rows
 
 _SEVERITY_ORDER = ("critical", "high", "medium", "low", "info")
@@ -189,6 +190,8 @@ def _render_findings(report: dict[str, Any]) -> str:
         category = str(f.get("category", ""))
         confidence = str(f.get("confidence", ""))
         location = _evidence_location(ev)
+        source = ev.get("source")
+        agent = agent_label(str(source)) if source else ""
         matched = ev.get("matched")
         excerpt = ev.get("excerpt")
         timestamp = ev.get("timestamp")
@@ -198,7 +201,7 @@ def _render_findings(report: dict[str, Any]) -> str:
         related = f.get("related_evidence") or []
         # data attributes for JS filter; values are escaped.
         search_blob = " ".join(
-            str(x) for x in [fid, severity, rule, title, category, confidence, location, matched or "", excerpt or "", description, remediation or "", session_id or ""]
+            str(x) for x in [fid, severity, rule, title, category, confidence, location, agent, matched or "", excerpt or "", description, remediation or "", session_id or ""]
         ).lower()
         parts.append(
             f'<article class="finding" data-severity="{_esc(severity.lower())}" data-search="{_esc(search_blob)}">'
@@ -213,6 +216,8 @@ def _render_findings(report: dict[str, Any]) -> str:
         parts.append(_meta_row("Category", category))
         parts.append(_meta_row("Confidence", confidence))
         parts.append(_meta_row("Evidence location", location))
+        if agent:
+            parts.append(_meta_row("Agent", agent))
         if timestamp:
             parts.append(_meta_row("Transcript timestamp", timestamp))
         if session_id:

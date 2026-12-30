@@ -101,6 +101,26 @@ def test_a_session_cannot_drive_the_terminal():
     assert COLOR_RE.sub("", page).isprintable() or "\x1b" not in COLOR_RE.sub("", page)
 
 
+def test_a_printed_key_names_service_agent_time_and_page_in_the_terminal():
+    secret = "sk-proj-AbCdEf1234567890XyZ9876543210"
+    call = ToolCall(
+        "claude-code",
+        "/logs/a.jsonl",
+        1,
+        1,
+        "Bash",
+        {"command": "env"},
+        "a",
+        cwd="/work/app",
+        timestamp="2026-01-15T10:00:03.000Z",
+        result_text=f"{secret}\n",
+    )
+    page = text(Session("claude-code", "/logs/a.jsonl", "a", "/work/app", tool_calls=[call]))
+    assert "OpenAI key · Claude Code · 2026-01-15T10:00:03.000Z" in page
+    assert "Revoke or rotate at https://platform.openai.com/api-keys" in page
+    assert secret not in page and secret[:12] not in page
+
+
 def use_terminal(monkeypatch):
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.delenv("NO_COLOR", raising=False)

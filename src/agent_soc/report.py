@@ -11,7 +11,7 @@ from typing import Any
 from urllib.parse import quote
 
 from . import SCHEMA_VERSION, TOOL_NAME, __version__
-from .models import Finding, Session, Severity
+from .models import Finding, Session, Severity, agent_label
 from .parsers.bounded import LIMIT_WARNING
 from .redact import compact_path, mask_credentials
 from .rules import RULES
@@ -411,6 +411,8 @@ def report_to_markdown(report: dict[str, Any]) -> str:
             location += f", tool {_md_code(ev['tool'])}"
         location += ")"
         lines.append(f"- **Evidence location:** {location}")
+        if ev.get("source"):
+            lines.append(f"- **Agent:** {_md_escape(agent_label(str(ev['source'])))}")
         if ev.get("timestamp"):
             lines.append(f"- **Transcript timestamp:** {_md_escape(ev['timestamp'])}")
         if ev.get("session_id"):
@@ -546,6 +548,9 @@ def report_to_sarif(report: dict[str, Any]) -> str:
     for finding in report.get("findings", []):
         evidence = finding["evidence"]
         message_parts = [finding["title"]]
+        description = finding.get("description")
+        if description:
+            message_parts.append(description)
         matched = evidence.get("matched")
         if matched:
             message_parts.append(f"Matched: {matched}")
@@ -585,6 +590,10 @@ def report_to_sarif(report: dict[str, Any]) -> str:
         if fingerprint:
             result["properties"]["fingerprint"] = fingerprint
             result["partialFingerprints"] = {"agentSoc/v1": fingerprint}
+        source = evidence.get("source")
+        if source:
+            result["properties"]["agent"] = agent_label(source)
+            result["properties"]["source"] = source
         tool = evidence.get("tool")
         if tool:
             result["properties"]["tool"] = tool
@@ -736,12 +745,17 @@ def report_to_junit(report: dict[str, Any]) -> str:
             f"Line: {line}",
             f"Location: {evidence.get('location', '')}",
         ]
+        if evidence.get("source"):
+            details.append(f"Agent: {agent_label(str(evidence['source']))}")
         if evidence.get("tool"):
             details.append(f"Tool: {evidence['tool']}")
         if evidence.get("session_id"):
             details.append(f"Session: {evidence['session_id']}")
         if evidence.get("timestamp"):
             details.append(f"Timestamp: {evidence['timestamp']}")
+        description = finding.get("description")
+        if description:
+            details.append(f"Description: {description}")
         remediation = finding.get("remediation")
         if remediation:
             details.append(f"Remediation: {remediation}")

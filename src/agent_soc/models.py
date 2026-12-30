@@ -7,6 +7,23 @@ from enum import Enum
 from typing import Any
 
 
+# Human names for the agent transcripts and input sources.
+AGENT_LABELS = {
+    "claude-code": "Claude Code",
+    "codex": "Codex",
+    "gemini": "Gemini CLI",
+    "copilot": "Copilot CLI",
+    "opencode": "OpenCode",
+    "cline": "Cline or Roo Code",
+    "all": "Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI, or Cline",
+}
+
+
+def agent_label(source: str) -> str:
+    """Return a human agent name for a transcript source id."""
+    return AGENT_LABELS.get(source, source)
+
+
 class Severity(str, Enum):
     CRITICAL = "critical"
     HIGH = "high"
@@ -95,6 +112,7 @@ class Evidence:
     path: str
     line: int
     location: str
+    source: str | None = None
     tool: str | None = None
     timestamp: str | None = None
     event_uuid: str | None = None
@@ -109,6 +127,8 @@ class Evidence:
             "line": self.line,
             "location": self.location,
         }
+        if self.source:
+            out["source"] = self.source
         if self.tool:
             out["tool"] = self.tool
         if self.session_id:

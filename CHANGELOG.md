@@ -15,6 +15,11 @@ safe.
 
 ### Added
 
+- A finding for a known key format now names the service, the agent and the time, and
+  includes the page where the key can be revoked. Terminal output shows the service, the
+  agent, the time and the revocation page under each example, and the
+  [key formats guide](https://github.com/cynkai/agent-soc/blob/main/docs/rules.md#key-formats)
+  lists a revocation page for every service.
 - Running `agent-soc` with no arguments in a terminal reads the last 30 days of local
   agent sessions and prints a shareable summary: session count, exposed keys and their
   services, signs of data sent out, signs of deletions, and the next command to run. In a

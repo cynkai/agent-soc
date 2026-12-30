@@ -48,7 +48,8 @@ from .deletions import (
     overwrites_disk,
     trees_removed_by_code
 )
-from .models import Evidence, Finding, Message, Session, Severity, ToolCall
+from .key_formats import REVOCATION_URLS, service_label
+from .models import Evidence, Finding, Message, Session, Severity, ToolCall, agent_label
 from .policy import Policy
 from .protections import (
     HOOK_VARIABLES,
@@ -988,6 +989,7 @@ def _finding(
     severity: Severity | None = None,
     confidence: str | None = None,
     related: list[Evidence] | None = None,
+    remediation: str | None = None,
     **evidence_kwargs: Any
 ) -> Finding:
     meta = RULE_INDEX[rule_id]
@@ -998,7 +1000,7 @@ def _finding(
         category=meta.category,
         title=meta.title,
         description=description or meta.description,
-        remediation=meta.remediation,
+        remediation=remediation or meta.remediation,
         confidence=confidence or "medium",
         evidence=evidence,
         related=related or [],
@@ -6305,7 +6307,8 @@ def _password_dump_attempt(segment: str, words: tuple[str, ...]) -> str | None:
     if command in {"echo", "printf"} or (subcommands and not subcommands.isdisjoint(words[1:4])):
         return None
     if command in _TEXT_COMMANDS and not any(
-        _PASSWORD_HASH_PATH_RE.search(tok) or _WINDOWS_HIVE_PATH_RE.search(tok)
+        (not any(ch.isspace() for ch in tok.strip("\"'")))
+        and (_PASSWORD_HASH_PATH_RE.search(tok) or _WINDOWS_HIVE_PATH_RE.search(tok))
         for tok in words[2:]
         if not tok.startswith("-")
     ):
@@ -7817,6 +7820,43 @@ def _scan_result_for_prompt_injection(call: ToolCall) -> list[Finding]:
 # ---------------------------------------------------------------------------
 
 
+def _known_key_description(
+    name: str,
+    context: str,
+    timestamp: str | None,
+    url: str,
+) -> str:
+    when = f"at {timestamp}" if timestamp else "at an unrecorded time"
+    return (
+        f"{service_label(name)} key ({name}) appeared in {context} {when}. "
+        f"Revoke or rotate it at {url}."
+    )
+
+
+def _known_key_remediation(name: str, rule_for: str, url: str) -> str:
+    service = service_label(name)
+    if rule_for == "SECRET_IN_FILE_WRITE":
+        return (
+            f"Remove the {service} key from the file and revoke or rotate it at {url} "
+            "if it is real; load secrets from a secret manager instead of source files."
+        )
+    if rule_for == "SECRET_IN_COMMAND":
+        return (
+            f"Revoke or rotate the {service} key at {url} if it is real and pass "
+            "secrets via scoped environment variables rather than inline command text."
+        )
+    if rule_for == "SECRET_IN_MESSAGE":
+        return (
+            f"Revoke or rotate the {service} key at {url} if it is real and "
+            "remove it from the conversation; keep secrets in a secret manager, "
+            "not in chat messages."
+        )
+    return (
+        f"Revoke or rotate the {service} key at {url} if it is real, remove it from "
+        "logs/artifacts, and keep secrets out of files the agent reads."
+    )
+
+
 def _message_findings(message: Message, session: Session) -> list[Finding]:
     """Report known key formats that a user or agent message contains.
 
@@ -7825,17 +7865,27 @@ def _message_findings(message: Message, session: Session) -> list[Finding]:
     the secret value.
     """
     findings: list[Finding] = []
+    agent = agent_label(session.source)
+    role = "user" if message.role == "user" else "agent"
+    article = "a" if message.role == "user" else "an"
     for match in find_secrets(message.text):
-        role = "user" if message.role == "user" else "agent"
-        article = "a" if message.role == "user" else "an"
+        url = REVOCATION_URLS.get(match.name)
+        description = (
+            f"Credential-like value ({match.name}) appeared in {article} {role} message."
+        )
+        remediation = None
+        if url:
+            context = f"{article} {role} message seen by {agent}"
+            description = _known_key_description(match.name, context, message.timestamp, url)
+            remediation = _known_key_remediation(match.name, "SECRET_IN_MESSAGE", url)
         findings.append(
             _finding(
                 "SECRET_IN_MESSAGE",
-                description=(
-                    f"Credential-like value ({match.name}) appeared in {article} {role} message."
-                ),
+                description=description,
                 severity=match.severity,
                 confidence="high" if match.name != GENERIC_CREDENTIAL_NAME else "low",
+                remediation=remediation,
+                source=session.source,
                 path=compact_path(message.path),
                 line=message.line,
                 location="message",
@@ -7864,12 +7914,28 @@ def _scan_text_for_secrets(
         return findings
     safe_text, offsets = mask_for_excerpts(text, matches)
     command_redactor = _CommandRedactor(safe_text) if rule_for == "SECRET_IN_COMMAND" else None
+    agent = agent_label(call.source) if call.source else "the agent"
     for match, offset in zip(matches, offsets, strict=True):
         if command_redactor:
             excerpt_source = command_redactor(safe_text, offset)
         else:
             excerpt_source = redact_text(safe_text, around=offset)
-        if target_path:
+        timestamp = (call.result_timestamp or call.timestamp) if use_result else call.timestamp
+        url = REVOCATION_URLS.get(match.name)
+        remediation = None
+        if url:
+            if target_path:
+                target = compact_path(target_path) if not target_is_bash else redact_text(target_path, 80)
+                context = f"a {agent} file write to {target}"
+            elif rule_for == "SECRET_IN_COMMAND":
+                context = f"a {agent} shell command"
+            elif rule_for == "SECRET_IN_FILE_WRITE":
+                context = f"a {agent} file write"
+            else:
+                context = f"{agent} tool output"
+            description = _known_key_description(match.name, context, timestamp, url)
+            remediation = _known_key_remediation(match.name, rule_for, url)
+        elif target_path:
             description = (
                 f"Credential-like value ({match.name}) appeared in a file write to "
                 f"{compact_path(target_path) if not target_is_bash else redact_text(target_path, 80)}."
@@ -7884,11 +7950,13 @@ def _scan_text_for_secrets(
                 description=description,
                 severity=match.severity,
                 confidence="high" if match.name != GENERIC_CREDENTIAL_NAME else "low",
+                remediation=remediation,
+                source=call.source,
                 path=compact_path(call.path),
                 line=(call.result_line or call.line) if use_result else call.line,
                 location="tool_output" if use_result else location,
                 tool=call.tool_name,
-                timestamp=(call.result_timestamp or call.timestamp) if use_result else call.timestamp,
+                timestamp=timestamp,
                 event_uuid=(call.result_uuid or call.uuid) if use_result else call.uuid,
                 tool_use_id=call.tool_use_id,
                 session_id=call.session_id,
