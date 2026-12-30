@@ -1,7 +1,7 @@
 # Releasing agent-soc
 
-Status: 0.5.0 was published to PyPI on 2026-12-31 via the GitHub
-`PYPI_API_TOKEN` repository secret, and GitHub release `v0.5.0` is published.
+Status: 0.5.1 was published to PyPI on 2026-12-31 via the GitHub
+`PYPI_API_TOKEN` repository secret, and GitHub release `v0.5.1` is published.
 Trusted publishing (OIDC) was the planned upload method, but the pending
 publisher failed with `invalid-publisher` for 0.3.0, so the workflow uses the
 API-token fallback. Only the owner performs the steps that need credentials,
@@ -142,7 +142,7 @@ upload step and does not replace the old files.
 
 ## What remains for the owner
 
-Nothing remains to publish 0.5.0: PyPI has 0.5.0 and GitHub release `v0.5.0`
+Nothing remains to publish 0.5.1: PyPI has 0.5.1 and GitHub release `v0.5.1`
 is live. For each future release only:
 
 - Confirm access to the PyPI account with 2FA and the existing `agent-soc`
