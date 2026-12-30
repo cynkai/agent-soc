@@ -1,10 +1,12 @@
-# Claude Code hook
+# Hooks
 
-`agent-soc hook` works at two points of a Claude Code session:
+`agent-soc hook` runs where an agent asks before it acts:
 
-- **Before a call** (`PreToolUse`): it judges the call and can stop it.
-- **When the session ends** (`SessionEnd`): it checks the whole session and tells you
-  if something serious happened.
+- **Claude Code**, at two points of a session:
+  - **Before a call** (`PreToolUse`): it judges the call and can stop it.
+  - **When the session ends** (`SessionEnd`): it checks the whole session and tells you
+    if something serious happened.
+- **Gemini CLI**, before a call (`BeforeTool`): the same judge, the same rules.
 
 It uses the same rules and policy files as `agent-soc scan`. Install `agent-soc` first,
 with `pip install agent-soc` or `uv tool install agent-soc`.
@@ -51,6 +53,51 @@ agent-soc hook: blocked tool call (1 finding(s): REMOTE_CODE_EXECUTION [critical
 - One check takes about 0.1 seconds.
 - To allow something for good, turn the rule off or lower its level in a
   [policy file](policy.md).
+
+## Gemini CLI: stop a call before it runs
+
+Gemini CLI asks before it runs a tool. Its hooks reference says a `BeforeTool` hook runs
+a command and can deny the call. Add this to `~/.gemini/settings.json`, or to
+`.gemini/settings.json` in one project:
+
+```json
+{
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "run_shell_command|write_file|replace",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agent-soc hook --min-severity critical",
+            "timeout": 10000
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+`timeout` is in milliseconds in Gemini CLI, not seconds as in Claude Code. The `matcher`
+is a regular expression over the tool names of Gemini CLI.
+
+A call with a finding of this severity or higher does not run. Gemini sees the same
+short reason on stderr, from exit code 2:
+
+```text
+agent-soc hook: blocked tool call (1 finding(s): REMOTE_CODE_EXECUTION [critical]). Follow the agent-soc policy before running this tool call.
+```
+
+- **The same rules and options.** `--min-severity`, `--baseline`, `--policy-preset`,
+  `--config` and `--no-config` work as they do below for Claude Code.
+- **The names are translated.** `run_shell_command` is judged as `Bash`, `write_file` as
+  `Write` and `replace` as `Edit`, the same as in a Gemini recording.
+- **An allowed call prints `{}`** on stdout, the JSON Gemini CLI reads as "go on".
+- **Errors never stop a call.** Bad hook input, a bad policy file or an unreadable
+  baseline exits 1, which Gemini CLI shows as a warning and then runs the call.
+- **Only `BeforeTool` here.** The end-of-session audit below describes Claude Code's
+  `SessionEnd`.
 
 ## Check each session at its end
 
@@ -242,8 +289,8 @@ The error never includes the baseline path, file contents, or exception text.
 
 ## Turn it off
 
-Remove the `agent-soc hook` entry from the settings file, or the whole `PreToolUse` or
-`SessionEnd` block if it has no other hooks.
+Remove the `agent-soc hook` entry from the settings file, or the whole `PreToolUse`,
+`BeforeTool` or `SessionEnd` block if it has no other hooks.
 
 ## Privacy
 
@@ -257,7 +304,9 @@ Remove the `agent-soc hook` entry from the settings file, or the whole `PreToolU
 ## Limits
 
 - The hook reads at most 1 MB of hook input from standard input.
-- It supports `PreToolUse` and `SessionEnd`. For any other or missing `hook_event_name`, it prints one fixed error line and exits 1 without scanning.
+- It supports `PreToolUse` and `SessionEnd` from Claude Code and `BeforeTool` from Gemini
+  CLI. For any other or missing `hook_event_name`, it prints one fixed error line and
+  exits 1 without scanning.
 - Bad or missing hook input, or a missing or unsupported transcript, makes the hook exit with code 1 and print one short error line to stderr.
 - With findings the hook exits 2. Before a call this stops the call. At the end of a session it only makes Claude Code show the message. Errors never exit 2, so they never stop a call.
 - A wrong hook option exits 1, so a typo in settings does not block another event.

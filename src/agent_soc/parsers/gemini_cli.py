@@ -94,7 +94,12 @@ def _records(path, warnings):
                     yield n, _decode(raw)
 
 
-def _normalize(name, args):
+def normalize_tool(name, args):
+    """Map a Gemini tool call to the names and arguments the rules use.
+
+    The hook reads the same names from a BeforeTool payload as this parser
+    reads from a recording, so both places judge a call the same way.
+    """
     name = _NAMES.get(name, name)
     args = args.copy()
     if name in ("Read", "Write", "Edit") and "path" in args:
@@ -172,7 +177,7 @@ def gemini(path: Path) -> Session:
                 if not name or not isinstance(args, dict):
                     warn()
                     continue
-                name, args = _normalize(name, args)
+                name, args = normalize_tool(name, args)
                 if name == "Bash" and not _string(args.get("command")):
                     warn()
                 if name in ("Read", "Write", "Edit") and not _string(args.get("file_path")):

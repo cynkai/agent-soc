@@ -6,15 +6,7 @@ all of it is for. The examples were checked on 2026-12-31 with version 0.5.1.
 Take the first item that nobody works on. When it is done, take it off this page and off the
 list in both READMEs in the same pull request.
 
-## 1. More agents that can be stopped
-
-**Today:** `agent-soc hook` understands Claude Code only.
-
-**Done when:** one more agent asks agent-soc before a call. Read first in its documentation
-that it offers such a hook. The example in `docs/hooks.md` is run by a test, like the one for
-Claude Code.
-
-## 2. One action, one finding
+## 1. One action, one finding
 
 - `history -c`, `wevtutil cl System` and `vssadmin delete shadows /all` are reported by
   two rules each.

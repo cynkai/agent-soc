@@ -1133,12 +1133,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     hook = sub.add_parser(
         "hook",
-        help="stop a risky call (PreToolUse) or audit a session (SessionEnd)",
+        help="stop a risky call (PreToolUse/BeforeTool) or audit a session (SessionEnd)",
         description=(
-            "Read one Claude Code hook JSON object from stdin. For PreToolUse, judge the "
-            "call and exit 2 to stop it when a finding meets the selected severity. For "
-            "SessionEnd, audit the transcript it names and exit 2 so that Claude Code "
-            "shows a short message. Errors exit 1 and never stop a call."
+            "Read one hook JSON object from stdin: PreToolUse or SessionEnd from Claude "
+            "Code, BeforeTool from Gemini CLI. Before a call, judge it and exit 2 to stop "
+            "it when a finding meets the selected severity. For SessionEnd, audit the "
+            "transcript it names and exit 2 so that Claude Code shows a short message. "
+            "Errors exit 1 and never stop a call."
         ),
     )
     hook.add_argument(

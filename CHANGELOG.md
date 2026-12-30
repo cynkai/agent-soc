@@ -24,6 +24,12 @@ safe.
   agent sessions and prints a shareable summary: session count, exposed keys and their
   services, signs of data sent out, signs of deletions, and the next command to run. In a
   pipe or CI it still prints help.
+- `agent-soc hook` stops a call of Gemini CLI as well: it reads a `BeforeTool` hook input,
+  judges `run_shell_command`, `write_file` and `replace` the way it judges a Gemini
+  recording, and exits 2 with the same short reason. An allowed call prints `{}` for
+  Gemini CLI to read. The
+  [guide](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md) has the settings,
+  and a test runs its example.
 
 ## 0.5.1 - 2026-12-31
 

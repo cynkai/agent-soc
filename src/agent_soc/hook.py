@@ -1,4 +1,4 @@
-"""Claude Code hook command: SessionEnd audits and PreToolUse blocking."""
+"""Hook command: Claude Code PreToolUse/SessionEnd and Gemini CLI BeforeTool."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from .baseline import BaselineFingerprints, apply_baseline, load_baseline
 from .custom_rules import run_policy_rules
 from .engine import ScanDiagnostics, analyze
 from .models import Session, Severity, ToolCall
+from .parsers.gemini_cli import normalize_tool
 from .policy import Policy
 from .report import build_coverage
 
@@ -22,14 +23,17 @@ EXIT_FINDINGS = 2
 # SessionEnd hook payloads are small; cap stdin to avoid unbounded reads.
 MAX_STDIN_BYTES = 1024 * 1024
 
+# Before a call: Claude Code sends PreToolUse, Gemini CLI sends BeforeTool.
+_CALL_EVENTS = {"PreToolUse": "claude-code", "BeforeTool": "gemini"}
+
 _ERR_INPUT = "agent-soc: hook: invalid hook input"
-_ERR_EVENT = "agent-soc: hook: only PreToolUse and SessionEnd are supported"
+_ERR_EVENT = "agent-soc: hook: only PreToolUse, BeforeTool and SessionEnd are supported"
 _ERR_TRANSCRIPT = "agent-soc: hook: missing or unsupported transcript"
 _ERR_BASELINE = "agent-soc: hook: baseline missing, invalid, or unsupported"
 _ERR_POLICY = "agent-soc: hook: policy error"
 _ERR_EVAL = "agent-soc: hook: evaluation error"
 
-# A PreToolUse block reason lists only static rule metadata, never tool input.
+# A before-a-call block reason lists only static rule metadata, never tool input.
 _MAX_BLOCK_RULES = 5
 
 
@@ -138,15 +142,18 @@ def _load_hook_policy(
     return load_policy_with_preset(preset_name, config_path=config_path, no_config=no_config)
 
 
-def _pretooluse_session(
-    payload: dict[str, Any], tool_name: str, tool_input: dict[str, Any]
+def _call_session(
+    payload: dict[str, Any], tool_name: str, tool_input: dict[str, Any], *, source: str
 ) -> Session:
-    """Build the in-memory Session/ToolCall a PreToolUse payload describes.
+    """Build the in-memory Session/ToolCall a before-a-call payload describes.
 
-    Field conventions match ClaudeCodeParser: source "claude-code", one call
-    with no result (the tool has not run), outcome "unknown". There is no
-    transcript, so the synthetic path is a fixed safe value.
+    Field conventions match the parser of the source: source "claude-code" or
+    "gemini", one call with no result (the tool has not run), outcome
+    "unknown". Gemini tool names and arguments go through the same mapping as
+    a Gemini recording, so both judge a call alike. There is no transcript, so
+    the synthetic path is a fixed safe value.
     """
+    path = "hook://pretooluse" if source == "claude-code" else "hook://beforetool"
 
     def text(key: str) -> str | None:
         value = payload.get(key)
@@ -155,8 +162,8 @@ def _pretooluse_session(
     session_id = text("session_id")
     cwd = text("cwd")
     call = ToolCall(
-        source="claude-code",
-        path="hook://pretooluse",
+        source=source,
+        path=path,
         line=1,
         order=1,
         tool_name=tool_name,
@@ -166,8 +173,8 @@ def _pretooluse_session(
         tool_use_id=text("tool_use_id"),
     )
     return Session(
-        source="claude-code",
-        path="hook://pretooluse",
+        source=source,
+        path=path,
         session_id=session_id,
         cwd=cwd,
         event_count=1,
@@ -179,7 +186,8 @@ def _format_block_message(findings: list[Any]) -> str:
     """A safe block reason: static rule ids/severities/counts only.
 
     Never echoes the tool name, tool input, paths, or exception text; Claude
-    Code shows stderr to the agent and the user on a PreToolUse exit 2.
+    Code and Gemini CLI both show stderr to the agent and the user when a
+    before-a-call hook exits 2.
     """
     entries: list[str] = []
     seen: set[str] = set()
@@ -202,8 +210,8 @@ def _format_block_message(findings: list[Any]) -> str:
     )
 
 
-def _run_pretooluse(
-    payload: dict[str, Any], *, severity: Severity, baseline: str | None,
+def _run_before_call(
+    payload: dict[str, Any], *, source: str, severity: Severity, baseline: str | None,
     policy_preset: str | None, config: str | None, no_config: bool,
 ) -> int:
     """Evaluate one tool call before it runs; exit 2 to block risky calls."""
@@ -215,6 +223,8 @@ def _run_pretooluse(
     if not isinstance(tool_input, dict):
         print(_ERR_INPUT, file=sys.stderr)
         return EXIT_ERROR
+    if source == "gemini":
+        tool_name, tool_input = normalize_tool(tool_name, tool_input)
 
     try:
         policy = _load_hook_policy(policy_preset, config, no_config)
@@ -224,7 +234,7 @@ def _run_pretooluse(
         return EXIT_ERROR
     policy.min_severity = severity
 
-    session = _pretooluse_session(payload, tool_name, tool_input)
+    session = _call_session(payload, tool_name, tool_input, source=source)
     try:
         findings = run_policy_rules([session], policy)
     except Exception:
@@ -242,6 +252,10 @@ def _run_pretooluse(
             findings, _suppressed = apply_baseline(findings, baseline_fingerprints)
 
     if not findings:
+        if source == "gemini":
+            # Gemini CLI parses stdout as JSON after exit 0; an empty object
+            # allows the call. It must stay a single line of JSON.
+            print("{}")
         return EXIT_OK
 
     # Exit 2 blocks the tool call; stderr is shown to the agent/user.
@@ -264,11 +278,13 @@ def run_hook(*, min_severity: str = "high", baseline: str | None = None,
         print(_ERR_INPUT, file=sys.stderr)
         return EXIT_ERROR
 
-    # SessionEnd audits the transcript; PreToolUse blocks risky calls.
-    # Do not scan for other/missing events.
-    if payload.get("hook_event_name") == "PreToolUse":
-        return _run_pretooluse(
-            payload, severity=severity, baseline=baseline,
+    # SessionEnd audits the transcript; before a call the judge blocks risky
+    # calls. Do not scan for other/missing events.
+    event = payload.get("hook_event_name")
+    source = _CALL_EVENTS.get(event) if isinstance(event, str) else None
+    if source is not None:
+        return _run_before_call(
+            payload, source=source, severity=severity, baseline=baseline,
             policy_preset=policy_preset, config=config, no_config=no_config,
         )
 
@@ -286,8 +302,8 @@ def run_hook(*, min_severity: str = "high", baseline: str | None = None,
         print(_ERR_TRANSCRIPT, file=sys.stderr)
         return EXIT_ERROR
 
-    # Load policy using the same precedence logic as scan (shared with
-    # PreToolUse via _load_hook_policy).
+    # Load policy using the same precedence logic as scan (shared with the
+    # before-a-call path via _load_hook_policy).
     try:
         policy = _load_hook_policy(policy_preset, config, no_config)
     except (FileNotFoundError, ValueError, OSError):

@@ -70,6 +70,7 @@ agent-soc에 먼저 묻고, 치명적인 것은 실행하지 않습니다. 확�
 ```
 
 `pip install agent-soc`나 `uv tool install agent-soc`로 먼저 설치해야 합니다.
+Gemini CLI는 `.gemini/settings.json`의 `BeforeTool` 훅으로 같은 방식으로 묻습니다.
 [훅 자세히 보기](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md)
 
 ## 할 수 없는 것
@@ -77,7 +78,8 @@ agent-soc에 먼저 묻고, 치명적인 것은 실행하지 않습니다. 확�
 - 정해진 패턴을 찾습니다. 찾은 것은 확인할 단서이지 증거가 아니며, 아무것도 나오지 않았다고
   안전했다는 뜻도 아닙니다.
 - 기록이나 명령에 드러난 것만 봅니다. 실행된 프로그램이 그 뒤에 한 일은 알 수 없습니다.
-- 샌드박스가 아닙니다. 훅은 명령을 하나씩 따로 판단하며, Claude Code에서만 됩니다.
+- 샌드박스가 아닙니다. 훅은 명령을 하나씩 따로 판단하며, Claude Code와 Gemini CLI에서
+  됩니다.
 
 [한계 자세히 보기](https://github.com/cynkai/agent-soc/blob/main/docs/limitations.md)
 
@@ -97,8 +99,7 @@ agent-soc에 먼저 묻고, 치명적인 것은 실행하지 않습니다. 확�
 다음에 할 일입니다. 위에 있을수록 중요하고, 언제 끝난 것인지는
 [로드맵](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md)에 있습니다.
 
-1. **더 많은 에이전트에서 막기.** 훅은 아직 Claude Code에서만 됩니다.
-2. **한 가지 일에는 한 가지 경고.** 두 번 보고되는 명령이 있습니다.
+1. **한 가지 일에는 한 가지 경고.** 두 번 보고되는 명령이 있습니다.
 
 **지금은 하지 않는 것:** 실제 세션에서 본 적 없는 공격에 대한 규칙, 새로운 보고서 형식, 서버가
 필요한 기능입니다.

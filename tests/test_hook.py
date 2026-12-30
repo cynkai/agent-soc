@@ -289,7 +289,7 @@ def test_hook_other_event_does_not_scan(
         assert rc == EXIT_ERROR
         assert rc != 2
         assert out == ""
-        assert err.strip() == "agent-soc: hook: only PreToolUse and SessionEnd are supported"
+        assert err.strip() == "agent-soc: hook: only PreToolUse, BeforeTool and SessionEnd are supported"
         assert "finding" not in err.lower()
 
 
@@ -303,7 +303,7 @@ def test_hook_missing_event_name_does_not_scan(
     assert rc == EXIT_ERROR
     assert rc != 2
     assert out == ""
-    assert err.strip() == "agent-soc: hook: only PreToolUse and SessionEnd are supported"
+    assert err.strip() == "agent-soc: hook: only PreToolUse, BeforeTool and SessionEnd are supported"
 
 
 def test_hook_bad_option_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
@@ -338,7 +338,8 @@ def test_docs_hook_examples_parse_and_have_timeout() -> None:
         assert hooks
         for group in hooks:
             for hook in group["hooks"]:
-                assert hook["timeout"] == {"SessionEnd": 60, "PreToolUse": 10}[event]
+                # Claude Code counts seconds, Gemini CLI milliseconds.
+                assert hook["timeout"] == {"SessionEnd": 60, "PreToolUse": 10, "BeforeTool": 10000}[event]
                 assert hook["command"].startswith("agent-soc hook")
 
 

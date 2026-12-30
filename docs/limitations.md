@@ -33,8 +33,9 @@ Read these before relying on a report:
 - **Transcripts can be incomplete, edited, or truncated**, and formats are
   undocumented and may change. No findings does **not** prove a session was
   safe.
-- **Little prevention.** Only the [PreToolUse hook](hooks.md) for Claude Code can stop a
-  call, and it judges each call alone. Everything else looks at recorded sessions.
+- **Little prevention.** Only the [before-a-call hook](hooks.md), `PreToolUse` for
+  Claude Code and `BeforeTool` for Gemini CLI, can stop a call, and it judges each call
+  alone. Everything else looks at recorded sessions.
   `agent-soc` is no sandbox.
 - CLI `scan` and MCP `scan_transcript` accept Claude Code JSONL, Codex
   `session_meta` and `response_item` calls/results in JSONL or JSONL.zst,

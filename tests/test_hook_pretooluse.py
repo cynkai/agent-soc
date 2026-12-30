@@ -12,7 +12,7 @@ import pytest
 from agent_soc.cli import EXIT_ERROR, EXIT_OK, main
 
 _ERR_INPUT = "agent-soc: hook: invalid hook input"
-_ERR_EVENT = "agent-soc: hook: only PreToolUse and SessionEnd are supported"
+_ERR_EVENT = "agent-soc: hook: only PreToolUse, BeforeTool and SessionEnd are supported"
 _ERR_POLICY = "agent-soc: hook: policy error"
 _ERR_EVAL = "agent-soc: hook: evaluation error"
 _BASELINE_ERROR = "agent-soc: hook: baseline missing, invalid, or unsupported"

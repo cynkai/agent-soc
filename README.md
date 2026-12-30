@@ -72,6 +72,7 @@ command and each file change, which takes about 0.1 seconds, and does not run wh
 ```
 
 It needs an installed `agent-soc` (`pip install agent-soc` or `uv tool install agent-soc`).
+Gemini CLI asks the same way, in a `BeforeTool` hook of `.gemini/settings.json`.
 [More about hooks](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md)
 
 ## More ways to use it
@@ -88,7 +89,8 @@ It needs an installed `agent-soc` (`pip install agent-soc` or `uv tool install a
 - It looks for patterns. A finding is a lead, not a proof, and no findings do not prove that
   a session was safe.
 - It sees what is in the log or in the call, not what a program does after it was started.
-- It is no sandbox. The hook judges one call at a time and works in Claude Code only.
+- It is no sandbox. The hook judges one call at a time and works in Claude Code and
+  Gemini CLI.
 
 [All limits](https://github.com/cynkai/agent-soc/blob/main/docs/limitations.md)
 
@@ -108,8 +110,7 @@ A change is progress if it makes the tool, in this order:
 What comes next, the most important first. The
 [roadmap](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md) says for each when it is done:
 
-1. **More agents that can be stopped.** The hook works in Claude Code only.
-2. **One action, one finding.** Some commands are reported twice.
+1. **One action, one finding.** Some commands are reported twice.
 
 **Not now:** rules for attacks that nobody has seen in a real session, more report formats,
 and anything that needs a server.
