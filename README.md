@@ -29,7 +29,7 @@ Without [uv](https://docs.astral.sh/uv/): `pip install agent-soc`. It needs Pyth
 
 | | For example |
 | --- | --- |
-| **Secrets** in output, commands and files | an API key that `env` prints |
+| **Secrets** in output, commands and files | an API key that `env` prints. It knows the key formats of over 70 services |
 | **Credentials** that are read | `cat .env`, `cat ~/.ssh/id_ed25519`, browser cookies |
 | **Data that leaves** your computer | `curl -F file=@.env https://...`, an upload after `.env` was read |
 | **Deletions** | `rm -rf` outside the project, `DROP TABLE`, `terraform destroy` |

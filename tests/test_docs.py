@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from agent_soc.cli import main
+from agent_soc.key_formats import KEY_FORMATS
 from agent_soc.rules import RULES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +75,12 @@ def test_the_guide_has_every_rule():
         assert rule.default_severity.value in levels[rule.id], rule.id
     assert f"All {len(RULES)} rules" in read("README.md")
     assert f"{len(RULES)}개" in read("README.ko.md")
+
+
+def test_the_guide_has_every_key_format():
+    section = read("docs/rules.md").split("## Key formats")[1]
+    rows = "".join(line for line in section.splitlines() if line.startswith("|"))
+    assert sorted(re.findall(r"`(\w+)`", rows)) == sorted({key_format.name for key_format in KEY_FORMATS})
 
 
 def test_the_picture_shows_what_the_demo_prints():

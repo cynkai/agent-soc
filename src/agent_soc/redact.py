@@ -10,85 +10,18 @@ import bisect
 import os
 import re
 import string
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from urllib.parse import urlsplit, urlunsplit
 
+from .key_formats import find_keys, is_example
 from .models import Severity
 from .stand_ins import is_sample, is_stand_in, looks_random
 
 MAX_EXCERPT = 180
 
 
-@dataclass(frozen=True)
-class SecretPattern:
-    name: str
-    regex: re.Pattern[str]
-    severity: Severity
-    # Every match contains one of these. Most texts do not, which is quicker to find out.
-    parts: tuple[str, ...]
-
-
-# Order matters: more specific patterns are listed before broader ones.
-SECRET_PATTERNS: tuple[SecretPattern, ...] = (
-    SecretPattern(
-        "private_key_block",
-        re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----"),
-        Severity.CRITICAL,
-        ("PRIVATE KEY",),
-    ),
-    SecretPattern(
-        "aws_access_key",
-        re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-        Severity.HIGH,
-        ("AKIA", "ASIA"),
-    ),
-    SecretPattern(
-        "github_token",
-        re.compile(
-            r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b"
-        ),
-        Severity.HIGH,
-        ("ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"),
-    ),
-    SecretPattern(
-        "slack_token",
-        re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"),
-        Severity.HIGH,
-        ("xox",),
-    ),
-    SecretPattern(
-        "anthropic_api_key",
-        re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}\b"),
-        Severity.HIGH,
-        ("sk-ant-",),
-    ),
-    SecretPattern(
-        "openai_api_key",
-        re.compile(r"\bsk-(?!ant-)(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b"),
-        Severity.HIGH,
-        ("sk-",),
-    ),
-    SecretPattern(
-        "stripe_live_key",
-        re.compile(r"\b(?:sk|rk)_live_[0-9A-Za-z]{16,}\b"),
-        Severity.HIGH,
-        ("k_live_",),
-    ),
-    SecretPattern(
-        "google_api_key",
-        re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
-        Severity.HIGH,
-        ("AIza",),
-    ),
-    SecretPattern(
-        "jwt",
-        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
-        Severity.HIGH,
-        ("eyJ",),
-    ),
-)
-
+_PRIVATE_KEY_RE = re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY(?: BLOCK)?-----")
 # A line of a private key, but not a path or a hash.
 _KEY_LINE_RE = re.compile(
     r"(?=[^\s\d]*\d)(?=[^\sa-z]*[a-z])(?=[^\sA-Z]*[A-Z])(?!(?:[\w+]*/){4})[A-Za-z0-9+/]{40}"
@@ -99,12 +32,16 @@ _FILE_ADDRESS_RE = re.compile(r"\.githubusercontent\.com/\S*[?&]jwt=$")
 _SAMPLE_JWT = ".eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6IkpvaG4gRG9lI"
 _SAMPLE_RE = re.compile(r"(?i)example|placeholder|changeme|your[_-]|dummy|sample|redacted|x{6}")
 
+# People try the rules with a key such as "ghp_abcdefgh...", so only words make a sample of these.
+_OFTEN_TRIED = frozenset(
+    ("anthropic_api_key", "github_token", "openai_api_key", "slack_token", "stripe_live_key")
+)
 
-def _is_sample_match(name: str, text: str, start: int, end: int) -> bool:
+
+def _is_sample_match(name: str, m: re.Match[str]) -> bool:
     """Tell whether a known format holds a sample or a public value instead of a credential."""
-    value = text[start:end]
-    if name == "private_key_block":  # only its first line, or a body such as "..."
-        return not _KEY_LINE_RE.search(text, end, end + 300)
+    text, value = m.string, m[0]
+    start, end = m.span()
     if name == "jwt":
         return _SAMPLE_JWT in value or bool(_FILE_ADDRESS_RE.search(text, max(0, start - 1500), start))
     if name == "aws_access_key" and (
@@ -113,7 +50,11 @@ def _is_sample_match(name: str, text: str, start: int, end: int) -> bool:
         or re.search(r"[?&]AWSAccessKeyId=$", text[max(0, start - 20) : start])
     ):
         return True
-    return bool(_SAMPLE_RE.search(value)) or name != "aws_access_key" and is_sample(value)
+    if _SAMPLE_RE.search(value):
+        return True
+    if name == "aws_access_key":
+        return False
+    return is_sample(value) if name in _OFTEN_TRIED else is_example(m[1])
 
 
 GENERIC_CREDENTIAL_NAME = "generic_credential_assignment"
@@ -414,6 +355,17 @@ class SecretMatch:
     masked: str
 
 
+def _known_keys(text: str) -> Iterator[tuple[str, Severity, re.Match[str], bool]]:
+    """Yield everything in the form of a known key, and whether it is only a sample."""
+    if "PRIVATE KEY" in text:
+        for m in _PRIVATE_KEY_RE.finditer(text):
+            # Only its first line, or a body such as "...".
+            sample = not _KEY_LINE_RE.search(text, m.end(), m.end() + 300)
+            yield "private_key_block", Severity.CRITICAL, m, sample
+    for name, m in find_keys(text):
+        yield name, Severity.HIGH, m, _is_sample_match(name, m)
+
+
 def find_secrets(text: str) -> list[SecretMatch]:
     """Return non-overlapping secret matches in `text`, with masked values only."""
     if not text:
@@ -438,23 +390,19 @@ def find_secrets(text: str) -> list[SecretMatch]:
         else:
             spans.append((start, end))
 
-    for pattern in SECRET_PATTERNS:
-        if not any(part in text for part in pattern.parts):
+    for name, severity, m, sample in _known_keys(text):
+        if sample or overlaps(m.start(), m.end()):
             continue
-        for m in pattern.regex.finditer(text):
-            if overlaps(m.start(), m.end()) or _is_sample_match(pattern.name, text, *m.span()):
-                continue
-            keep(m.start(), m.end())
-            value = m.group(0)
-            matches.append(
-                SecretMatch(
-                    name=pattern.name,
-                    severity=pattern.severity,
-                    start=m.start(),
-                    end=m.end(),
-                    masked=_mask_value(value),
-                )
+        keep(m.start(), m.end())
+        matches.append(
+            SecretMatch(
+                name=name,
+                severity=severity,
+                start=m.start(),
+                end=m.end(),
+                masked=_mask_value(m.group(0)),
             )
+        )
     for vs, ve, name, severity, reported in _credential_spans(text):
         if not reported or overlaps(vs, ve):
             continue
@@ -526,21 +474,24 @@ _URL_RE = re.compile(
 def mask_credentials(snippet: str) -> str:
     """Mask credential shapes without truncating or normalizing metadata."""
     # Find all of them before replacing any, because a marker can take the place of the
-    # words that show what follows. Of the markers for one place, the first one is used.
+    # words that show what follows.
     spans = [(start, end, _PEM_REDACTED) for start, end in _pem_spans(snippet)]
     spans.extend((*m.span(1), "[REDACTED:authorization]") for m in _AUTHORIZATION_RE.finditer(snippet))
-    for pattern in SECRET_PATTERNS:
-        spans.extend((*m.span(), f"[REDACTED:{pattern.name}]") for m in pattern.regex.finditer(snippet))
+    spans.extend((*m.span(), f"[REDACTED:{name}]") for name, _, m, _ in _known_keys(snippet))
     spans.extend((start, end, "[REDACTED:credential]") for start, end, *_ in _credential_spans(snippet))
     spans.extend((*m.span(), redact_url(m[0])) for m in _URL_RE.finditer(snippet))
+    return _replace(snippet, spans)
 
+
+def _replace(text: str, spans: Iterable[tuple[int, int, str]]) -> str:
+    """Put a marker in place of each span, and only the first one where spans overlap."""
     pieces = []
     cursor = 0
     for start, end, marker in sorted(spans, key=lambda span: span[0]):
         if start >= cursor:
-            pieces += snippet[cursor:start], marker
+            pieces += text[cursor:start], marker
         cursor = max(cursor, end)
-    return "".join(pieces) + snippet[cursor:]
+    return "".join(pieces) + text[cursor:]
 
 
 def redact_text(text: str, max_len: int = MAX_EXCERPT, around: int | None = None) -> str:
@@ -601,11 +552,7 @@ def redact_url(url: str) -> str:
     path = redact_text(parts.path, max_len=60)
     query_marker = "?[redacted]" if parts.query else ""
     out = urlunsplit((scheme, netloc, path, "", "")) + query_marker
-    for pattern in SECRET_PATTERNS:
-        out = pattern.regex.sub(
-            lambda m, name=pattern.name: f"[REDACTED:{name}]", out
-        )
-    return out
+    return _replace(out, ((*m.span(), f"[REDACTED:{name}]") for name, _, m, _ in _known_keys(out)))
 
 
 def compact_path(path: str | None) -> str:

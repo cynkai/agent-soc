@@ -7,7 +7,7 @@ transcripts and sends no telemetry; Python setup and package installation may
 require network access.
 
 Copy [session-audit.yml](../examples/session-audit.yml) into `.github/workflows/`
-in the repository that contains your transcripts. The example uses `v0.5.0`.
+in the repository that contains your transcripts. The example uses `v0.5.1`.
 Pin the action by the release tag or commit SHA you have reviewed.
 The older `v0.1.0` tag predates the action.
 
@@ -31,7 +31,7 @@ jobs:
           # Changed-session discovery diffs against the event base.
           fetch-depth: 0
           persist-credentials: false
-      - uses: cynkai/agent-soc@v0.5.0
+      - uses: cynkai/agent-soc@v0.5.1
         id: audit
         with:
           fail-on: high
@@ -45,7 +45,7 @@ jobs:
 Audit one known file or directory instead of changed files:
 
 ```yaml
-      - uses: cynkai/agent-soc@v0.5.0
+      - uses: cynkai/agent-soc@v0.5.1
         with:
           path: transcripts/session.jsonl
           fail-on: critical
@@ -64,7 +64,7 @@ Several paths go on separate lines:
 Use a stricter preset (or `relaxed` to report less):
 
 ```yaml
-      - uses: cynkai/agent-soc@v0.5.0
+      - uses: cynkai/agent-soc@v0.5.1
         with:
           path: transcripts/
           policy-preset: strict
@@ -127,7 +127,7 @@ agent-soc scan --write-baseline baseline.json transcripts/
 Commit the file and pass its path:
 
 ```yaml
-      - uses: cynkai/agent-soc@v0.5.0
+      - uses: cynkai/agent-soc@v0.5.1
         with:
           path: transcripts/
           baseline: baseline.json
@@ -167,7 +167,7 @@ jobs:
           BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: |
           git show "$BASE_REF:$BASELINE_PATH" > "$RUNNER_TEMP/trusted-baseline.json"
-      - uses: cynkai/agent-soc@v0.5.0
+      - uses: cynkai/agent-soc@v0.5.1
         with:
           baseline: ${{ runner.temp }}/trusted-baseline.json
           fail-on: high

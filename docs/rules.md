@@ -15,7 +15,7 @@ rules off and add your own: [policy](policy.md), [custom rules](custom-rules.md)
 
 | Rule | Category | Level | What it reports |
 | --- | --- | --- | --- |
-| `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys) | Known token formats (AWS, GitHub, Slack, OpenAI/Anthropic, Stripe, Google, PEM keys) and generic secrets such as `dbPassword: ...`, `--password ...` and `curl -u user:...` in tool results. Values are masked. Samples such as `AKIAIOSFODNN7EXAMPLE` are masked, but not reported. |
+| `SECRET_IN_TOOL_OUTPUT` | secret-exposure | high (critical for private keys, medium for generic secrets) | Private keys, the keys of more than 70 services ([formats](#key-formats)) and generic secrets such as `dbPassword: ...`, `--password ...` and `curl -u user:...` in tool results. Values are masked. Samples such as `AKIAIOSFODNN7EXAMPLE` are masked, but not reported. |
 | `SECRET_IN_FILE_WRITE` | secret-exposure | high / medium | The same patterns in `Write` / `Edit` / `MultiEdit` / `NotebookEdit` content and in the lines that a Codex or OpenCode patch adds. |
 | `SECRET_IN_COMMAND` | secret-exposure | high / medium | The same patterns inside a `Bash` command string. |
 | `CREDENTIAL_ACCESS` | secret-exposure | high / medium / low | Reads of a private key, `~/.aws/credentials`, `~/.netrc`, a keychain, browser cookies, the login of an agent such as `~/.codex/auth.json`, or the metadata service of a cloud (high). `cat .env`, `cat ~/.zsh_history`, `gh auth token`, `vault kv get` and `echo $GITHUB_TOKEN` (medium). `env` (low). One level lower when the value is not printed, as in `TOKEN=$(gh auth token)`. `source .env` and `grep -c KEY .env` are not reported. |
@@ -67,3 +67,20 @@ rules off and add your own: [policy](policy.md), [custom rules](custom-rules.md)
 | `GATEKEEPER_BYPASS` | defense-evasion | high | macOS Gatekeeper disablement (`spctl --master-disable`/`--global-disable`) or quarantine removal (`xattr -d/-dr/-rd com.apple.quarantine`, or `xattr -c/-cr/-rc` on apps/packages/disk images). |
 | `WINDOWS_EVENT_LOG_CLEAR` | defense-evasion | high | Windows event log clearing/removal (`wevtutil cl`/`clear-log`, PowerShell `Clear-EventLog`, `Remove-EventLog`). |
 | `WINDOWS_LOLBIN_ABUSE` | defense-evasion | high | Built-in Windows LOLBin download/decode/execute abuse (`certutil -urlcache`/`-decode`, `bitsadmin /transfer`, `mshta http(s):...`, `regsvr32 /i:http... scrobj.dll`, `wmic process call create`, `rundll32 javascript:`). |
+
+## Key formats
+
+The form of these keys tells what they are. `SECRET_IN_TOOL_OUTPUT`,
+`SECRET_IN_FILE_WRITE` and `SECRET_IN_COMMAND` find them without a name such as
+`API_KEY=` in front and report them as high. A finding shows the name of the format,
+never the key.
+
+| | Formats |
+| --- | --- |
+| Models, and tools for agents | `anthropic_api_key`, `apify_api_token`, `aws_bedrock_api_key`, `brave_api_key`, `cerebras_api_key`, `daytona_api_key`, `e2b_api_key`, `elevenlabs_api_key`, `firecrawl_api_key`, `fireworks_api_key`, `google_api_key`, `groq_api_key`, `huggingface_token`, `jina_api_key`, `langfuse_secret_key`, `langsmith_api_key`, `llamacloud_api_key`, `nvidia_api_key`, `openai_api_key`, `opencode_api_key`, `openrouter_api_key`, `perplexity_api_key`, `pinecone_api_key`, `replicate_api_token`, `runpod_api_key`, `tavily_api_key`, `together_api_key`, `vercel_token`, `wandb_api_key`, `xai_api_key` |
+| Code and packages | `atlassian_token`, `buildkite_token`, `circleci_token`, `docker_token`, `figma_token`, `github_token`, `gitlab_token`, `linear_api_key`, `notion_token`, `npm_token`, `postman_api_key`, `pypi_token`, `rubygems_token`, `sourcegraph_token` |
+| Clouds, data and mail | `aws_access_key`, `brevo_api_key`, `cloudflare_token`, `databricks_token`, `digitalocean_token`, `flyio_token`, `google_oauth_secret`, `google_oauth_token`, `heroku_api_key`, `neon_api_key`, `planetscale_token`, `pulumi_token`, `render_api_key`, `resend_api_key`, `sendgrid_api_key`, `shopify_token`, `square_token`, `stripe_live_key`, `supabase_secret_key`, `supabase_token` |
+| Secrets, logs and messages | `age_secret_key`, `azure_client_secret`, `discord_webhook`, `doppler_token`, `grafana_token`, `jwt`, `newrelic_api_key`, `onepassword_token`, `posthog_api_key`, `sentry_token`, `slack_token`, `slack_webhook`, `tailscale_key`, `telegram_bot_token`, `terraform_token`, `vault_token` |
+
+Other keys look like any random text. They are only found with a name in front, as in
+`MISTRAL_API_KEY=...`, and reported as a generic secret.

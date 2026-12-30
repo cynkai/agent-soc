@@ -11,6 +11,30 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
+## 0.5.1 - 2026-12-31
+
+Secret detection knows the keys of over 70 services instead of seven. Until now, many
+keys were not masked when they stood alone in a text, so reports, replays and answers
+of the MCP server could show them. Please update if you share any of these.
+
+### Fixed
+
+- Keys of Gemini (`AQ.`), OpenCode, OpenRouter, Groq, xAI, Hugging Face, GitLab, npm,
+  PyPI, Docker, Telegram and many others are found and masked without a name such as
+  `API_KEY=` in front. With a name, they are now high instead of medium, and count as
+  new for an existing baseline. The
+  [guide](https://github.com/cynkai/agent-soc/blob/main/docs/rules.md#key-formats)
+  has all formats ([#328]).
+- The `GITHUB_TOKEN` of GitHub Actions, which has a new format since April 2026, and
+  the addresses of Slack and Discord webhooks are found and masked ([#328]).
+- Keys of all formats are found next to letters of another language, as in
+  `키는 sk-...입니다`, and at the start of a line in a JSON string ([#328]).
+- The names of SSH algorithms, such as `sk-ssh-ed25519-cert-v01@openssh.com`, are not
+  reported as an OpenAI key ([#328]).
+- A crafted text of one megabyte could stop a scan for minutes ([#328]).
+
+[#328]: https://github.com/cynkai/agent-soc/pull/328
+
 ## 0.5.0 - 2026-12-31
 
 This release reads the sessions of three more agents, can stop a dangerous command

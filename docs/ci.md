@@ -43,7 +43,7 @@ jobs:
           # Changed-session discovery diffs against the event base.
           fetch-depth: 0
           persist-credentials: false
-      - uses: cynkai/agent-soc@v0.5.0
+      - uses: cynkai/agent-soc@v0.5.1
         id: audit
         with:
           fail-on: high
@@ -67,7 +67,7 @@ one per line; empty = changed session files), `changed`, `base`, `fail-on`
 
 ```bash
 # Install (pinned example)
-python -m pip install "agent-soc==0.5.0"
+python -m pip install "agent-soc==0.5.1"
 
 # Fail the job on high/critical findings (exit 2). Exit 1 means scan/config error.
 agent-soc scan path/to/session.jsonl --fail-on high --format json --json report.json --md report.md
@@ -113,7 +113,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install agent-soc
-        run: python -m pip install --disable-pip-version-check --no-input "agent-soc==0.5.0"
+        run: python -m pip install --disable-pip-version-check --no-input "agent-soc==0.5.1"
 
       - name: Scan session transcript
         id: scan

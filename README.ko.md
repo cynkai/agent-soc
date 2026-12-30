@@ -25,7 +25,7 @@ uvx agent-soc scan --since 7d --source all  # 지난 일주일, 모든 에이전
 
 | | 예 |
 | --- | --- |
-| 출력, 명령, 파일에 나온 **비밀값** | `env`가 출력한 API 키 |
+| 출력, 명령, 파일에 나온 **비밀값** | `env`가 출력한 API 키. 70여 개 서비스의 키 형식을 알아봅니다 |
 | **저장된 인증 정보** 읽기 | `cat .env`, `cat ~/.ssh/id_ed25519`, 브라우저 쿠키 |
 | **밖으로 나가는 데이터** | `curl -F file=@.env https://...`, `.env`를 읽은 뒤의 업로드 |
 | **삭제** | 프로젝트 밖의 `rm -rf`, `DROP TABLE`, `terraform destroy` |
