@@ -2,22 +2,23 @@
 
 [English](https://github.com/cynkai/agent-soc/blob/main/README.md)
 
-**코딩 에이전트가 실제로 무엇을 했는지 보여 줍니다. 실행한 명령, 출력한 비밀값, 밖으로 보낸 데이터까지.**
+**코딩 에이전트는 "완료했습니다"라고 말합니다. 실제로 무엇을 했는지 확인해 보세요.**
 
 Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI는 모든 세션의 기록을 컴퓨터에
-남깁니다. agent-soc는 이 기록을 읽고 다시 볼 만한 것을 골라 줍니다. 위험한 명령을 실행 전에
-막을 수도 있습니다. 아무것도 외부로 보내지 않고, 출력하는 모든 곳에서 비밀값을 가립니다.
+남깁니다. agent-soc는 이 기록을 읽고 실행한 명령, 출력된 비밀값, 밖으로 보낸 데이터를 보여
+줍니다. 위험한 명령을 실행 전에 막을 수도 있습니다. 아무것도 외부로 보내지 않고, 출력하는
+모든 곳에서 비밀값을 가립니다.
 
-![agent-soc demo의 출력: 에이전트가 .env를 읽고 curl로 올린 뒤 폴더를 지웠습니다](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/terminal.svg)
+![에이전트는 "Done. The build script is fixed."라고만 말했지만, 기록에는 .env를 읽고 curl로 올리고 폴더에 rm -rf를 실행한 일이 남아 있습니다](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/terminal.svg)
 
 ## 써 보기
 
 ```sh
-uvx agent-soc demo                          # 만들어 둔 예시 세션
-uvx agent-soc scan --latest                 # 가장 최근 Claude Code 세션
-uvx agent-soc scan --since 7d --source all  # 지난 일주일, 모든 에이전트
+uvx agent-soc scan --since 7d --source all  # 내 지난 일주일, 모든 에이전트
+uvx agent-soc demo                          # 그림에 나온 예시 세션
 ```
 
+계정도 설정도 필요 없습니다. 기록은 agent-soc가 알아서 찾고, Cline과 Roo Code도 읽습니다.
 [uv](https://docs.astral.sh/uv/)가 없으면 `pip install agent-soc`로 설치합니다. Python 3.10
 이상이 필요합니다.
 
@@ -60,19 +61,46 @@ uvx agent-soc scan --since 7d --source all  # 지난 일주일, 모든 에이전
 }
 ```
 
-`pip install agent-soc`나 `uv tool install agent-soc`로 먼저 설치해야 합니다. 세션이 끝날 때
-알려 주는 설정은 [훅 안내](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md)에
-있습니다.
+`pip install agent-soc`나 `uv tool install agent-soc`로 먼저 설치해야 합니다.
+[훅 자세히 보기](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md)
 
 ## 할 수 없는 것
 
 - 정해진 패턴을 찾습니다. 찾은 것은 확인할 단서이지 증거가 아니며, 아무것도 나오지 않았다고
   안전했다는 뜻도 아닙니다.
-- 기록이나 명령에 드러난 것만 봅니다. 실행된 프로그램이 그 뒤에 한 일이나, 누군가 기록에서
-  지운 것은 알 수 없습니다.
-- 훅은 명령을 하나씩 따로 판단하며, Claude Code에서만 됩니다.
+- 기록이나 명령에 드러난 것만 봅니다. 실행된 프로그램이 그 뒤에 한 일은 알 수 없습니다.
+- 샌드박스가 아닙니다. 훅은 명령을 하나씩 따로 판단하며, Claude Code에서만 됩니다.
 
 [한계 자세히 보기](https://github.com/cynkai/agent-soc/blob/main/docs/limitations.md)
+
+## 나아갈 방향
+
+**목표:** agent-soc를 처음 보는 사람이 명령 하나를 실행하고, 1분 안에 자기 에이전트에 대해
+몰랐던 사실 하나와 지금 할 일을 알게 되는 것입니다.
+
+다음 순서로 더 나아져야 발전입니다.
+
+1. **더 정확하게.** 평소 작업에서 '치명적'이 나오지 않아야 합니다. 규칙 하나를 더하는 것보다
+   잘못된 경고 하나를 없애는 것이 낫습니다.
+2. **더 알기 쉽게.** 첫 화면이 무슨 일이 있었고 무엇을 해야 하는지 쉬운 말로 알려 줍니다.
+3. **더 간편하게.** 첫 결과를 보는 데 계정도, 설치 과정도, 설정도 필요 없습니다.
+4. **더 안전하게.** 네트워크 코드와 원격 측정이 없고, 비밀값은 모두 가립니다.
+
+다음에 할 일입니다. 위에 있을수록 중요하고, 언제 끝난 것인지는
+[로드맵](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md)에 있습니다.
+
+1. **인자 없이도 답하기.** 지금은 `uvx agent-soc`만 실행하면 도움말만 나옵니다.
+2. **출력된 키의 대처법.** 어느 서비스의 키가 언제 나왔고 어디서 폐기하는지 알려 줍니다.
+3. **메시지 속의 키.** 채팅에 붙여 넣은 키는 아직 찾지 못합니다.
+4. **더 많은 에이전트에서 막기.** 훅은 아직 Claude Code에서만 됩니다.
+5. **한 가지 일에는 한 가지 경고.** 두 번 보고되는 명령이 있습니다.
+
+**지금은 하지 않는 것:** 실제 세션에서 본 적 없는 공격에 대한 규칙, 새로운 보고서 형식, 서버가
+필요한 기능입니다.
+
+**코딩 에이전트라면** 새 아이디어 대신 로드맵의 첫 항목을 맡으세요. 자기 컴퓨터의 기록으로
+고치기 전과 후를 재고, PR에는 개수만 적으며, 기록은 절대 커밋하지 않습니다.
+[기여 방법](https://github.com/cynkai/agent-soc/blob/main/CONTRIBUTING.md)
 
 ## 더 보기
 
@@ -80,7 +108,8 @@ uvx agent-soc scan --since 7d --source all  # 지난 일주일, 모든 에이전
 [명령줄 사용법](https://github.com/cynkai/agent-soc/blob/main/docs/usage.md) ·
 [CI에서 쓰기](https://github.com/cynkai/agent-soc/blob/main/docs/ci.md) ·
 [MCP 서버와 스킬 점검](https://github.com/cynkai/agent-soc/blob/main/docs/config-audit.md) ·
-[정책 설정](https://github.com/cynkai/agent-soc/blob/main/docs/policy.md) ·
-[남은 작업](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md)
+[정책 설정](https://github.com/cynkai/agent-soc/blob/main/docs/policy.md)
+
+기록에서 몰랐던 것을 찾으셨나요? 스타를 눌러 주시면 다른 사람이 찾는 데 도움이 됩니다.
 
 MIT 라이선스

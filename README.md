@@ -1,29 +1,29 @@
-<!-- Keep this page short: what it is, how to try it, where to read more. Details belong in docs/. -->
+<!-- Keep this page short: what it is, how to try it, where it is going. Details belong in docs/. -->
 # agent-soc
 
 [![CI](https://github.com/cynkai/agent-soc/actions/workflows/ci.yml/badge.svg)](https://github.com/cynkai/agent-soc/actions/workflows/ci.yml)
 [![PyPI](https://img.shields.io/pypi/v/agent-soc.svg)](https://pypi.org/project/agent-soc/)
-[![Python versions](https://img.shields.io/pypi/pyversions/agent-soc.svg)](https://pypi.org/project/agent-soc/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](https://github.com/cynkai/agent-soc/blob/main/LICENSE)
 
-**See what your coding agent really did: the commands it ran, the secrets it printed, the data it sent.**
+**Your coding agent says "Done". See what it really did.**
 
 Claude Code, Codex, OpenCode, Gemini CLI and Copilot CLI keep a log of every session on
-your computer. agent-soc reads these logs and shows what deserves a second look. It can
-also stop a dangerous command before it runs. Nothing leaves your computer, and secrets
-are masked in everything it prints.
+your computer. agent-soc reads these logs and shows the commands that ran, the secrets
+that were printed and the data that was sent. It can also stop a dangerous command before
+it runs. Nothing leaves your computer, and secrets are masked in everything it prints.
 
-![The output of agent-soc demo: the agent read .env, uploaded it with curl and deleted a folder](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/terminal.svg)
+![The agent said: Done. The build script is fixed. Its log shows more: it read .env, ran curl to upload that file, and ran rm -rf on a folder](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/terminal.svg)
 
 ## Try it
 
 ```sh
-uvx agent-soc demo                          # a made-up session
-uvx agent-soc scan --latest                 # your last Claude Code session
-uvx agent-soc scan --since 7d --source all  # the last week, all agents
+uvx agent-soc scan --since 7d --source all  # your last week, all agents
+uvx agent-soc demo                          # the made-up session in the picture
 ```
 
-Without [uv](https://docs.astral.sh/uv/): `pip install agent-soc`. It needs Python 3.10 or newer.
+There is no account and nothing to set up: agent-soc finds the logs by itself. Cline and Roo
+Code work, too. Without [uv](https://docs.astral.sh/uv/): `pip install agent-soc`. It needs
+Python 3.10 or newer.
 
 ## What it finds
 
@@ -64,55 +64,63 @@ which takes about 0.1 seconds, and does not run what is critical:
 ```
 
 It needs an installed `agent-soc` (`pip install agent-soc` or `uv tool install agent-soc`).
-[More about hooks](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md), also for a
-report at the end of each session.
+[More about hooks](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md)
 
-## Where else it helps
+## More ways to use it
 
-- **In CI:** the [GitHub Action](https://github.com/cynkai/agent-soc/blob/main/docs/ci.md)
-  fails a pull request whose agent session has serious findings. There is a workflow for
-  code scanning too.
-- **Before you add an MCP server or a skill:** `agent-soc config-audit mcp .mcp.json`
-  [reads its configuration](https://github.com/cynkai/agent-soc/blob/main/docs/config-audit.md)
-  without starting it.
-- **To show what happened:** `agent-soc replay --latest -o replay.html` makes a timeline for
-  the browser, without arguments, paths and chat.
-  [Look at an example](https://github.com/cynkai/agent-soc/blob/main/docs/investigate.md).
-- **For an overview:** `agent-soc stats --since 2w --source all` counts sessions, calls and
-  findings, also as a [page with charts](https://github.com/cynkai/agent-soc/blob/main/docs/stats.md).
-- **With your own rules:** [policy files and baselines](https://github.com/cynkai/agent-soc/blob/main/docs/policy.md),
-  [custom rules](https://github.com/cynkai/agent-soc/blob/main/docs/custom-rules.md).
-- **Inside an agent:** a [Claude Code plugin](https://github.com/cynkai/agent-soc/blob/main/docs/plugin.md)
-  and a local [MCP server](https://github.com/cynkai/agent-soc/blob/main/docs/mcp.md).
+- **Before you add an MCP server or a skill:** [read its configuration](https://github.com/cynkai/agent-soc/blob/main/docs/config-audit.md) without starting it
+- **To show what happened:** [a timeline for the browser](https://github.com/cynkai/agent-soc/blob/main/docs/investigate.md), without paths and chat
+- **For an overview:** [counts and charts](https://github.com/cynkai/agent-soc/blob/main/docs/stats.md) of your sessions
+- **In CI:** [a GitHub Action](https://github.com/cynkai/agent-soc/blob/main/docs/ci.md) that fails on serious findings
+- **With your own rules:** [policy files](https://github.com/cynkai/agent-soc/blob/main/docs/policy.md) and [custom rules](https://github.com/cynkai/agent-soc/blob/main/docs/custom-rules.md)
+- **Inside an agent:** [a Claude Code plugin](https://github.com/cynkai/agent-soc/blob/main/docs/plugin.md) and [an MCP server](https://github.com/cynkai/agent-soc/blob/main/docs/mcp.md)
 
 ## What it cannot do
 
 - It looks for patterns. A finding is a lead, not a proof, and no findings do not prove that
   a session was safe.
-- It sees what is in the log or in the call. What a program does after it was started, and
-  what somebody deleted from a log, stays hidden.
-- The hook judges one call at a time and works in Claude Code only.
+- It sees what is in the log or in the call, not what a program does after it was started.
+- It is no sandbox. The hook judges one call at a time and works in Claude Code only.
 
 [All limits](https://github.com/cynkai/agent-soc/blob/main/docs/limitations.md)
 
-## Supported agents
+## Where this is going
 
-| Agent | Where it looks |
-| --- | --- |
-| Claude Code | `~/.claude/projects/` |
-| Codex | `~/.codex/sessions/`, also `.jsonl.zst` |
-| OpenCode | `~/.local/share/opencode/opencode.db` |
-| Gemini CLI | `~/.gemini/tmp/` |
-| Copilot CLI | `~/.copilot/session-state/` |
-| Cline and Roo Code | the storage folder of VS Code |
+**The goal:** somebody who has never heard of agent-soc runs one command and learns, within
+a minute, something true about their own agents that they did not know, and what to do now.
+
+A change is progress if it makes the tool, in this order:
+
+1. **Truer.** Everyday work has no critical finding. One false alarm less is worth more than
+   one rule more.
+2. **Clearer.** The first screen says in plain words what happened and what to do.
+3. **Easier.** The first result needs no account, no setup and no configuration.
+4. **More private.** No network code, no telemetry, and every secret is masked.
+
+What comes next, the most important first. The
+[roadmap](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md) says for each when it is done:
+
+1. **An answer without arguments.** `uvx agent-soc` alone only prints its help today.
+2. **What to do about a printed key.** Name the service, the time and the page to revoke it.
+3. **Keys in messages.** A key that was pasted into the chat is missed today.
+4. **More agents that can be stopped.** The hook works in Claude Code only.
+5. **One action, one finding.** Some commands are reported twice.
+
+**Not now:** rules for attacks that nobody has seen in a real session, more report formats,
+and anything that needs a server.
+
+**Are you a coding agent?** Take the first open item of the roadmap, not a new idea. Measure
+on your own logs before and after, write only the counts into the pull request, and never
+commit a log. [How to contribute](https://github.com/cynkai/agent-soc/blob/main/CONTRIBUTING.md)
 
 ## More
 
 [Using the command line](https://github.com/cynkai/agent-soc/blob/main/docs/usage.md) ·
-[Roadmap](https://github.com/cynkai/agent-soc/blob/main/docs/roadmap.md) ·
+[Where each agent keeps its logs](https://github.com/cynkai/agent-soc/blob/main/docs/usage.md#scan-your-local-agent-sessions) ·
 [Changelog](https://github.com/cynkai/agent-soc/blob/main/CHANGELOG.md) ·
-[Contributing](https://github.com/cynkai/agent-soc/blob/main/CONTRIBUTING.md) ·
 [Security](https://github.com/cynkai/agent-soc/blob/main/SECURITY.md) ·
 [한국어](https://github.com/cynkai/agent-soc/blob/main/README.ko.md)
+
+Did it find something in your logs that you did not know? A star helps others to find it, too.
 
 MIT license

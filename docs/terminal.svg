@@ -1,6 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="792" height="444" viewBox="0 0 792 444" role="img" aria-labelledby="t">
-<title id="t">The output of uvx agent-soc demo in a terminal</title>
-<rect width="792" height="444" rx="10" fill="#0d1117"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="792" height="556" viewBox="0 0 792 556" role="img" aria-labelledby="t">
+<title id="t">The agent said: Done. The build script is fixed. The output of uvx agent-soc demo shows the rest.</title>
+<g font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">
+<g font-size="14" fill="#818b98"><text x="2" y="14">What the agent said</text><text x="2" y="98">What its log shows</text></g>
+<rect x="1" y="25" width="312" height="44" rx="14" fill="#ddf4ff" stroke="#80ccff"/>
+<text x="20" y="53" font-size="18" fill="#0a3069">Done. The build script is fixed.</text></g>
+<g transform="translate(0 112)">
+<rect width="792" height="444" rx="10" fill="#0d1117" stroke="#30363d"/>
 <circle cx="24" cy="22" r="6" fill="#ff5f57"/>
 <circle cx="44" cy="22" r="6" fill="#febc2e"/>
 <circle cx="64" cy="22" r="6" fill="#28c840"/>
@@ -17,5 +22,6 @@
 <text y="356"><tspan x="22.0" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#e3b341">MEDIUM</tspan><tspan x="106.0" textLength="210.0" lengthAdjust="spacingAndGlyphs" font-weight="bold">Recursive forced deletion</tspan><tspan x="332.8" textLength="117.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">DESTRUCTIVE_RM</tspan></text>
 <text y="377"><tspan x="106.0" textLength="243.6" lengthAdjust="spacingAndGlyphs">line 6: rm -rf /project/build</tspan></text>
 <text y="419"><tspan x="22.0" textLength="487.2" lengthAdjust="spacingAndGlyphs">Leads to check, not proof. Details and advice: --format md</tspan></text>
+</g>
 </g>
 </svg>
