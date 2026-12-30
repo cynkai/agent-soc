@@ -20,25 +20,25 @@ No npm package is published; the npm name is a separate decision.
 <summary>Prefer a pinned archive (reviewable snapshot)?</summary>
 
 To run a reviewable snapshot instead, use the
-`v0.4.1` release commit from the GitHub archive. This downloads and executes
+`v0.5.0` release commit from the GitHub archive. This downloads and executes
 code with your user permissions, and each run needs network access to GitHub
 and your package index. The pin covers the project, not its build or runtime
 dependencies.
 
 ```sh
-uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/5c54ab96c9ac862e03877ef872ab955d63156880.zip agent-soc demo
+uvx --isolated --no-cache --from https://github.com/cynkai/agent-soc/archive/25b231e463afab0b4dda0fa041774d47eaefd4e5.zip agent-soc demo
 ```
 
 In an activated, disposable Python 3.10+ virtual environment, you can install
 the same snapshot instead. It stays installed in that environment.
 
 ```sh
-python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/5c54ab96c9ac862e03877ef872ab955d63156880.zip
+python -m pip install --no-cache-dir https://github.com/cynkai/agent-soc/archive/25b231e463afab0b4dda0fa041774d47eaefd4e5.zip
 agent-soc demo
 ```
 
 Before running either archive command, review the
-[pinned revision](https://github.com/cynkai/agent-soc/tree/5c54ab96c9ac862e03877ef872ab955d63156880)
+[pinned revision](https://github.com/cynkai/agent-soc/tree/25b231e463afab0b4dda0fa041774d47eaefd4e5)
 and trust the package sources you use.
 
 Maintainers: from a trusted checkout run `python tests/test_quickstart.py FULL_COMMIT_SHA`
