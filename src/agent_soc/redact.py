@@ -127,7 +127,21 @@ _COMMAND_RE = re.compile(
     rf"""(?:sshpass[ \t]+-p[ \t]*|m(?:ysql|ariadb)[\w-]*{_WORDS}-p(?=[^\s-])"""
     rf"""|mongo\w*{_WORDS}-p[ \t]+|docker[ \t]+login{_WORDS}-p[ \t]+|redis-cli{_WORDS}-a[ \t]+"""
     rf"""|curl{_WORDS}-[a-zA-Z]{{0,5}}u[\w.@%+-]{{1,64}}:"""
+    rf"""|(?:zip|unzip){_WORDS}-P[ \t]+"""
+    rf"""|7z\w*{_WORDS}-p(?=[^\s-])"""
+    rf"""|ldap(?:search|modify|add|delete|compare|whoami|passwd)\w*{_WORDS}-[a-zA-Z]{{0,8}}w[ \t]+"""
     rf"""|config(?:ure)?[ \t]+set[ \t]+[^\s"'=]{{0,100}}?(?i:{_NAME_END})[ \t]+){_ARGUMENT}"""
+)
+# `smbclient //host/share -U user%PASSWORD` carries the password after `%`.
+_SMB_USER_RE = re.compile(
+    r"""smbclient\b[^\r\n;|&]{0,200}?[ \t]-[a-zA-Z]{0,5}U[ \t]+[^\s%'"]{1,64}%"""
+    r"""(?P<password>[^\s"'`;|&<>()]{8,})"""
+)
+# `htpasswd -b[opts] file user PASSWORD` takes the password as the last positional arg.
+_HTPASSWD_RE = re.compile(
+    r"""htpasswd\b[^\r\n;|&]{0,120}?[ \t]-[a-zA-Z]*b[a-zA-Z]*[ \t]+"""
+    r"""[^\s"'`;|&<>()]+[ \t]+[^\s"'`;|&<>()]+[ \t]+"""
+    r"""(?P<password>[^\s"'`;|&<>()]{8,})"""
 )
 # `<password>VALUE</password>`, `<string name="api_key">VALUE</string>` in an Android app, and
 # `<key>API_KEY</key> <string>VALUE</string>` in a property list.
@@ -217,7 +231,23 @@ def _option_values(text: str) -> Iterator[tuple[int, int, int]]:
 
 # The forms of credentials without an operator, and words of which a text has one with each form.
 _FORMS = (
-    (_COMMAND_RE, ("sshpass", "mysql", "mariadb", "mongo", "docker", "redis-cli", "curl", "config")),
+    (
+        _COMMAND_RE,
+        (
+            "sshpass",
+            "mysql",
+            "mariadb",
+            "mongo",
+            "docker",
+            "redis-cli",
+            "curl",
+            "config",
+            "zip",
+            "unzip",
+            "7z",
+            "ldap",
+        ),
+    ),
     (_STATEMENT_RE, ("password", "identified")),
     (_ELEMENT_RE, ("</",)),
 )
@@ -238,6 +268,12 @@ def _named_values(text: str, lowered: str) -> Iterator[tuple[int, int, int]]:
                 name = match.start() + len(before.rstrip(_NAME_CHARACTERS))
             if not _OTHER_FIELD_RE.match(text, name, start):
                 yield name, start, end
+    for pattern, word in ((_SMB_USER_RE, "smbclient"), (_HTPASSWD_RE, "htpasswd")):
+        if word not in lowered:
+            continue
+        for match in pattern.finditer(text):
+            start, end = match.span("password")
+            yield match.start(), start, end
 
 
 def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, bool]]:
