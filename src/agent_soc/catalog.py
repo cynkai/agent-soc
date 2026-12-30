@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 import re
 import stat
+import sys
 import time as _time
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,7 +32,6 @@ DEFAULT_GEMINI_DIR = "~/.gemini/tmp"
 DEFAULT_COPILOT_DIR = "~/.copilot/session-state"
 DEFAULT_CODEX_DIR = "~/.codex/sessions"
 DEFAULT_OPENCODE_DB = "~/.local/share/opencode/opencode.db"
-DEFAULT_CLINE_DIR = "~/Library/Application Support/Code/User/globalStorage"
 
 
 def default_claude_dir() -> Path:
@@ -41,8 +42,34 @@ def default_codex_dir() -> Path:
     return Path(os.path.expanduser(DEFAULT_CODEX_DIR))
 
 
+def _cline_dir_for(
+    platform: str, environ: Mapping[str, str], home: Path
+) -> Path:
+    """Return the VS Code Code globalStorage directory for the platform."""
+    if platform == "darwin":
+        return home / "Library" / "Application Support" / "Code" / "User" / "globalStorage"
+    if platform.startswith("win"):
+        appdata = environ.get("APPDATA", "").strip()
+        base = Path(os.path.expanduser(appdata)) if appdata else home / "AppData" / "Roaming"
+        if not base.is_absolute():
+            base = home / "AppData" / "Roaming"
+        return base / "Code" / "User" / "globalStorage"
+    config_home = environ.get("XDG_CONFIG_HOME", "").strip()
+    base = Path(os.path.expanduser(config_home)) if config_home else home / ".config"
+    if not base.is_absolute():
+        base = home / ".config"
+    return base / "Code" / "User" / "globalStorage"
+
+
 def default_cline_dir() -> Path:
-    return Path(os.path.expanduser(DEFAULT_CLINE_DIR))
+    home = Path(os.path.expanduser("~"))
+    return _cline_dir_for(sys.platform, os.environ, home)
+
+
+def _resolve_cline_dir(cline_dir: str | Path | None) -> Path:
+    if cline_dir:
+        return Path(os.path.expanduser(str(cline_dir)))
+    return default_cline_dir()
 
 
 def default_opencode_db() -> Path:
@@ -218,7 +245,7 @@ def discover_cline_sessions(
     Searches under the Code globalStorage directory for
     ``api_conversation_history.json`` files nested under ``tasks/`` folders.
     """
-    root = Path(os.path.expanduser(str(cline_dir or DEFAULT_CLINE_DIR)))
+    root = _resolve_cline_dir(cline_dir)
     candidates: list[Path] = []
     # Walk the globalStorage tree and find api_conversation_history.json files
     # that are inside a tasks/ subdirectory.
@@ -358,7 +385,7 @@ def discover_latest(
     if source in ("copilot", "all"):
         found.extend(discover_copilot_sessions(copilot_dir))
     if source in ("cline", "all"):
-        root = Path(os.path.expanduser(str(cline_dir or DEFAULT_CLINE_DIR)))
+        root = _resolve_cline_dir(cline_dir)
         found.extend(discover_cline_sessions(root))
     if source in ("opencode", "all"):
         found.extend(discover_opencode_dbs(opencode_db))
@@ -469,7 +496,7 @@ def list_sessions(
         for path in resolve_opencode_db_paths(opencode_db):
             _add_file(path, "opencode")
     if source in ("cline", "all"):
-        root = Path(os.path.expanduser(str(cline_dir or DEFAULT_CLINE_DIR)))
+        root = _resolve_cline_dir(cline_dir)
         for path in discover_cline_sessions(root):
             _add_file(path, "cline")
 

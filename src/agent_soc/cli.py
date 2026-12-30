@@ -17,7 +17,6 @@ from . import TOOL_NAME, __version__
 from .baseline import apply_baseline, load_baseline, render_baseline
 from .catalog import (
     DEFAULT_CODEX_DIR,
-    DEFAULT_CLINE_DIR,
     DEFAULT_COPILOT_DIR,
     DEFAULT_GEMINI_DIR,
     DEFAULT_OPENCODE_DB,
@@ -815,7 +814,7 @@ def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
         type=Path,
         help=(
             "Code globalStorage directory for Cline/Roo transcripts (default: "
-            f"{DEFAULT_CLINE_DIR}, or $XDG_DATA_HOME/Code/globalStorage when present)"
+            f"{default_cline_dir()})"
         ),
     )
     parser.add_argument(

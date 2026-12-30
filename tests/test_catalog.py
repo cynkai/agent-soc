@@ -4,7 +4,15 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
-from agent_soc.catalog import default_opencode_db, list_sessions, resolve_opencode_db_paths
+import agent_soc.catalog as catalog
+from agent_soc.catalog import (
+    default_cline_dir,
+    default_opencode_db,
+    discover_cline_sessions,
+    discover_latest,
+    list_sessions,
+    resolve_opencode_db_paths,
+)
 from agent_soc.cli import main
 from agent_soc.engine import load_sessions
 from agent_soc.mcp_server import call_tool
@@ -69,6 +77,65 @@ def test_default_opencode_db_prefers_xdg(tmp_path, monkeypatch):
     # Relative XDG_DATA_HOME should be ignored.
     monkeypatch.setenv("XDG_DATA_HOME", "relative/path")
     assert default_opencode_db() != Path("relative/path/opencode/opencode.db")
+
+
+def test_default_cline_dir_uses_platform_locations(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+
+    monkeypatch.setattr(catalog.sys, "platform", "darwin")
+    assert default_cline_dir() == (
+        home / "Library" / "Application Support" / "Code" / "User" / "globalStorage"
+    )
+
+    monkeypatch.setattr(catalog.sys, "platform", "linux")
+    assert default_cline_dir() == home / ".config" / "Code" / "User" / "globalStorage"
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    assert default_cline_dir() == xdg / "Code" / "User" / "globalStorage"
+    monkeypatch.setenv("XDG_CONFIG_HOME", "relative")
+    assert default_cline_dir() == home / ".config" / "Code" / "User" / "globalStorage"
+
+    monkeypatch.setattr(catalog.sys, "platform", "win32")
+    assert default_cline_dir() == home / "AppData" / "Roaming" / "Code" / "User" / "globalStorage"
+    roaming = tmp_path / "roaming"
+    monkeypatch.setenv("APPDATA", str(roaming))
+    assert default_cline_dir() == roaming / "Code" / "User" / "globalStorage"
+
+
+def test_cline_default_dir_is_discovered_without_flag(tmp_path, monkeypatch, capsys):
+    root = tmp_path / "globalStorage"
+    transcript = (
+        root / "saoudrizwan.claude-dev" / "tasks" / "task-1" / "api_conversation_history.json"
+    )
+    transcript.parent.mkdir(parents=True)
+    transcript.write_text(json.dumps([
+        {"role": "user", "content": [{"type": "text", "text": "Hello"}]},
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "t1", "name": "execute_command",
+             "input": {"command": "ls"}}
+        ]},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "t1",
+             "content": [{"type": "text", "text": "output"}]}
+        ]},
+    ]))
+    monkeypatch.setattr(catalog, "default_cline_dir", lambda: root)
+
+    assert discover_cline_sessions() == [transcript]
+    assert discover_latest(source="cline") == [transcript]
+    rows = list_sessions(str(tmp_path / "no-claude"), source="cline")
+    assert [(row["source"], row["transcript"]) for row in rows] == [
+        ("cline", str(transcript))
+    ]
+    assert main(["sessions", "--source", "cline", "--json"]) == 0
+    cli_sessions = json.loads(capsys.readouterr().out)["sessions"]
+    assert [row["transcript"] for row in cli_sessions] == [str(transcript)]
+    result = call_tool("list_sessions", {"source": "cline"})
+    mcp_sessions = json.loads(result["content"][0]["text"])["sessions"]
+    assert [row["transcript"] for row in mcp_sessions] == [str(transcript)]
 
 
 def test_list_sessions_expands_tilde_claude_dir(tmp_path, monkeypatch):

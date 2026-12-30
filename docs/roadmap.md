@@ -45,8 +45,6 @@ Worth closing when one of them turns up in a real session.
   `unzip -P`, `7z -p`, `ldapsearch -w`, `htpasswd -b` and `smbclient -U user%...`, blocks
   in YAML (`password: |`), lists (`tokens = ["..."]`) and Makefiles
   (`API_TOKEN := ...`).
-- **Cline and Roo Code** are found by themselves only on a Mac. On Linux and Windows
-  `--cline-dir` is needed, although its help text promises more.
 - **Nested commands:** `curl -k` in `ssh host "..."` is missed. So are
   `"$(case $x in a) rm -rf /etc;; esac)"` and a script that Python code writes and the
   shell then runs.

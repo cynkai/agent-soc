@@ -25,6 +25,11 @@ safe.
   services, signs of data sent out, signs of deletions, and the next command to run. In a
   pipe or CI it still prints help.
 
+### Fixed
+
+- Cline and Roo Code sessions are found in their default VS Code folders on Linux and
+  Windows, not only on macOS.
+
 ## 0.5.1 - 2026-12-31
 
 Secret detection knows the keys of over 70 services instead of seven. Until now, many

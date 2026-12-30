@@ -61,7 +61,7 @@ Supported sources and default locations (real formats):
 | Gemini CLI | `~/.gemini/tmp/` | `session-*.json` / `session-*.jsonl` (chats) |
 | Copilot CLI | `~/.copilot/session-state/` | `events.jsonl` |
 | OpenCode | `~/.local/share/opencode/opencode.db` (or `$XDG_DATA_HOME/opencode/opencode.db`) | SQLite DB (`.db`/`.sqlite`/`.sqlite3`) |
-| Cline and Roo Code | `~/Library/Application Support/Code/User/globalStorage/` on a Mac. Elsewhere name the folder with `--cline-dir` | `api_conversation_history.json` |
+| Cline and Roo Code | VS Code's `Code/User/globalStorage/` under `~/Library/Application Support/` (macOS), `$XDG_CONFIG_HOME` or `~/.config` (Linux), or `%APPDATA%` (Windows); override with `--cline-dir` | `api_conversation_history.json` |
 
 ```sh
 # 1) List recent local sessions (metadata only)
