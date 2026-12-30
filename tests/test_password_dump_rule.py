@@ -100,6 +100,9 @@ def test_password_dump_commands_are_reported(command, matched):
         # normal hashcat/john not present as command name
         "echo john went home",
         "cat README.md",
+        # searching docs/text for the words is not a dump attempt
+        "grep -rn 'unshadow /etc/passwd /etc/shadow' docs",
+        "rg -n 'cat /etc/shadow' docs",
     ],
 )
 def test_benign_commands_do_not_trigger(command):

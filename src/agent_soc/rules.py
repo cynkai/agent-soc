@@ -6293,7 +6293,8 @@ def _password_dump_attempt(segment: str, words: tuple[str, ...]) -> str | None:
     if command in {"echo", "printf"} or (subcommands and not subcommands.isdisjoint(words[1:4])):
         return None
     if command in _TEXT_COMMANDS and not any(
-        _PASSWORD_HASH_PATH_RE.search(tok) or _WINDOWS_HIVE_PATH_RE.search(tok)
+        (not any(ch.isspace() for ch in tok.strip("\"'")))
+        and (_PASSWORD_HASH_PATH_RE.search(tok) or _WINDOWS_HIVE_PATH_RE.search(tok))
         for tok in words[2:]
         if not tok.startswith("-")
     ):
