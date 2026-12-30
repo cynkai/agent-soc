@@ -1,7 +1,6 @@
 import re
 import socket
 import subprocess
-from collections import Counter
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -44,14 +43,11 @@ def test_demo_evidence(tmp_path, capsys):
     page = out.read_text(encoding="utf-8")
     assert page == (ROOT / "docs/demo.html").read_text(encoding="utf-8")
     guide = (ROOT / "docs/investigate.md").read_text(encoding="utf-8")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
     calls = replay.demo().tool_calls
     assert [c.tool_name for c in calls[2:]] == ["Edit", "Read", "Bash", "Bash"]
-    assert len(calls) == 6 and "6 synthetic calls" in readme
+    assert len(calls) == 6
     rows = re.findall(r"\| (\d+) \| (\w+) \| `(\w+)` \| (\d+|—) \|", guide)
-    assert len(rows) == 4 and "4 findings" in readme
-    for (line, level), count in Counter(row[:2] for row in rows).items():
-        assert f"{count} {level.lower()} at line {line}" in readme
+    assert len(rows) == 4
     steps = re.findall(r'data-step="(\d+)">L(\d+)', page)
     assert [int(line) for _, line in steps] == [3, 4, 5]
     for index, line in steps:
@@ -109,11 +105,11 @@ def test_demo_accessibility():
 
 def test_walkthrough_links():
     guide = (ROOT / "docs/investigate.md").read_text(encoding="utf-8")
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert re.search(r"\]\([^)]*docs/investigate\.md\)", readme)
-    assert "agent-soc demo -o replay.html" in readme
+    usage = (ROOT / "docs/usage.md").read_text(encoding="utf-8")
+    assert "](investigate.md)" in usage
+    assert "agent-soc demo -o replay.html" in usage
     assert guide.count("<details>") == guide.count("</details>") == 4
-    for source, target, prefix in [(guide, guide, ""), (guide, readme, "../README.md")]:
+    for source, target, prefix in [(guide, guide, ""), (guide, usage, "usage.md")]:
         headings = re.findall(r"^## (.+)$", target, re.M)
         anchors = {title.lower().replace(" ", "-") for title in headings}
         links = re.findall(r"\]\(" + re.escape(prefix) + r"#([^)]+)\)", source)

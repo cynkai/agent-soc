@@ -22,6 +22,7 @@ from .catalog import (
     DEFAULT_GEMINI_DIR,
     DEFAULT_OPENCODE_DB,
     SOURCES,
+    default_cline_dir,
     default_opencode_db,
     list_sessions,
     normalize_source,
@@ -59,7 +60,8 @@ _SOURCE_LABEL = {
     "gemini": "Gemini CLI",
     "copilot": "Copilot CLI",
     "opencode": "OpenCode",
-    "all": "Claude Code, Codex, OpenCode, Gemini CLI, or Copilot CLI",
+    "cline": "Cline or Roo Code",
+    "all": "Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI, or Cline",
 }
 
 
@@ -249,14 +251,12 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         warnings=[],
         coverage=_coverage(sessions),
     )
-    print("Synthetic demo: no local sessions read or sample commands executed.")
-    print(_human_report(report))
-    print("Ready for a local audit? List file metadata only: agent-soc sessions --source all")
-    print('Choose a trusted file: agent-soc scan "PATH" (replace PATH with its full path).')
-    print("An OpenCode database can include multiple sessions. Keep paths and reports private.")
+    print("Synthetic demo: a made-up session. No local sessions are read, and no command runs.\n")
+    print(_human_report(report, args.format))
+    print("Your own sessions:  agent-soc scan --latest --source all")
     if args.output is not None:
         return replay(args)
-    print("Save an offline replay with: agent-soc demo -o replay.html")
+    print("As a timeline:      agent-soc demo -o replay.html")
     return EXIT_OK
 
 
@@ -380,6 +380,10 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
         if args.source in ("copilot", "all"):
             data["copilot_dir"] = mask_credentials(
                 compact_path(os.path.expanduser(str(args.copilot_dir)))
+            )
+        if args.source in ("cline", "all"):
+            data["cline_dir"] = mask_credentials(
+                compact_path(os.path.expanduser(str(args.cline_dir or default_cline_dir())))
             )
         if args.source in ("opencode", "all"):
             data["opencode_db"] = mask_credentials(
@@ -854,10 +858,12 @@ def build_parser() -> argparse.ArgumentParser:
     sample = sub.add_parser(
         "demo", help="Try a synthetic audit without local sessions",
         description="Audit bundled synthetic events offline. No local sessions are read "
-                    "and no sample commands are executed. Prints a Markdown report.",
+                    "and no sample commands are executed.",
     )
     sample.add_argument("-o", "--output", metavar="FILE",
                         help=replay_help)
+    sample.add_argument("--format", choices=["text", "md"], default=None,
+                        help="report format (default: text in a terminal, md for files and pipes)")
     sample.set_defaults(func=_cmd_demo, demo=True)
 
     player = sub.add_parser("replay", help="Create a private offline HTML timeline")
@@ -1132,12 +1138,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     hook = sub.add_parser(
         "hook",
-        help="audit one SessionEnd hook transcript from stdin",
+        help="stop a risky call (PreToolUse) or audit a session (SessionEnd)",
         description=(
-            "Read one Claude Code SessionEnd hook JSON object from stdin, audit the "
-            "transcript it names, and print a short user-visible message to stderr "
-            "only when findings meet the selected severity. For SessionEnd findings "
-            "it exits 2 so Claude Code shows the message; other cases never exit 2."
+            "Read one Claude Code hook JSON object from stdin. For PreToolUse, judge the "
+            "call and exit 2 to stop it when a finding meets the selected severity. For "
+            "SessionEnd, audit the transcript it names and exit 2 so that Claude Code "
+            "shows a short message. Errors exit 1 and never stop a call."
         ),
     )
     hook.add_argument(

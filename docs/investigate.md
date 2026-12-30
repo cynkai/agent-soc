@@ -82,4 +82,4 @@ process if exposure is plausible. Check whether the directory targeted by
 
 </details>
 
-[Try the other path](#build-edit) · [Run the same audit locally](../README.md#replay-an-incident-offline)
+[Try the other path](#build-edit) · [Run the same audit locally](usage.md#replay-an-incident-offline)

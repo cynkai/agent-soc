@@ -17,7 +17,8 @@ configured the same hook or server manually, remove the duplicate registration.
 - At SessionEnd, [the hook](hooks.md) reads the closing session's transcript
   and discovers project and user policies. It reports high and critical
   findings by default. Claude may wait for the audit at shutdown. This is an
-  after-the-fact check. It never blocks commands or prevents session exit.
+  after-the-fact check. It never blocks commands or prevents session exit. To
+  stop a call before it runs, add the [PreToolUse hook](hooks.md).
 - The [local MCP server](mcp.md) lets Claude list rules and sessions and scan
   selected or recent transcripts. It reads policies and baselines only when
   explicitly requested. Tool results enter Claude's context. Treat even

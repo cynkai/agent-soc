@@ -132,9 +132,9 @@ def test_hook_file_filters() -> None:
     assert hooks["agent-soc-skill"].search("skills/demo/SKILL.md")
 
 
-def test_readme_documents_pre_commit_hooks() -> None:
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert ".pre-commit-config.yaml" in readme
-    assert "pre-commit install" in readme
+def test_the_ci_guide_documents_pre_commit_hooks() -> None:
+    guide = (ROOT / "docs/ci.md").read_text(encoding="utf-8")
+    assert ".pre-commit-config.yaml" in guide
+    assert "pre-commit install" in guide
     for hook_id in ("agent-soc", "agent-soc-mcp", "agent-soc-skill"):
-        assert f"- id: {hook_id}" in readme
+        assert f"- id: {hook_id}" in guide

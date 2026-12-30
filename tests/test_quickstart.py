@@ -11,7 +11,7 @@ REPO = "https://github.com/cynkai/agent-soc"
 
 
 def quickstart_pin():
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    text = (ROOT / "docs/usage.md").read_text(encoding="utf-8")
     match = re.search(r"\[pinned revision\]\(" + re.escape(REPO) + r"/tree/([a-f0-9]{40})\)", text)
     assert match, "Review link must use a full GitHub commit SHA"
     sha = match.group(1)
@@ -30,9 +30,9 @@ if __name__ == "__main__":
         sys.exit("Supply the full SHA of a reviewed public commit")
     sha = sys.argv[1]
     if sha != quickstart_pin():
-        sys.exit("Reviewed commit differs from README")
+        sys.exit("Reviewed commit differs from docs/usage.md")
     with tempfile.TemporaryDirectory(prefix="quickstart café ") as work:
-        # Never execute command text or arbitrary URLs from the README.
+        # Never execute command text or arbitrary URLs from the page.
         subprocess.run(
             ["uvx", "--isolated", "--no-cache", "--from", f"{REPO}/archive/{sha}.zip",
              "agent-soc", "demo", "-o", "demo.html"],

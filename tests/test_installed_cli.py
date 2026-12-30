@@ -50,7 +50,7 @@ def test_first_run_demo(tmp_path, cli):
     result = cli("demo")
     assert result.returncode == 0, result.stderr
     assert "Synthetic demo" in result.stdout and "demo.jsonl" in result.stdout
-    assert "agent-soc sessions --source all" in result.stdout
+    assert "agent-soc scan --latest --source all" in result.stdout
     assert set(tmp_path.iterdir()) == before
     path = tmp_path / "PRIVATE café.html"
     saved = cli("demo", "-o", str(path))

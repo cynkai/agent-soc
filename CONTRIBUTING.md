@@ -65,7 +65,10 @@ agent-soc scan tests/fixtures/claude_code_suspicious.jsonl --quiet --fail-on hig
 
 - `src/agent_soc/` - the CLI, parsers, rules, masking, report and replay code
 - `tests/` - pytest suite and synthetic fixtures
-- `docs/` - usage, config audit, action and release documentation
+- `README.md` - what the project is and how to try it. It stays below 150 lines, and a
+  test checks that. Everything else goes to `docs/`
+- `docs/` - guides. `docs/rules.md` has one row for each rule, `docs/roadmap.md` the
+  open work
 - `action.yml` and `scripts/github_action.py` - the composite GitHub Action
 - `skills/agent-soc/` - the agent skill instructions
 

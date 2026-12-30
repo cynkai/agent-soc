@@ -68,7 +68,7 @@ exist. For future releases, keep these in place:
 2. In one PR, bump `__version__` in `src/agent_soc/__init__.py` (patch for
    fixes, minor for features; 0.x while pre-1.0), complete `CHANGELOG.md` from
    `git log --oneline vPREVIOUS..main`, and name the new tag in the install and
-   Action examples (`README.md`, `docs/action.md`, `examples/`). Leave out bugs
+   Action examples (`docs/usage.md`, `docs/ci.md`, `docs/action.md`, `examples/`). Leave out bugs
    that appeared after the previous release, and run each example of an entry
    exactly as it is written. Merge it right before step 5, because the examples
    need the tag.
@@ -111,7 +111,7 @@ exist. For future releases, keep these in place:
    ```
    Check <https://pypi.org/project/agent-soc/> and publish the GitHub
    release.
-9. Point the quickstart archive in `README.md` at the release commit. Its SHA is
+9. Point the pinned archive in `docs/usage.md` at the release commit. Its SHA is
    only known now. Verify it with `python tests/test_quickstart.py FULL_SHA`.
 
 ## Rollback and yanking

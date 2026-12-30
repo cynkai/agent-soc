@@ -389,9 +389,6 @@ def list_sessions(
     until_ns: int | None = None,
 ) -> list[dict]:
     source = normalize_source(source)
-    if source in ("cline",) and not isinstance(cline_dir, (str, Path)):
-        raise ValueError("expected cline_dir path")
-    _cline_dir = cline_dir
     if not isinstance(search, str):
         raise ValueError("expected string search")
     if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
@@ -410,8 +407,9 @@ def list_sessions(
     if source in ("opencode", "all"):
         if opencode_db is not None and (not isinstance(opencode_db, str) or not opencode_db.strip()):
             raise ValueError("expected nonempty opencode_db string when provided")
-    if source in ("cline",) and not isinstance(cline_dir, (str, Path)):
-        raise ValueError("expected cline_dir path")
+    if source in ("cline", "all") and cline_dir is not None:
+        if not isinstance(cline_dir, (str, Path)) or not str(cline_dir).strip():
+            raise ValueError("expected nonempty cline_dir string when provided")
 
     needle = search.casefold()
     best: dict[tuple[int, int] | str, tuple[int, str, str, int]] = {}

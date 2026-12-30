@@ -115,7 +115,9 @@ safe.
 - `scan` can write a self-contained HTML report (`--html` / `--format html`)
   with client-side severity filters and Copy summary / Download JSON actions
   ([#245], [#277], [#281], [#282]).
-- `hook` can block risky PreToolUse tool calls ([#248]).
+- `agent-soc hook` as a `PreToolUse` hook of Claude Code stops a call with a serious
+  finding before it runs ([#248]). See
+  [`docs/hooks.md`](https://github.com/cynkai/agent-soc/blob/main/docs/hooks.md).
 - MCP server adds `check_command`, `config_audit`, `check_tool_call`,
   `list_rules` filtering, `session_stats`, `scan_text`, `redact_text`,
   `server_info`, and `get_rule` tools ([#247], [#250], [#252], [#255], [#256],
@@ -153,6 +155,10 @@ safe.
 - `POSSIBLE_EXFIL_CHAIN` is critical only when the request itself names credentials
   or goes to a webhook, and high otherwise. A project that reads its `.env` file and
   then calls its own API does both as well ([#323]).
+- The README is a short page. Its details are now guides in `docs/`, such as
+  [rules](https://github.com/cynkai/agent-soc/blob/main/docs/rules.md),
+  [usage](https://github.com/cynkai/agent-soc/blob/main/docs/usage.md) and
+  [limits](https://github.com/cynkai/agent-soc/blob/main/docs/limitations.md) ([#325]).
 - Policy config loading is hardened with size and regular-file checks ([#207]).
 - Custom rule findings are capped per tool call ([#210]).
 - Sensitive file uploads and webhook exfil endpoints are detected in
@@ -869,6 +875,7 @@ evidence for risky tool calls.
 [#311]: https://github.com/cynkai/agent-soc/pull/311
 [#323]: https://github.com/cynkai/agent-soc/pull/323
 [#324]: https://github.com/cynkai/agent-soc/pull/324
+[#325]: https://github.com/cynkai/agent-soc/pull/325
 [#209]: https://github.com/cynkai/agent-soc/pull/209
 [#222]: https://github.com/cynkai/agent-soc/pull/222
 [#223]: https://github.com/cynkai/agent-soc/pull/223

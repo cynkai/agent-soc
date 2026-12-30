@@ -289,7 +289,7 @@ def test_hook_other_event_does_not_scan(
         assert rc == EXIT_ERROR
         assert rc != 2
         assert out == ""
-        assert err.strip() == "agent-soc: hook: only SessionEnd is supported"
+        assert err.strip() == "agent-soc: hook: only PreToolUse and SessionEnd are supported"
         assert "finding" not in err.lower()
 
 
@@ -303,7 +303,7 @@ def test_hook_missing_event_name_does_not_scan(
     assert rc == EXIT_ERROR
     assert rc != 2
     assert out == ""
-    assert err.strip() == "agent-soc: hook: only SessionEnd is supported"
+    assert err.strip() == "agent-soc: hook: only PreToolUse and SessionEnd are supported"
 
 
 def test_hook_bad_option_exits_1(capsys: pytest.CaptureFixture[str]) -> None:
@@ -334,11 +334,11 @@ def test_docs_hook_examples_parse_and_have_timeout() -> None:
     assert blocks, "no json blocks found"
     for block in blocks:
         obj = json.loads(block)
-        hooks = obj["hooks"]["SessionEnd"]
+        (event, hooks), = obj["hooks"].items()
         assert hooks
         for group in hooks:
             for hook in group["hooks"]:
-                assert hook["timeout"] == 60
+                assert hook["timeout"] == {"SessionEnd": 60, "PreToolUse": 10}[event]
                 assert hook["command"].startswith("agent-soc hook")
 
 

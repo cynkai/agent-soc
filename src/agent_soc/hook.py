@@ -23,7 +23,7 @@ EXIT_FINDINGS = 2
 MAX_STDIN_BYTES = 1024 * 1024
 
 _ERR_INPUT = "agent-soc: hook: invalid hook input"
-_ERR_EVENT = "agent-soc: hook: only SessionEnd is supported"
+_ERR_EVENT = "agent-soc: hook: only PreToolUse and SessionEnd are supported"
 _ERR_TRANSCRIPT = "agent-soc: hook: missing or unsupported transcript"
 _ERR_BASELINE = "agent-soc: hook: baseline missing, invalid, or unsupported"
 _ERR_POLICY = "agent-soc: hook: policy error"

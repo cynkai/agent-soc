@@ -217,7 +217,7 @@ from the `base` input when set.
 - This is a post-hoc audit of recorded transcripts. It cannot block agent
   actions, and no findings does not prove a session was safe.
 - Detection is pattern-based and shell analysis is heuristic; see the
-  [main README](../README.md#limitations).
+  [limitations](limitations.md).
 - Changed-session selection only sees committed files in the diff. Uncommitted
   or untracked transcripts are not audited unless passed through `path`.
 - One OpenCode database may contain many sessions, so a changed database can
@@ -231,5 +231,5 @@ from the `base` input when set.
 This action publishes aggregate counts only and does not write or upload SARIF.
 To send findings to GitHub Code Scanning, run `agent-soc scan --sarif results.sarif`
 and upload the result with `github/codeql-action/upload-sarif`; see the
-[SARIF upload example](../README.md#upload-findings-to-github-code-scanning-sarif)
-in the README for a copy-paste workflow.
+[SARIF upload example](ci.md#upload-findings-to-github-code-scanning-sarif)
+for a copy-paste workflow.

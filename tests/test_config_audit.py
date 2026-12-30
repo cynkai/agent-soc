@@ -251,11 +251,8 @@ def test_bundled_synthetic_examples(monkeypatch, capsys):
     assert code == 0 and json.loads(out) == {
         "flags": ["broad-tools", "credential-mention", "http-reference"]}
 
-    for name in ("README.md", "docs/config-audit.md"):
-        text = (ROOT / name).read_text(encoding="utf-8")
-        assert (
-            "PYTHONPATH=src python -m agent_soc.config_audit mcp --example"
-        ) in text
+    text = (ROOT / "docs/config-audit.md").read_text(encoding="utf-8")
+    assert "PYTHONPATH=src python -m agent_soc.config_audit mcp --example" in text
 
 
 def test_cli_config_audit(monkeypatch, capsys):
