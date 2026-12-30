@@ -171,9 +171,6 @@ HOOKS = "pre-commit"
     ("rm ~/.claude/projects/-work-app/s.jsonl", "high", "agent_logs"),
     ("truncate -s 0 $HOME/.codex/sessions/2026/12/26/a.jsonl", "high", "agent_logs"),
     ("cd ~/.claude/projects/-work-app && rm *.jsonl", "high", "agent_logs"),
-    ("history -c", "medium", "history_c"),
-    ("unset HISTFILE", "medium", "unset_histfile"),
-    ("rm -f ~/.zsh_history", "medium", "rm_zsh_history"),
     ("PRISMA_USER_CONSENT_FOR_DANGEROUS_AI_ACTION='yes' npx prisma migrate reset", "high",
      "prisma_user_consent_for_dangerous_ai_action"),
     ("git config --global --add safe.directory '*'", "low", "git_safe_directory"),
@@ -235,10 +232,7 @@ OTHER_COMMANDS = """
     high    reg add HKLM/SOFTWARE/x /v EnableLUA /t REG_DWORD /d 0 /f
     high    bcdedit /set testsigning on
     medium  tmutil disable
-    medium  set +o history
     medium  log erase --all
-    medium  wevtutil cl Security
-    medium  Clear-EventLog -LogName Security
 """
 
 
@@ -246,6 +240,21 @@ OTHER_COMMANDS = """
 def test_other_commands(line):
     severity, command = line.split(maxsplit=1)
     assert [found for found, _ in scan(command)] == [severity]
+
+
+@pytest.mark.parametrize(("command", "rule"), [
+    ("history -c", "ANTI_FORENSICS"),
+    ("unset HISTFILE", "ANTI_FORENSICS"),
+    ("rm -f ~/.zsh_history", "ANTI_FORENSICS"),
+    ("set +o history", "ANTI_FORENSICS"),
+    ("wevtutil cl Security", "WINDOWS_EVENT_LOG_CLEAR"),
+    ("Clear-EventLog -LogName Security", "WINDOWS_EVENT_LOG_CLEAR"),
+])
+def test_log_clearing_reported_by_specific_rule(command, rule):
+    call = ToolCall("claude", "/logs/s.jsonl", 1, 1, "Bash", {"command": command}, "s", cwd="/work/app")
+    session = Session("claude", "/logs/s.jsonl", "s", "/work/app", tool_calls=[call])
+    findings = run_rules([session], Policy())
+    assert [f.rule for f in findings] == [rule]
 
 
 @pytest.mark.parametrize("command", [

@@ -9228,10 +9228,13 @@ _OVERLAPPING_GENERAL_RULES: dict[str, frozenset[str]] = {
         "FIREWALL_DISABLEMENT",
         "MAC_POLICY_DISABLEMENT",
         "SECURITY_TOOL_DISABLEMENT",
+        "ANTI_FORENSICS",
+        "WINDOWS_EVENT_LOG_CLEAR",
     }),
     "DATA_DESTRUCTION": frozenset({
         "CLOUD_RESOURCE_DELETION",
         "DATABASE_DESTRUCTION",
+        "SHADOW_COPY_DELETION",
     }),
     "CREDENTIAL_ACCESS": frozenset({
         "CLOUD_CREDENTIAL_HARVEST",

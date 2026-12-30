@@ -27,8 +27,6 @@ Claude Code.
 
 ## 3. One action, one finding
 
-- `history -c`, `wevtutil cl System` and `vssadmin delete shadows /all` are reported by
-  two rules each.
 - `TOKEN=$(gh auth token)` is high in `CLOUD_CREDENTIAL_HARVEST`, although the token is not
   printed. `CREDENTIAL_ACCESS` knows the difference.
 - `grep -rn 'unshadow /etc/passwd /etc/shadow' docs` searches for a text and is reported as
