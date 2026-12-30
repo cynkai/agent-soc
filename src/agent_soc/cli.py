@@ -561,6 +561,8 @@ def _cmd_scan(args: argparse.Namespace) -> int:
               "Check the path or run agent-soc sessions --source all.", file=sys.stderr)
         return EXIT_ERROR
 
+    if len(files) > 20 and sys.stderr.isatty():
+        print(f"Reading {len(files):,} files ...", file=sys.stderr)
     diagnostics = ScanDiagnostics()
     sessions, findings, _ = analyze(
         files, policy, diagnostics=diagnostics, keep_outputs=False

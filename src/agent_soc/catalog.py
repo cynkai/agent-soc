@@ -68,6 +68,14 @@ def _has_type(path: Path, kind: int) -> bool:
 
 
 
+def is_workflow_journal(path: Path) -> bool:
+    """Whether a file only lists the agents of a Claude Code workflow.
+
+    Each of these agents has a transcript of its own.
+    """
+    return path.name == "journal.jsonl" and path.parent.parent.name == "workflows"
+
+
 def _iter_files(root: Path, *, suffixes: tuple[str, ...] | None = None, names: tuple[str, ...] | None = None) -> list[Path]:
     """Return regular files under root, skipping symlink escapes and unreadable entries."""
     if not _has_type(root, stat.S_IFDIR):
@@ -89,6 +97,8 @@ def _iter_files(root: Path, *, suffixes: tuple[str, ...] | None = None, names: t
             if names is not None and name not in names:
                 continue
             path = Path(dirpath) / name
+            if is_workflow_journal(path):
+                continue
             try:
                 info = path.stat()
             except OSError:

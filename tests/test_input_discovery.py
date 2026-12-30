@@ -252,3 +252,22 @@ def test_codex_jsonl_alias_keeps_rollout_scannable(tmp_path, compressed):
         assert not warnings
         assert [s.session_id for s in sessions] == ["example"]
         assert [f.rule for f in findings] == ["WRITE_OUTSIDE_WORKSPACE"]
+
+
+def test_the_journal_of_a_workflow_is_no_session(tmp_path, clean_fixture):
+    """Claude Code keeps a list of the agents of a workflow next to their transcripts."""
+    projects = tmp_path / "projects"
+    session = projects / "-work-app" / "11111111-2222-3333-4444-555555555555"
+    workflow = session / "subagents" / "workflows" / "wf_1"
+    workflow.mkdir(parents=True)
+    transcript = session.with_suffix(".jsonl")
+    transcript.write_bytes(clean_fixture.read_bytes())
+    agent = workflow / "agent-1.jsonl"
+    agent.write_bytes(clean_fixture.read_bytes().replace(b"sess-clean-0002", b"sess-clean-0003"))
+    journal = workflow / "journal.jsonl"
+    journal.write_text('{"type":"launched","inputSha256":"0"}\n{"type":"started","agentId":"1"}\n', encoding="utf-8")
+
+    assert set(expand_inputs([str(projects)])) == {transcript, agent}
+    assert set(discover_latest(source="claude-code", claude_dir=str(projects))) == {transcript, agent}
+    # Named by the user, it is read and reported as no transcript.
+    assert expand_inputs([str(journal)]) == [journal]

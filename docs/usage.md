@@ -10,7 +10,7 @@ uvx agent-soc demo                 # run it without installing, with uv
 uv tool install agent-soc          # or install it with uv
 python -m pip install agent-soc    # or with pip
 python -m pip install .            # from a checkout
-python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.4.1"
+python -m pip install "git+https://github.com/cynkai/agent-soc.git@v0.5.0"
 ```
 
 Releases are published on PyPI: <https://pypi.org/project/agent-soc/>.
@@ -123,7 +123,7 @@ agent-soc scan <path> --exclude-rule SECRET_IN_TOOL_OUTPUT,SECRET_IN_FILE_WRITE 
 ```json
 {
   "schema_version": "1.0",
-  "tool": { "name": "agent-soc", "version": "0.4.1" },
+  "tool": { "name": "agent-soc", "version": "0.5.0" },
   "summary": {
     "findings": 0,
     "by_severity": { "critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0 },

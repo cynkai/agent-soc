@@ -116,6 +116,16 @@ def test_files_and_pipes_get_markdown(capsys, suspicious_fixture):
     assert out.startswith("agent-soc checked 14 tool calls") and "\x1b" not in out
 
 
+def test_a_long_scan_says_that_it_works(capsys, monkeypatch, tmp_path, clean_fixture):
+    for number in range(21):
+        (tmp_path / f"{number}.jsonl").write_bytes(clean_fixture.read_bytes())
+    assert cli.main(["scan", str(tmp_path), "--no-config"]) == 0
+    assert "Reading" not in capsys.readouterr().err
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    assert cli.main(["scan", str(tmp_path), "--no-config"]) == 0
+    assert "Reading 21 files" in capsys.readouterr().err
+
+
 def test_a_terminal_gets_text(capsys, monkeypatch, suspicious_fixture):
     use_terminal(monkeypatch)
     scan = ["scan", str(suspicious_fixture), "--no-config"]

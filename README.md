@@ -78,6 +78,8 @@ report at the end of each session.
 - **To show what happened:** `agent-soc replay --latest -o replay.html` makes a timeline for
   the browser, without arguments, paths and chat.
   [Look at an example](https://github.com/cynkai/agent-soc/blob/main/docs/investigate.md).
+- **For an overview:** `agent-soc stats --since 2w --source all` counts sessions, calls and
+  findings, also as a [page with charts](https://github.com/cynkai/agent-soc/blob/main/docs/stats.md).
 - **With your own rules:** [policy files and baselines](https://github.com/cynkai/agent-soc/blob/main/docs/policy.md),
   [custom rules](https://github.com/cynkai/agent-soc/blob/main/docs/custom-rules.md).
 - **Inside an agent:** a [Claude Code plugin](https://github.com/cynkai/agent-soc/blob/main/docs/plugin.md)

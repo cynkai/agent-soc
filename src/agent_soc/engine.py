@@ -22,6 +22,7 @@ from .catalog import (
     discover_latest,
     discover_opencode_dbs,
     file_identity,
+    is_workflow_journal,
 )
 from .custom_rules import run_policy_rules
 from .models import Finding, Session
@@ -122,7 +123,9 @@ def expand_inputs(paths: list[str]) -> list[Path]:
                 raise
             if not stat.S_ISREG(info.st_mode):
                 continue
-            if directory and (not _inside_root(root, child) or _unrelated_json(child)):
+            if directory and (
+                not _inside_root(root, child) or _unrelated_json(child) or is_workflow_journal(child)
+            ):
                 continue
             found = True
             key = file_identity(child, info)

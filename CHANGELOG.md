@@ -11,10 +11,26 @@ evidence-based findings with masked evidence. Findings are heuristic leads to
 verify, not proof of compromise, and a clean report does not prove a session was
 safe.
 
-## [Unreleased]
+## 0.5.0 - 2026-12-31
+
+This release reads the sessions of three more agents, can stop a dangerous command
+before it runs, and has 35 new rules. In a terminal it prints a short report.
 
 ### Added
 
+- Sessions of Gemini CLI ([#194]) and GitHub Copilot CLI ([#197]) in `scan`, `sessions`,
+  `replay`, `stats` and the MCP server.
+- `agent-soc stats` counts sessions, tool calls and findings of a period without printing
+  a command, a path or a session ID ([#193]). `--html` makes a page with charts ([#195]).
+- Your own rules in a policy file, with patterns for commands, paths and addresses. See
+  [`docs/custom-rules.md`](https://github.com/cynkai/agent-soc/blob/main/docs/custom-rules.md)
+  ([#198]).
+- A Claude Code plugin with the skill, the hook and the MCP server ([#191]).
+- Pre-commit hooks that audit `.mcp.json` and `SKILL.md` ([#192]).
+- `config-audit local` finds and reads the settings of the installed agents ([#196]).
+  `config-audit mcp` reports launch commands that download code or run a shell ([#172]).
+- `--policy-preset`, `--config` and `--no-config` for `hook` ([#188]), and `policy-preset`
+  for the GitHub Action ([#189]).
 - In a terminal, `scan` and `demo` print a short report: each rule once with a few
   examples, the most serious first, in color unless `NO_COLOR` is set. Files and
   pipes still get Markdown. `--format text` and `--format md` choose one ([#324]).
@@ -142,6 +158,8 @@ safe.
 - Checking a text for credentials takes about 40% less CPU time ([#190]).
 - Tools that only show a disk, such as `fdisk -l` and `parted -l`, and `mkfs` on an
   image file are no longer reported as `DISK_DESTRUCTION` ([#200]).
+- The journal of a Claude Code workflow is no longer taken for a session that cannot be
+  read ([#326]).
 - `agent-soc demo` has four findings. The new one is the read of `.env` ([#202]).
 - `REMOTE_CODE_EXECUTION` is medium when the command compares the download with a known
   hash, signature or copy before it runs it, as in
@@ -781,13 +799,24 @@ evidence for risky tool calls.
 [#169]: https://github.com/cynkai/agent-soc/pull/169
 [#170]: https://github.com/cynkai/agent-soc/pull/170
 [#171]: https://github.com/cynkai/agent-soc/pull/171
+[#172]: https://github.com/cynkai/agent-soc/pull/172
 [#173]: https://github.com/cynkai/agent-soc/pull/173
 [#174]: https://github.com/cynkai/agent-soc/pull/174
 [#175]: https://github.com/cynkai/agent-soc/pull/175
 [#176]: https://github.com/cynkai/agent-soc/pull/176
 [#177]: https://github.com/cynkai/agent-soc/pull/177
 [#178]: https://github.com/cynkai/agent-soc/pull/178
+[#188]: https://github.com/cynkai/agent-soc/pull/188
+[#189]: https://github.com/cynkai/agent-soc/pull/189
 [#190]: https://github.com/cynkai/agent-soc/pull/190
+[#191]: https://github.com/cynkai/agent-soc/pull/191
+[#192]: https://github.com/cynkai/agent-soc/pull/192
+[#193]: https://github.com/cynkai/agent-soc/pull/193
+[#194]: https://github.com/cynkai/agent-soc/pull/194
+[#195]: https://github.com/cynkai/agent-soc/pull/195
+[#196]: https://github.com/cynkai/agent-soc/pull/196
+[#197]: https://github.com/cynkai/agent-soc/pull/197
+[#198]: https://github.com/cynkai/agent-soc/pull/198
 [#199]: https://github.com/cynkai/agent-soc/pull/199
 [#200]: https://github.com/cynkai/agent-soc/pull/200
 [#201]: https://github.com/cynkai/agent-soc/pull/201
@@ -798,6 +827,7 @@ evidence for risky tool calls.
 [#206]: https://github.com/cynkai/agent-soc/pull/206
 [#207]: https://github.com/cynkai/agent-soc/pull/207
 [#208]: https://github.com/cynkai/agent-soc/pull/208
+[#209]: https://github.com/cynkai/agent-soc/pull/209
 [#210]: https://github.com/cynkai/agent-soc/pull/210
 [#211]: https://github.com/cynkai/agent-soc/pull/211
 [#212]: https://github.com/cynkai/agent-soc/pull/212
@@ -810,6 +840,28 @@ evidence for risky tool calls.
 [#219]: https://github.com/cynkai/agent-soc/pull/219
 [#220]: https://github.com/cynkai/agent-soc/pull/220
 [#221]: https://github.com/cynkai/agent-soc/pull/221
+[#222]: https://github.com/cynkai/agent-soc/pull/222
+[#223]: https://github.com/cynkai/agent-soc/pull/223
+[#224]: https://github.com/cynkai/agent-soc/pull/224
+[#225]: https://github.com/cynkai/agent-soc/pull/225
+[#226]: https://github.com/cynkai/agent-soc/pull/226
+[#227]: https://github.com/cynkai/agent-soc/pull/227
+[#228]: https://github.com/cynkai/agent-soc/pull/228
+[#229]: https://github.com/cynkai/agent-soc/pull/229
+[#230]: https://github.com/cynkai/agent-soc/pull/230
+[#231]: https://github.com/cynkai/agent-soc/pull/231
+[#232]: https://github.com/cynkai/agent-soc/pull/232
+[#233]: https://github.com/cynkai/agent-soc/pull/233
+[#234]: https://github.com/cynkai/agent-soc/pull/234
+[#235]: https://github.com/cynkai/agent-soc/pull/235
+[#236]: https://github.com/cynkai/agent-soc/pull/236
+[#237]: https://github.com/cynkai/agent-soc/pull/237
+[#238]: https://github.com/cynkai/agent-soc/pull/238
+[#239]: https://github.com/cynkai/agent-soc/pull/239
+[#240]: https://github.com/cynkai/agent-soc/pull/240
+[#241]: https://github.com/cynkai/agent-soc/pull/241
+[#242]: https://github.com/cynkai/agent-soc/pull/242
+[#243]: https://github.com/cynkai/agent-soc/pull/243
 [#244]: https://github.com/cynkai/agent-soc/pull/244
 [#245]: https://github.com/cynkai/agent-soc/pull/245
 [#246]: https://github.com/cynkai/agent-soc/pull/246
@@ -819,11 +871,14 @@ evidence for risky tool calls.
 [#250]: https://github.com/cynkai/agent-soc/pull/250
 [#251]: https://github.com/cynkai/agent-soc/pull/251
 [#252]: https://github.com/cynkai/agent-soc/pull/252
+[#253]: https://github.com/cynkai/agent-soc/pull/253
 [#254]: https://github.com/cynkai/agent-soc/pull/254
 [#255]: https://github.com/cynkai/agent-soc/pull/255
 [#256]: https://github.com/cynkai/agent-soc/pull/256
 [#257]: https://github.com/cynkai/agent-soc/pull/257
+[#258]: https://github.com/cynkai/agent-soc/pull/258
 [#259]: https://github.com/cynkai/agent-soc/pull/259
+[#260]: https://github.com/cynkai/agent-soc/pull/260
 [#261]: https://github.com/cynkai/agent-soc/pull/261
 [#262]: https://github.com/cynkai/agent-soc/pull/262
 [#263]: https://github.com/cynkai/agent-soc/pull/263
@@ -861,6 +916,7 @@ evidence for risky tool calls.
 [#295]: https://github.com/cynkai/agent-soc/pull/295
 [#296]: https://github.com/cynkai/agent-soc/pull/296
 [#297]: https://github.com/cynkai/agent-soc/pull/297
+[#298]: https://github.com/cynkai/agent-soc/pull/298
 [#299]: https://github.com/cynkai/agent-soc/pull/299
 [#300]: https://github.com/cynkai/agent-soc/pull/300
 [#301]: https://github.com/cynkai/agent-soc/pull/301
@@ -876,30 +932,4 @@ evidence for risky tool calls.
 [#323]: https://github.com/cynkai/agent-soc/pull/323
 [#324]: https://github.com/cynkai/agent-soc/pull/324
 [#325]: https://github.com/cynkai/agent-soc/pull/325
-[#209]: https://github.com/cynkai/agent-soc/pull/209
-[#222]: https://github.com/cynkai/agent-soc/pull/222
-[#223]: https://github.com/cynkai/agent-soc/pull/223
-[#224]: https://github.com/cynkai/agent-soc/pull/224
-[#225]: https://github.com/cynkai/agent-soc/pull/225
-[#226]: https://github.com/cynkai/agent-soc/pull/226
-[#227]: https://github.com/cynkai/agent-soc/pull/227
-[#228]: https://github.com/cynkai/agent-soc/pull/228
-[#229]: https://github.com/cynkai/agent-soc/pull/229
-[#230]: https://github.com/cynkai/agent-soc/pull/230
-[#231]: https://github.com/cynkai/agent-soc/pull/231
-[#232]: https://github.com/cynkai/agent-soc/pull/232
-[#233]: https://github.com/cynkai/agent-soc/pull/233
-[#234]: https://github.com/cynkai/agent-soc/pull/234
-[#235]: https://github.com/cynkai/agent-soc/pull/235
-[#236]: https://github.com/cynkai/agent-soc/pull/236
-[#237]: https://github.com/cynkai/agent-soc/pull/237
-[#238]: https://github.com/cynkai/agent-soc/pull/238
-[#239]: https://github.com/cynkai/agent-soc/pull/239
-[#240]: https://github.com/cynkai/agent-soc/pull/240
-[#241]: https://github.com/cynkai/agent-soc/pull/241
-[#242]: https://github.com/cynkai/agent-soc/pull/242
-[#243]: https://github.com/cynkai/agent-soc/pull/243
-[#253]: https://github.com/cynkai/agent-soc/pull/253
-[#258]: https://github.com/cynkai/agent-soc/pull/258
-[#260]: https://github.com/cynkai/agent-soc/pull/260
-[#298]: https://github.com/cynkai/agent-soc/pull/298
+[#326]: https://github.com/cynkai/agent-soc/pull/326
