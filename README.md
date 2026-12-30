@@ -10,7 +10,7 @@
 Claude Code, Codex, OpenCode, Gemini CLI and Copilot CLI keep a log of every session on
 your computer. agent-soc reads these logs and shows the commands that ran, the secrets
 that were printed and the data that was sent. It can also stop a dangerous command before
-it runs. Nothing leaves your computer, and secrets are masked in everything it prints.
+it runs. Nothing leaves your computer, and the secrets it finds are masked in all output.
 
 ![The agent said: Done. The build script is fixed. Its log shows more: it read .env, ran curl to upload that file, and ran rm -rf on a folder](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/terminal.svg)
 
@@ -47,8 +47,8 @@ nothing was critical, and 33 sessions had a finding of high severity.
 
 ## Stop a command before it runs
 
-Add this to `~/.claude/settings.json`. Claude Code then asks agent-soc before each call,
-which takes about 0.1 seconds, and does not run what is critical:
+Add this to `~/.claude/settings.json`. Claude Code then asks agent-soc before each
+command and each file change, which takes about 0.1 seconds, and does not run what is critical:
 
 ```json
 {

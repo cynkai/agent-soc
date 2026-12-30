@@ -6,8 +6,8 @@
 
 Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI는 모든 세션의 기록을 컴퓨터에
 남깁니다. agent-soc는 이 기록을 읽고 실행한 명령, 출력된 비밀값, 밖으로 보낸 데이터를 보여
-줍니다. 위험한 명령을 실행 전에 막을 수도 있습니다. 아무것도 외부로 보내지 않고, 출력하는
-모든 곳에서 비밀값을 가립니다.
+줍니다. 위험한 명령을 실행 전에 막을 수도 있습니다. 아무것도 외부로 보내지 않고, 찾은
+비밀값은 모든 출력에서 가립니다.
 
 ![에이전트는 "Done. The build script is fixed."라고만 말했지만, 기록에는 .env를 읽고 curl로 올리고 폴더에 rm -rf를 실행한 일이 남아 있습니다](https://github.com/cynkai/agent-soc/raw/refs/heads/main/docs/terminal.svg)
 
@@ -45,8 +45,8 @@ uvx agent-soc demo                          # 그림에 나온 예시 세션
 
 ## 명령을 실행 전에 막기
 
-`~/.claude/settings.json`에 넣으면 Claude Code가 도구를 쓸 때마다 agent-soc에 먼저 묻고,
-치명적인 명령은 실행하지 않습니다. 확인에는 0.1초쯤 걸립니다.
+`~/.claude/settings.json`에 넣으면 Claude Code가 명령을 실행하거나 파일을 바꾸기 전마다
+agent-soc에 먼저 묻고, 치명적인 것은 실행하지 않습니다. 확인에는 0.1초쯤 걸립니다.
 
 ```json
 {
