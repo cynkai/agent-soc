@@ -425,3 +425,28 @@ def test_suppressed_matches_are_not_reported_as_no_match():
 def test_calendar_handles_earliest_start():
     page = render(stats({"2026-01-14": 1}, start="0001-01-02"))
     assert 'title="2026-01-14: 1 finding"' in page
+
+
+def test_csp_meta_has_required_directives():
+    """Test that stats_html render output has correct CSP meta tag."""
+    import re
+
+    page = render(stats())
+    # Check that the CSP meta tag exists
+    assert 'http-equiv="Content-Security-Policy"' in page
+    # Check required directives are present in CSP content
+    assert "default-src 'none'" in page
+    assert "style-src 'unsafe-inline'" in page
+    assert "base-uri 'none'" in page
+    assert "form-action 'none'" in page
+    # stats_html has no <script> and no script-src directive
+    assert "script-src" not in page
+    # Extract and verify no external origins in CSP content
+    csp_match = re.search(
+        r'<meta http-equiv=["\']Content-Security-Policy["\']\s+content=["\']([^"\']+)["\']',
+        page,
+    )
+    assert csp_match is not None, "Content-Security-Policy meta tag not found"
+    csp_content = csp_match.group(1)
+    assert "https://" not in csp_content, "CSP content should not contain https:// origin"
+    assert "http://" not in csp_content, "CSP content should not contain http:// origin"

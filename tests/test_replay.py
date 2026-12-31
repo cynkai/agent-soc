@@ -1918,3 +1918,29 @@ assert.equal(document.activeElement, rowData[1]);
 assert.equal(selected, 0);
 assert(statusBox.textContent.includes('Finding 1 of 1'));
 """], check=True)
+
+
+def test_csp_meta_has_required_directives():
+    """Test that replay render output has correct CSP meta tag."""
+    from agent_soc.replay import render, demo
+
+    html = render([demo()])
+    # Check that the CSP meta tag exists
+    assert 'http-equiv="Content-Security-Policy"' in html
+    # Check required directives are present in CSP content
+    assert "default-src 'none'" in html
+    assert "script-src 'unsafe-inline'" in html
+    assert "style-src 'unsafe-inline'" in html
+    assert "base-uri 'none'" in html
+    assert "form-action 'none'" in html
+    # Extract and verify no external origins in CSP content
+    import re
+
+    csp_match = re.search(
+        r'<meta http-equiv=["\']Content-Security-Policy["\']\s+content=["\']([^"\']+)["\']',
+        html,
+    )
+    assert csp_match is not None, "Content-Security-Policy meta tag not found"
+    csp_content = csp_match.group(1)
+    assert "https://" not in csp_content, "CSP content should not contain https:// origin"
+    assert "http://" not in csp_content, "CSP content should not contain http:// origin"
