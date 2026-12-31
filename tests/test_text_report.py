@@ -121,6 +121,24 @@ def test_a_printed_key_names_service_agent_time_and_page_in_the_terminal():
     assert secret not in page and secret[:12] not in page
 
 
+def test_incomplete_coverage_and_warnings_are_shown():
+    report = build_report(
+        [session("ls")],
+        [],
+        warnings=["Skipped a broken file."],
+        coverage={
+            "incomplete": True,
+            "skipped_files": 2,
+            "sessions_without_tool_calls": 1,
+            "partial_records": True,
+        },
+    )
+    page = report_to_text(report)
+    assert "Coverage incomplete (2 skipped files, partial records, 1 session without tool calls)." in page
+    assert "Warning: Skipped a broken file." in page
+    assert page.index("Warning: Skipped a broken file.") < page.index("No findings.")
+
+
 def use_terminal(monkeypatch):
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.delenv("NO_COLOR", raising=False)

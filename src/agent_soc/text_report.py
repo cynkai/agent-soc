@@ -63,9 +63,31 @@ def report_to_text(report: dict[str, Any], *, width: int = 80, color: bool = Fal
         f"{_count(summary['sessions_scanned'], 'session')}"
     )
     lines = [f"agent-soc checked {scope}."]
+    coverage = report.get("coverage") or {}
+    warnings = [str(w) for w in (report.get("warnings") or []) if str(w).strip()]
+    notes: list[str] = []
+    if coverage.get("incomplete"):
+        parts = []
+        skipped = int(coverage.get("skipped_files") or 0)
+        partial = coverage.get("partial_records")
+        no_tools = int(coverage.get("sessions_without_tool_calls") or 0)
+        if skipped:
+            parts.append(_count(skipped, "skipped file"))
+        if partial:
+            parts.append("partial records")
+        if no_tools:
+            parts.append(_count(no_tools, "session without tool calls"))
+        detail = f" ({', '.join(parts)})" if parts else ""
+        notes.append(f"Coverage incomplete{detail}.")
+    for warning in warnings:
+        notes.append(f"Warning: {_one_line(warning)}")
     if not levels:
-        return f"{lines[0]}\nNo findings. That does not prove that a session was safe.\n"
-    lines += ["  ".join(paint(f"{count:,} {level}", _COLORS.get(level, "")) for level, count in levels), ""]
+        lines.extend(notes)
+        lines.append("No findings. That does not prove that a session was safe.")
+        return "\n".join(lines) + "\n"
+    lines += ["  ".join(paint(f"{count:,} {level}", _COLORS.get(level, "")) for level, count in levels)]
+    lines.extend(notes)
+    lines.append("")
 
     groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for finding in report["findings"]:
