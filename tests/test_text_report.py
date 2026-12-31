@@ -69,7 +69,7 @@ def test_several_sessions_get_short_names():
     page = text(session("rm -rf /srv/a", name="one"), session("ls", name="two"), session("rm -rf /srv/b", name="three"))
     assert "2 tool calls" not in page and "3 tool calls in 3 sessions" in page
     assert "S1 line 1: rm -rf /srv/a" in page and "S2 line 1: rm -rf /srv/b" in page
-    assert "S1 = /logs/one.jsonl" in page and "S2 = /logs/three.jsonl" in page
+    assert "S1 = Claude Code  /logs/one.jsonl" in page and "S2 = Claude Code  /logs/three.jsonl" in page
     assert "two.jsonl" not in page
 
 

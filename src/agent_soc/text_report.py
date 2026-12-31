@@ -118,7 +118,12 @@ def report_to_text(report: dict[str, Any], *, width: int = 80, color: bool = Fal
             lines.append(_INDENT + paint(f"and {len(findings) - len(examples):,} more", "2"))
         lines.append("")
     if names:
-        lines += [f"{name} = {_one_line(path)}" for (path, _), name in names.items()]
+        for key, name in names.items():
+            path, _ = key
+            source = source_by_session.get(key, "")
+            label = agent_label(source) if source else ""
+            prefix = f"{label}  " if label else ""
+            lines.append(f"{name} = {prefix}{_one_line(path)}")
         lines.append("")
     lines += ["Leads to check, not proof. Details and advice: --format md"]
     return "\n".join(lines) + "\n"
