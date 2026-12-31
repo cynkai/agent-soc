@@ -6657,6 +6657,10 @@ def _network_request(
             sends = _UPLOAD_COMMAND_RE.search(code) or _UPLOAD_NC_PIPE_RE.search(code)
             request = request or _Request(_extract_hosts(code), False)
             request = request._replace(sends=request.sends or bool(sends))
+        if not request and not is_program:
+            dev = _DEV_NET_RE.search(_QUOTED_TEXT_RE.sub(" ", segment))
+            if dev:
+                request = _Request([_destination(dev["host"])], True)
     if sends_input(arguments):
         data = _sent_from_input(segment, words, texts, shell)
         if data and not request and any(map(_is_this_machine, map(_destination, arguments[1:]))):
@@ -6689,6 +6693,9 @@ def _is_in_local_network(host: str) -> bool:
 
 # "http://api:3000" is a service of Docker or a computer in the local network.
 _SERVICE_NAME_RE = re.compile(r"[a-z][a-z\d_-]*")
+# Bash built-in network pseudo-devices: /dev/tcp/host/port and /dev/udp/host/port.
+# Bash opens these only in redirections, so require a redirection operator.
+_DEV_NET_RE = re.compile(r"[<>]\s*/dev/(?:tcp|udp)/(?P<host>[^/\s;|&<>\"']+)/[^\s;|&<>\"']+")
 
 
 _SENSITIVE_NAME_RE = re.compile(
