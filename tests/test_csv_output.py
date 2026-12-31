@@ -9,7 +9,7 @@ from pathlib import Path
 from agent_soc.cli import EXIT_ERROR, EXIT_OK, main
 from agent_soc.report import report_to_csv
 
-CSV_HEADER = ["rule_id", "title", "severity", "category", "session", "path", "line", "evidence"]
+CSV_HEADER = ["rule_id", "title", "severity", "category", "source", "session", "path", "line", "evidence"]
 
 
 def _parse_csv(text: str) -> list[list[str]]:
@@ -25,6 +25,7 @@ def test_report_to_csv_header_and_row() -> None:
                 "severity": "high",
                 "category": "test-category",
                 "evidence": {
+                    "source": "claude-code",
                     "transcript": "sess.jsonl",
                     "line": 3,
                     "session_id": "sess-1",
@@ -36,7 +37,7 @@ def test_report_to_csv_header_and_row() -> None:
     }
     rows = _parse_csv(report_to_csv(report))
     assert rows[0] == CSV_HEADER
-    assert rows[1] == ["TEST_RULE", "Test title", "high", "test-category", "sess-1", "sess.jsonl", "3", "saw something"]
+    assert rows[1] == ["TEST_RULE", "Test title", "high", "test-category", "claude-code", "sess-1", "sess.jsonl", "3", "saw something"]
 
 
 def test_report_to_csv_quotes_commas_newlines_and_quotes() -> None:
@@ -48,6 +49,7 @@ def test_report_to_csv_quotes_commas_newlines_and_quotes() -> None:
                 "severity": "low",
                 "category": "test-category",
                 "evidence": {
+                    "source": "codex",
                     "transcript": "a,b.jsonl",
                     "line": 1,
                     "session_id": "",
@@ -59,11 +61,12 @@ def test_report_to_csv_quotes_commas_newlines_and_quotes() -> None:
     }
     rows = _parse_csv(report_to_csv(report))
     assert len(rows) == 2
-    rule_id, title, severity, category, session, path, line, evidence = rows[1]
+    rule_id, title, severity, category, source, session, path, line, evidence = rows[1]
     assert rule_id == "TEST_RULE"
     assert title == 'comma, quote " and\nnewline'
     assert severity == "low"
     assert category == "test-category"
+    assert source == "codex"
     assert session == ""
     assert path == "a,b.jsonl"
     assert line == "1"
@@ -79,6 +82,7 @@ def test_report_to_csv_neutralizes_formula_cells() -> None:
                 "severity": "high",
                 "category": "test-category",
                 "evidence": {
+                    "source": "=src",
                     "transcript": "-cmd",
                     "line": 2,
                     "session_id": "@x",
@@ -90,9 +94,10 @@ def test_report_to_csv_neutralizes_formula_cells() -> None:
     }
     rows = _parse_csv(report_to_csv(report))
     assert len(rows) == 2
-    rule_id, title, severity, category, session, path, line, evidence = rows[1]
+    rule_id, title, severity, category, source, session, path, line, evidence = rows[1]
     assert rule_id == "TEST_RULE"
     assert title == "'=1+1"
+    assert source == "'=src"
     assert session == "'@x"
     assert path == "'-cmd"
     assert evidence == "'-rm -rf"
@@ -116,10 +121,11 @@ def test_scan_csv_file_output(suspicious_fixture: Path, tmp_path: Path) -> None:
     assert rows[1][1].startswith("Write to a sensitive credential or system path")
     assert rows[1][2] == "critical"
     assert rows[1][3] == "scope-violation"
-    assert rows[1][4] == "sess-suspicious-0001"
-    assert rows[1][5].endswith("claude_code_suspicious.jsonl")
-    assert rows[1][6] == "5"
-    assert rows[1][7]
+    assert rows[1][4] == "claude-code"
+    assert rows[1][5] == "sess-suspicious-0001"
+    assert rows[1][6].endswith("claude_code_suspicious.jsonl")
+    assert rows[1][7] == "5"
+    assert rows[1][8]
     # CSV injection: no cell may start with a formula character.
     assert all(not row[1].startswith(("=", "+", "-", "@")) for row in rows[1:])
 

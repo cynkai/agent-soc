@@ -802,7 +802,7 @@ def report_to_junit(report: dict[str, Any]) -> str:
     return text.encode("utf-8", "replace").decode("utf-8")
 
 
-CSV_FIELDS = ("rule_id", "title", "severity", "category", "session", "path", "line", "evidence")
+CSV_FIELDS = ("rule_id", "title", "severity", "category", "source", "session", "path", "line", "evidence")
 
 # Spreadsheet apps evaluate a cell that starts with one of these characters
 # as a formula, so such cells are prefixed with a single quote.
@@ -819,17 +819,22 @@ def _csv_cell(value: object) -> str:
     return text
 
 
-def _csv_row(finding: dict[str, Any]) -> list[str]:
+def _csv_row(finding: dict[str, Any], source_by_transcript: dict[str, str] | None = None) -> list[str]:
     evidence = finding.get("evidence") or {}
     excerpt = evidence.get("excerpt") or ""
     matched = evidence.get("matched") or ""
+    transcript = str(evidence.get("transcript", "") or "")
+    source = evidence.get("source", "") or ""
+    if not source and source_by_transcript:
+        source = source_by_transcript.get(transcript, "")
     return [
         _csv_cell(finding.get("rule", "")),
         _csv_cell(finding.get("title", "")),
         _csv_cell(finding.get("severity", "")),
         _csv_cell(finding.get("category", "")),
+        _csv_cell(source),
         _csv_cell(evidence.get("session_id", "") or ""),
-        _csv_cell(evidence.get("transcript", "") or ""),
+        _csv_cell(transcript),
         _csv_cell(evidence.get("line", "")),
         _csv_cell(excerpt or matched),
     ]
@@ -838,14 +843,19 @@ def _csv_row(finding: dict[str, Any]) -> list[str]:
 def report_to_csv(report: dict[str, Any]) -> str:
     """Render a masked agent-soc report as CSV text.
 
-    The header is rule_id,title,severity,category,session,path,line,evidence.
+    The header is rule_id,title,severity,category,source,session,path,line,evidence.
     csv.QUOTE_MINIMAL keeps commas, quotes and line breaks inside quoted cells.
     """
+    source_by_transcript = {
+        str(session.get("transcript") or ""): str(session.get("source") or "")
+        for session in report.get("sessions") or []
+        if session.get("transcript")
+    }
     buffer = StringIO()
     writer = csv.writer(buffer, lineterminator="\n", quoting=csv.QUOTE_MINIMAL)
     writer.writerow(CSV_FIELDS)
     for finding in report.get("findings", []):
-        writer.writerow(_csv_row(finding))
+        writer.writerow(_csv_row(finding, source_by_transcript))
     text = buffer.getvalue()
     # Transcript strings can contain lone surrogates, which no UTF-8 writer
     # can encode. Replace them so the CSV is always writable.
