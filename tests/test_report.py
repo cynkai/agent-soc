@@ -36,6 +36,9 @@ def test_empty_report_markdown_and_json() -> None:
     parsed = json.loads(report_to_json(report))
     assert parsed["generated_at"] == "2026-01-01T00:00:00Z"
     assert parsed["limitations"] == list(LIMITATIONS)
+    formats_limitation = next(l for l in parsed["limitations"] if l.startswith("Supports "))
+    for source in ("Claude Code JSONL", "Codex JSONL/JSONL.zst", "Gemini CLI JSON session files", "Copilot CLI JSONL event logs", "Cline/Roo Code JSON task transcripts", "OpenCode SQLite"):
+        assert source in formats_limitation, source
 
 
 def test_report_ids_sorted_by_severity(clean_fixture: Path, suspicious_fixture: Path) -> None:
