@@ -58,6 +58,14 @@ def test_scan_stages_both_before_replacing(source, capsys):
     assert dest.read_bytes() == before
     assert "private-dir" not in capsys.readouterr().err
 
+def test_scan_text_no_findings_includes_format_footer(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    path = Path(__file__).parent / "fixtures/claude_code_clean.jsonl"
+    assert cli.main(["scan", str(path), "--format", "text", "--no-config"]) == 0
+    out = capsys.readouterr().out
+    assert "No findings. That does not prove that a session was safe." in out
+    assert "Leads to check, not proof. See --format md or --format html" in out
+
 
 def test_interrupted_scan(source, monkeypatch):
     dest = Path("old")
