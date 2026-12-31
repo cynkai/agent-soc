@@ -239,6 +239,16 @@ def _period(data):
     return f"{name} · {data['start_date']} to {data['end_date']}, local time"
 
 
+def _empty_guidance(data):
+    """User-friendly guidance for the empty state, matching the text output logic."""
+    source = data.get("source") or "unknown"
+    # The guidance mirrors _lines() in stats.py: suggest --source all only when not already using it.
+    if source == "all":
+        return "<p>Try a synthetic audit: <code>agent-soc demo</code>.</p>"
+    else:
+        return '<p>Try <code>--source all</code>, a longer period with <code>--since 30d</code>, or <code>agent-soc demo</code>.</p>'
+
+
 def _coverage(data):
     skipped, partial = data["skipped_files"], data["partial_sessions"]
     if not skipped and not partial:
@@ -273,8 +283,7 @@ def render(data):
             _section(
                 "empty",
                 "No readable sessions in this period",
-                "<p>Try a longer period with <code>--since 30d</code> or every agent with "
-                "<code>--source all</code>.</p>",
+                _empty_guidance(data),
             )
         )
         return "".join([*parts, FOOT])

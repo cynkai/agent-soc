@@ -70,7 +70,7 @@ def row(**values):
     return base | values
 
 
-def stats(days=None, start="2026-01-08", end="2026-01-15", agents=None, **values):
+def stats(days=None, start="2026-01-08", end="2026-01-15", agents=None, source="claude-code", **values):
     days = days or {}
     total = sum(days.values())
     counts = row(
@@ -86,6 +86,7 @@ def stats(days=None, start="2026-01-08", end="2026-01-15", agents=None, **values
         end_date=end,
         skipped_files=0,
         by_agent=agents or {"claude-code": counts},
+        source=source,
     ) | counts | values
 
 
@@ -308,6 +309,20 @@ def test_empty_and_clean_periods():
     assert "2 files could not be read and were skipped" in broken
     clean = Page(render(stats())).text
     assert "No rule matched. This does not prove that the sessions were safe." in clean
+
+
+def test_empty_state_source_all():
+    """source='all' empty state should suggest demo but not --source all."""
+    page = Page(render(stats(sessions_scanned=0, by_agent={}, source="all"))).text
+    assert "agent-soc demo" in page, "source='all' should suggest agent-soc demo"
+    assert "--source all" not in page, "source='all' should NOT suggest --source all"
+
+
+def test_empty_state_source_specific():
+    """source='claude-code' empty state should suggest --source all and --since 30d."""
+    page = Page(render(stats(sessions_scanned=0, by_agent={}, source="claude-code"))).text
+    assert "--source all" in page, "source='claude-code' should suggest --source all"
+    assert "--since 30d" in page, "source='claude-code' should suggest --since 30d"
 
 
 def test_agents_share_one_scale():
