@@ -1065,7 +1065,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_source_root_args(sessions)
     sessions.add_argument("--search", default="", help="case-insensitive displayed path substring")
-    sessions.add_argument("--limit", type=int, default=20, help="max sessions to list")
+    sessions.add_argument("--limit", type=int, default=20, help="max sessions to list (default: 20)")
     sessions.add_argument(
         "--since",
         default=None,

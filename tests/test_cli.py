@@ -192,6 +192,12 @@ def test_sessions_limit_hint(clean_fixture: Path, tmp_path: Path, capsys) -> Non
     out = capsys.readouterr().out
     assert "Showing first 1 session. Use --limit to show more." in out
 
+def test_sessions_help_shows_default_limit(capsys) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["sessions", "--help"])
+    assert excinfo.value.code == 0
+    assert "default: 20" in capsys.readouterr().out
+
 
 def test_scan_latest_multi_source(clean_fixture: Path, tmp_path: Path, capsys) -> None:
     import os
