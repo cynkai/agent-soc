@@ -5,7 +5,6 @@ import io
 import json
 from pathlib import Path
 
-import pytest
 
 from agent_soc.cli import EXIT_ERROR, EXIT_OK, main
 from agent_soc.report import report_to_csv
@@ -157,7 +156,24 @@ def test_scan_summary_csv_is_incompatible(suspicious_fixture: Path, tmp_path: Pa
     assert not out.exists()
 
 
-def test_scan_stdout_format_csv_rejected(suspicious_fixture: Path) -> None:
-    with pytest.raises(SystemExit) as excinfo:
-        main(["scan", str(suspicious_fixture), "--format", "csv"])
-    assert excinfo.value.code == 2
+def test_scan_stdout_format_csv(suspicious_fixture: Path, capsys) -> None:
+    rc = main(["scan", str(suspicious_fixture), "--format", "csv"])
+    assert rc == EXIT_OK
+    captured = capsys.readouterr()
+    rows = _parse_csv(captured.out)
+    assert rows[0] == CSV_HEADER
+    assert len(rows) > 1
+    assert rows[1][0] == "SENSITIVE_PATH_WRITE"
+    assert captured.err == "" or "warning:" in captured.err.lower()
+
+
+def test_demo_format_csv(capsys) -> None:
+    rc = main(["demo", "--format", "csv"])
+    assert rc == EXIT_OK
+    captured = capsys.readouterr()
+    rows = _parse_csv(captured.out)
+    assert rows[0] == CSV_HEADER
+    assert len(rows) > 1
+    # demo is synthetic/offline; no local sessions message in machine format
+    assert "Your own sessions" not in captured.out
+    assert captured.err == ""

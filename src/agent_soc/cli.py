@@ -245,7 +245,7 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         coverage=_coverage(sessions),
     )
     fmt = args.format
-    machine = fmt in {"json", "sarif", "junit", "html"}
+    machine = fmt in {"json", "sarif", "junit", "html", "csv"}
     if not machine:
         print("Synthetic demo: a made-up session. No local sessions are read, and no command runs.\n")
     if fmt == "json":
@@ -256,6 +256,8 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         print(report_to_junit(report), end="")
     elif fmt == "html":
         print(report_to_html(report), end="")
+    elif fmt == "csv":
+        print(report_to_csv(report), end="")
     else:
         print(_human_report(report, fmt))
     if not machine:
@@ -684,7 +686,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     sarif = report_to_sarif(report) if (args.format == "sarif" or args.sarif_out is not None) else None
     junit = report_to_junit(report) if (args.format == "junit" or args.junit_out is not None) else None
     html = report_to_html(report) if (args.format == "html" or getattr(args, "html_out", None) is not None) else None
-    csv = report_to_csv(report) if getattr(args, "csv_out", None) is not None else None
+    csv = report_to_csv(report) if (args.format == "csv" or getattr(args, "csv_out", None) is not None) else None
 
     if any(path is not None for path in (args.json_out, args.md_out, args.sarif_out, args.junit_out, getattr(args, "html_out", None), getattr(args, "csv_out", None), args.write_baseline)):
         try:
@@ -740,6 +742,9 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             sys.stdout.write(out)
         elif args.format == "html":
             out = html or report_to_html(report)
+            sys.stdout.write(out)
+        elif args.format == "csv":
+            out = csv or report_to_csv(report)
             sys.stdout.write(out)
         else:
             sys.stdout.write(_human_report(report, args.format))
@@ -881,7 +886,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help=replay_help)
     sample.add_argument(
         "--format",
-        choices=["text", "md", "json", "sarif", "junit", "html"],
+        choices=["text", "md", "json", "sarif", "junit", "html", "csv"],
         default=None,
         help="report format (default: text in a terminal, md for files and pipes)",
     )
@@ -934,7 +939,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     scan = sub.add_parser(
         "scan",
-        help="scan transcript(s) and print a Markdown, JSON, SARIF, JUnit, or HTML audit report",
+        help="scan transcript(s) and print a Markdown, JSON, SARIF, JUnit, HTML, or CSV audit report",
         description=(
             "Scan one or more agent transcript files/directories. "
             "Exits 0 normally, 1 on errors including skipped files, and 2 when --fail-on is triggered."
@@ -1003,7 +1008,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scan.add_argument(
         "--format",
-        choices=["text", "md", "json", "sarif", "junit", "html"],
+        choices=["text", "md", "json", "sarif", "junit", "html", "csv"],
         default=None,
         help="stdout report format (default: text in a terminal, md for files and pipes)",
     )
