@@ -21,7 +21,7 @@
 <text y="314"><tspan x="106.0" textLength="100.8" lengthAdjust="spacingAndGlyphs">line 4: .env</tspan></text>
 <text y="356"><tspan x="22.0" textLength="50.4" lengthAdjust="spacingAndGlyphs" fill="#e3b341">MEDIUM</tspan><tspan x="106.0" textLength="210.0" lengthAdjust="spacingAndGlyphs" font-weight="bold">Recursive forced deletion</tspan><tspan x="332.8" textLength="117.6" lengthAdjust="spacingAndGlyphs" fill="#8b949e">DESTRUCTIVE_RM</tspan></text>
 <text y="377"><tspan x="106.0" textLength="243.6" lengthAdjust="spacingAndGlyphs">line 6: rm -rf /project/build</tspan></text>
-<text y="419"><tspan x="22.0" textLength="487.2" lengthAdjust="spacingAndGlyphs">Leads to check, not proof. Details and advice: --format md</tspan></text>
+<text y="419"><tspan x="22.0" textLength="495.6" lengthAdjust="spacingAndGlyphs">Leads to check, not proof. See --format md or --format html</tspan></text>
 </g>
 </g>
 </svg>

@@ -120,5 +120,5 @@ def report_to_text(report: dict[str, Any], *, width: int = 80, color: bool = Fal
     if names:
         lines += [f"{name} = {_one_line(path)}" for (path, _), name in names.items()]
         lines.append("")
-    lines += ["Leads to check, not proof. Details and advice: --format md"]
+    lines += ["Leads to check, not proof. See --format md or --format html"]
     return "\n".join(lines) + "\n"

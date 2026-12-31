@@ -52,7 +52,7 @@ MEDIUM    Stored credentials read  CREDENTIAL_ACCESS
 MEDIUM    Recursive forced deletion  DESTRUCTIVE_RM
           line 6: rm -rf /project/build
 
-Leads to check, not proof. Details and advice: --format md
+Leads to check, not proof. See --format md or --format html
 """
 
 
