@@ -34,6 +34,7 @@ def _meta_row(label: str, value: object) -> str:
 def _render_summary(report: dict[str, Any]) -> str:
     summary = report.get("summary") or {}
     by_severity = summary.get("by_severity") or {}
+    by_category = summary.get("by_category") or {}
     coverage = report.get("coverage") or {}
     status = "incomplete" if coverage.get("incomplete") else "complete"
     parts = [
@@ -53,6 +54,22 @@ def _render_summary(report: dict[str, Any]) -> str:
     ]
     if "baseline_suppressed" in summary:
         parts.append(_meta_row("Findings suppressed by baseline", summary.get("baseline_suppressed")))
+    parts.extend([
+        "</tbody></table>",
+        '<h3>Category counts</h3>',
+        '<table class="data" id="category-counts" data-sortable><thead><tr>'
+        '<th scope="col" aria-sort="ascending" data-sort-type="text"><button type="button" class="sort-btn">Category</button></th>'
+        '<th scope="col" aria-sort="none" data-sort-type="number"><button type="button" class="sort-btn">Count</button></th>'
+        '</tr></thead><tbody>',
+    ])
+    for cat in sorted(by_category):
+        count = by_category[cat]
+        parts.append(
+            f'<tr><td data-sort-value="{_esc(cat)}">{_esc(cat)}</td>'
+            f'<td data-sort-value="{_esc(count)}">{_esc(count)}</td></tr>'
+        )
+    if not by_category:
+        parts.append('<tr><td data-sort-value="" class="muted">No findings</td><td data-sort-value="0">0</td></tr>')
     parts.extend([
         "</tbody></table>",
         '<h3>Severity counts</h3>',

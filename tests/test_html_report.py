@@ -633,3 +633,35 @@ def test_html_report_sort_controls_have_visible_focus_and_indicators() -> None:
     assert ".sort-btn::after" in css
     assert 'th[aria-sort="ascending"] .sort-btn::after' in css
     assert 'th[aria-sort="descending"] .sort-btn::after' in css
+
+
+def test_report_to_html_includes_category_counts() -> None:
+    report = _minimal_report()
+    report["summary"]["by_category"] = {"credential-exposure": 2, "exfiltration": 1}
+    report["summary"]["findings"] = 3
+    report["findings"] = [
+        {
+            "id": "ASOC-0001",
+            "rule": "SECRET_IN_OUTPUT",
+            "category": "credential-exposure",
+            "severity": "high",
+            "confidence": "high",
+            "title": "Secret in output",
+            "description": "d",
+            "remediation": "r",
+            "evidence": {"transcript": "t.jsonl", "line": 1, "excerpt": "x"},
+        }
+    ]
+    html = report_to_html(report)
+    assert 'id="category-counts"' in html
+    assert "Category counts" in html
+    assert ">credential-exposure<" in html
+    assert ">exfiltration<" in html
+
+
+def test_report_to_html_empty_findings_shows_empty_category_row() -> None:
+    report = _minimal_report()
+    report["summary"]["by_category"] = {}
+    html = report_to_html(report)
+    assert 'id="category-counts"' in html
+    assert "No findings" in html
