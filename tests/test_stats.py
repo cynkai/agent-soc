@@ -126,6 +126,13 @@ def test_empty_and_cutoff(tmp_path, sample, capsys):
     assert err == ""
 
 
+def test_empty_until_hint(tmp_path, capsys):
+    out = invoke(tmp_path, capsys, "--since", "30d", "--until", "2026-01-01", "--no-config")
+    assert "No readable sessions" in out
+    assert "Try --source all, a different --since/--until value, or a synthetic audit: agent-soc demo" in out
+    assert "a longer --since value" not in out
+
+
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="requires tzset")
 def test_local_day():
     try:

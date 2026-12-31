@@ -205,10 +205,11 @@ def _lines(data):
     yield f"Skipped files: {data['skipped_files']}"
     if not data["sessions_scanned"]:
         yield "No readable sessions in this period."
+        window = "a different --since/--until value" if data.get("until") is not None else "a longer --since value"
         if data.get("source") == "all":
-            yield "Try a longer --since value, or a synthetic audit: agent-soc demo"
+            yield f"Try {window}, or a synthetic audit: agent-soc demo"
         else:
-            yield "Try --source all, a longer --since value, or a synthetic audit: agent-soc demo"
+            yield f"Try --source all, {window}, or a synthetic audit: agent-soc demo"
         return
     bar = "#"
     try:
