@@ -323,7 +323,7 @@ def _cmd_replay(args: argparse.Namespace) -> int:
                 message = (
                     f"no {_SOURCE_LABEL[source]} transcripts found. "
                     + _source_hint(source)
-                    + " Try: agent-soc replay --demo"
+                    + " Try: agent-soc demo"
                 )
             print(f"agent-soc: {message}", file=sys.stderr)
             return EXIT_ERROR

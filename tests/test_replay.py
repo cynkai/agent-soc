@@ -1057,7 +1057,7 @@ def test_replay_latest_missing_session_suggests_demo(tmp_path, capsys):
     assert rc == EXIT_ERROR
     err = capsys.readouterr().err
     assert "no Claude Code transcripts found" in err
-    assert "Try: agent-soc replay --demo" in err
+    assert "Try: agent-soc demo" in err
     assert str(tmp_path) not in err
     # same exit code class as scan (error, no session found)
     assert rc == main(["scan", "--latest", "--claude-dir", str(tmp_path / "missing")])
