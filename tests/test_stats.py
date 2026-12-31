@@ -220,3 +220,13 @@ def test_text_order(tmp_path, sample, capsys):
     pairs = [(int(count), rule) for rule, count in (line.split() for line in rules)]
     assert len(set(count for count, _ in pairs)) > 1
     assert pairs == sorted(pairs, key=lambda pair: (-pair[0], pair[1]))
+
+
+def test_html_output_does_not_leak_path(tmp_path, sample, capsys):
+    out_path = tmp_path / "stats.html"
+    assert main(["stats", "--claude-dir", str(tmp_path), "--no-config", "--html", str(out_path)]) == 0
+    out, err = capsys.readouterr()
+    assert "Offline stats page saved. Open the HTML file locally." in out
+    assert str(out_path) not in out
+    assert err == ""
+    assert out_path.exists()
