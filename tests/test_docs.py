@@ -119,6 +119,12 @@ def test_the_guide_has_every_rule():
     assert f"{len(RULES)}개" in read("README.ko.md")
 
 
+def test_limitations_list_supported_sources():
+    text = read("docs/limitations.md")
+    for source in ("claude-code", "codex", "opencode", "gemini", "copilot", "cline"):
+        assert source in text, f"{source} missing from docs/limitations.md"
+
+
 def test_the_guide_has_every_key_format():
     section = read("docs/rules.md").split("## Key formats")[1]
     rows = "".join(line for line in section.splitlines() if line.startswith("|"))

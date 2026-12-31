@@ -49,17 +49,22 @@ Read these before relying on a report:
   file alone when the same scan includes it.
   Directory scans via `scan <dir>` include JSONL, JSONL.zst and `opencode.db`.
   CLI `scan --latest` and MCP `scan_latest` accept `source` (`claude-code`
-  default, `codex`, `opencode`, or `all`) along with `claude_dir`, `codex_dir`,
-  and `opencode_db`. For metadata-only listing, use
+  default, `codex`, `opencode`, `gemini`, `copilot`, `cline`, or `all`) along
+  with `claude_dir`, `codex_dir`, `gemini_dir`, `copilot_dir`, `cline_dir`, and
+  `opencode_db`. For metadata-only listing, use
   `agent-soc sessions --source all --search rollout --limit 10`.
   Source defaults to `claude-code`. Choose `codex` for `~/.codex/sessions`
-  (override with `--codex-dir`), or `opencode` for
+  (override with `--codex-dir`), `opencode` for
   `$XDG_DATA_HOME/opencode/opencode.db` / `~/.local/share/opencode/opencode.db`
   (override with `--opencode-db`, which also accepts a backup file or a
-  directory of `*.db`/`*.sqlite`/`*.sqlite3` backups). Search matches displayed
-  paths without regard to case before the newest-first limit. MCP
-  `list_sessions` accepts `source`, `claude_dir`, `codex_dir`, `opencode_db`,
-  and `search` too. MCP `scan_latest` and `list_sessions` also accept optional
+  directory of `*.db`/`*.sqlite`/`*.sqlite3` backups), `gemini` for
+  `~/.gemini/tmp` (override with `--gemini-dir`), `copilot` for
+  `~/.copilot/session-state` (override with `--copilot-dir`), or `cline` for
+  the VS Code globalStorage directory on this platform (override with
+  `--cline-dir`). Search matches displayed paths without regard to case before
+  the newest-first limit. MCP `list_sessions` accepts the same `source`,
+  directory/db overrides, and `search`. MCP `scan_latest` and `list_sessions`
+  also accept optional
   `since` and `until` strings (a duration like `24h`, `7d`, `2w` or a local
   date like `2026-12-20`), matched inclusively against file modification time;
   OpenCode databases are matched as one file. For OpenCode, live SQLite databases with `-wal`/`-journal`
