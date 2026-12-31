@@ -77,7 +77,21 @@ def test_no_findings():
     assert text(session("ls")) == (
         "agent-soc checked 1 tool call in 1 session.\n"
         "No findings. That does not prove that a session was safe.\n"
+        "Leads to check, not proof. See --format md or --format html\n"
     )
+
+
+def test_no_findings_with_warning_keeps_footer():
+    report = build_report(
+        [session("ls")],
+        [],
+        warnings=["Incomplete audit: 1 input file(s) skipped."],
+        coverage={"incomplete": True, "skipped_files": 1, "partial_records": False, "sessions_without_tool_calls": 0},
+    )
+    page = report_to_text(report)
+    assert "Warning: Incomplete audit: 1 input file(s) skipped." in page
+    assert "No findings. That does not prove that a session was safe." in page
+    assert page.rstrip().endswith("Leads to check, not proof. See --format md or --format html")
 
 
 @pytest.mark.parametrize("width", [60, 80, 120])

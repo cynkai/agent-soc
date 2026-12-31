@@ -84,6 +84,7 @@ def report_to_text(report: dict[str, Any], *, width: int = 80, color: bool = Fal
     if not levels:
         lines.extend(notes)
         lines.append("No findings. That does not prove that a session was safe.")
+        lines.append("Leads to check, not proof. See --format md or --format html")
         return "\n".join(lines) + "\n"
     lines += ["  ".join(paint(f"{count:,} {level}", _COLORS.get(level, "")) for level, count in levels)]
     lines.extend(notes)
