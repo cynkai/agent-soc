@@ -7,7 +7,8 @@ to set an upper modification cutoff (same syntax as `--since`). The same
 source roots as `scan --latest` apply, including `--claude-dir`, `--codex-dir`
 and `--opencode-db`. Use `--policy-preset`, `--config`, `--no-config` and
 `--baseline` as with `scan`. Findings count only after policy and baseline
-filtering. No commands, excerpts, session IDs or input paths are printed.
+filtering. No commands, excerpts, session IDs or input paths are printed. The
+`--html` page is self-contained and offline.
 
 Synthetic example on an ASCII terminal
 
