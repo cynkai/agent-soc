@@ -37,6 +37,8 @@ safe.
   Windows, not only on macOS.
 - Passwords passed to `zip -P`, `unzip -P`, `7z -p`, `ldapsearch -w`, `htpasswd -b`, and
   `smbclient -U user%...` are now detected and masked in commands and reports.
+- The self-contained HTML report no longer shows finding filter controls when a scan has
+  no findings.
 
 ## 0.5.1 - 2026-12-31
 

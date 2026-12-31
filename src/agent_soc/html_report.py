@@ -159,6 +159,14 @@ def _evidence_location(ev: dict[str, Any]) -> str:
 def _render_findings(report: dict[str, Any]) -> str:
     findings = report.get("findings") or []
     parts = ['<section class="card" id="findings">', "<h2>Findings</h2>"]
+    if not findings:
+        parts.append(
+            "<p class='muted'>No findings matched the current rule set. "
+            "This does not prove the session was safe; see Limitations.</p>"
+        )
+        parts.append("</section>")
+        return "\n".join(parts)
+
     parts.append(
         '<div class="filters" aria-label="Finding filters">'
         '<label>Filter <input id="finding-filter" type="search" placeholder="Filter by text" '
@@ -175,10 +183,6 @@ def _render_findings(report: dict[str, Any]) -> str:
         '<span class="muted" id="filter-status" aria-live="polite"></span>'
         "</div>"
     )
-    if not findings:
-        parts.append("<p class='muted'>No findings matched the current rule set. This does not prove the session was safe; see Limitations.</p>")
-        parts.append("</section>")
-        return "\n".join(parts)
 
     parts.append('<div id="findings-list">')
     for f in findings:

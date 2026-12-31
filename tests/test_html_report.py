@@ -42,6 +42,9 @@ def test_report_to_html_includes_findings_severity_and_coverage(suspicious_fixtu
         assert finding["title"] in html
     # coverage/warnings section present
     assert "Findings by rule" in html
+    # interactive filters are present when findings exist
+    assert 'id="finding-filter"' in html
+    assert 'class="filters"' in html
 
 
 def test_report_to_html_escapes_malicious_content() -> None:
@@ -158,6 +161,10 @@ def test_report_to_html_empty_findings() -> None:
     assert "Rule catalog" in html
     # no finding cards
     assert "ASOC-" not in html
+    # no interactive filter controls when there is nothing to filter
+    assert 'id="finding-filter"' not in html
+    assert 'class="filters"' not in html
+    assert 'id="no-filter-matches"' not in html
 
 
 def test_cli_scan_format_html_stdout(suspicious_fixture: Path, capsys) -> None:
