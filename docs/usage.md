@@ -93,10 +93,10 @@ Use `--json report.json` / `--md report.md` to save a report, or `--fail-on high
 | Markdown | A file or a PR comment | `agent-soc scan <path> --format md` (default for files and pipes). Save to a file: `--md report.md`. |
 | JSON | Automation, scripts, or custom post-processing | `agent-soc scan <path> --format json` (stdout) or `--json report.json`. |
 | SARIF | GitHub Code Scanning or other SARIF-compatible tools | `agent-soc scan <path> --format sarif` (stdout) or `--sarif report.sarif`. See [Upload findings to GitHub Code Scanning (SARIF)](ci.md#upload-findings-to-github-code-scanning-sarif). |
+| JUnit XML | Test-report consumers and CI systems that read JUnit XML | `agent-soc scan <path> --format junit` (stdout) or `--junit report.xml`. |
+| CSV | Spreadsheet or offline triage of findings | `agent-soc scan <path> --format csv` (stdout) or `--csv report.csv`. Header: `rule_id,title,severity,category,source,session,path,line,evidence`. |
 | HTML report | Sharing a styled report, or printing it to PDF from the browser | `agent-soc scan <path> --html report.html` (or `--format html` to stdout). The print view drops the filter and copy/download controls, repeats table headers across pages, keeps colors and borders, prints link targets next to their text, and ends with a footer showing the generation time, package version and built-in rule count. |
 | HTML (offline replay) | Step-by-step incident review in a browser (not a `scan` report format) | `agent-soc replay <transcript> -o replay.html`, `agent-soc replay --latest -o incident.html`, or `agent-soc demo -o replay.html`. See [Replay an incident offline](#replay-an-incident-offline). |
-
-`scan --csv report.csv` writes the findings as CSV (header `rule_id,title,severity,category,source,session,path,line,evidence`). `--format csv` prints the same CSV to stdout.
 
 `scan` can write multiple report files in one run (for example `--json report.json --md report.md --sarif report.sarif`). For CI gating, see [Use as a CI/PR gate](ci.md); for full flag details, run `agent-soc scan --help`.
 
