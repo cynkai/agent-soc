@@ -143,6 +143,26 @@ def test_report_to_html_has_no_external_asset_references(suspicious_fixture: Pat
     assert "<script src=" not in html
 
 
+def test_report_to_html_has_csp_meta(suspicious_fixture: Path, capsys) -> None:
+    rc = main(["scan", str(suspicious_fixture), "--format", "json"])
+    assert rc == EXIT_OK
+    report = json.loads(capsys.readouterr().out)
+    html = report_to_html(report)
+
+    # CSP meta must be present
+    assert 'http-equiv="Content-Security-Policy"' in html
+    csp_content = html.split('Content-Security-Policy"')[1].split(">")[0] if 'Content-Security-Policy"' in html else ""
+    assert "default-src 'none'" in csp_content
+    assert "script-src 'unsafe-inline'" in csp_content
+    assert "style-src 'unsafe-inline'" in csp_content
+    assert "base-uri 'none'" in csp_content
+    assert "form-action 'none'" in csp_content
+
+    # No external origins in CSP
+    assert "http://" not in csp_content
+    assert "https://" not in csp_content
+
+
 def test_report_to_html_is_deterministic(suspicious_fixture: Path, capsys) -> None:
     rc = main(["scan", str(suspicious_fixture), "--format", "json"])
     assert rc == EXIT_OK

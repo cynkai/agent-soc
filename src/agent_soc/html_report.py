@@ -707,6 +707,7 @@ def report_to_html(report: dict[str, Any]) -> str:
         "<head>",
         '<meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">',
         f"<title>{_esc(title)}</title>",
         f"<style>{_CSS}</style>",
         "</head>",
