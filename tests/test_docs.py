@@ -17,6 +17,7 @@ from agent_soc.key_formats import (
     SERVICE_LABELS,
     service_label,
 )
+from agent_soc.catalog import SOURCES
 from agent_soc.rules import RULES
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,6 +143,21 @@ def test_the_guide_has_a_revocation_page_for_every_service():
     assert services == set(SERVICE_LABELS.values())
     for service in services:
         assert any(service == row[0] and row[1].startswith("https://") for row in pages.values())
+
+
+def test_the_limits_guide_lists_every_source():
+    """All discoverable agents and their override flags must be in the guide linked from both READMEs."""
+    limits = read("docs/limitations.md")
+    match = re.search(r"accept `source` \(`claude-code`\s+default,\s+([^)]+)\)", limits)
+    assert match
+    sources = {"claude-code", *re.findall(r"`(\w+)`", match.group(1))}
+    assert sources == set(SOURCES)
+    for flag in ("claude_dir", "codex_dir", "gemini_dir", "copilot_dir", "cline_dir", "opencode_db"):
+        assert flag in limits
+    usage = read("docs/usage.md")
+    for source in SOURCES:
+        if source != "all":
+            assert f"--source {source}" in usage
 
 
 def test_the_picture_shows_what_the_demo_prints():

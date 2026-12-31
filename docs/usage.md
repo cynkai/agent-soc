@@ -72,6 +72,7 @@ agent-soc scan --latest --source claude-code
 agent-soc scan --latest --source codex
 agent-soc scan --latest --source gemini
 agent-soc scan --latest --source copilot
+agent-soc scan --latest --source cline
 agent-soc scan --latest --source opencode
 
 # 3) Or scan a specific transcript file, directory, or OpenCode DB

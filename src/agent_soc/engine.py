@@ -175,14 +175,14 @@ def iter_sessions(
                 parsed = opencode(p)
                 if not parsed:
                     raise ParseError("no sessions in database")
+            elif detect_cline(p):
+                parsed = [cline(p)]
             elif detect_gemini(p):
                 parsed = [gemini(p)]
             elif detect_copilot(p):
                 parsed = [copilot(p)]
             elif detect_claude_code(p):
                 parsed = [parser.parse(p)]
-            elif detect_cline(p):
-                parsed = [cline(p)]
             elif p.name.endswith((".jsonl", ".jsonl.zst")):
                 parsed = [codex(p)]
             else:

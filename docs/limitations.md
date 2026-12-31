@@ -39,7 +39,9 @@ Read these before relying on a report:
   `agent-soc` is no sandbox.
 - CLI `scan` and MCP `scan_transcript` accept Claude Code JSONL, Codex
   `session_meta` and `response_item` calls/results in JSONL or JSONL.zst,
-  and OpenCode SQLite databases (`.db`, `.sqlite`, `.sqlite3`).
+  Gemini CLI `session-*.json` / `session-*.jsonl` chats, Copilot CLI
+  `events.jsonl`, Cline/Roo Code `api_conversation_history.json`, and OpenCode
+  SQLite databases (`.db`, `.sqlite`, `.sqlite3`).
   A Codex `exec` script is listed as the commands, file changes and MCP calls
   that Codex recorded for it. Older rollouts and the history copied into a
   subagent's file have no such records, so there only the text that a script
@@ -49,17 +51,22 @@ Read these before relying on a report:
   file alone when the same scan includes it.
   Directory scans via `scan <dir>` include JSONL, JSONL.zst and `opencode.db`.
   CLI `scan --latest` and MCP `scan_latest` accept `source` (`claude-code`
-  default, `codex`, `opencode`, or `all`) along with `claude_dir`, `codex_dir`,
+  default, `codex`, `opencode`, `gemini`, `copilot`, `cline`, or `all`) along
+  with `claude_dir`, `codex_dir`, `gemini_dir`, `copilot_dir`, `cline_dir`,
   and `opencode_db`. For metadata-only listing, use
   `agent-soc sessions --source all --search rollout --limit 10`.
   Source defaults to `claude-code`. Choose `codex` for `~/.codex/sessions`
-  (override with `--codex-dir`), or `opencode` for
+  (override with `--codex-dir`), `gemini` for `~/.gemini/tmp/` (override with
+  `--gemini-dir`), `copilot` for `~/.copilot/session-state/` (override with
+  `--copilot-dir`), `cline` for VS Code's `Code/User/globalStorage/`
+  (override with `--cline-dir`), or `opencode` for
   `$XDG_DATA_HOME/opencode/opencode.db` / `~/.local/share/opencode/opencode.db`
   (override with `--opencode-db`, which also accepts a backup file or a
   directory of `*.db`/`*.sqlite`/`*.sqlite3` backups). Search matches displayed
   paths without regard to case before the newest-first limit. MCP
-  `list_sessions` accepts `source`, `claude_dir`, `codex_dir`, `opencode_db`,
-  and `search` too. MCP `scan_latest` and `list_sessions` also accept optional
+  `list_sessions` accepts `source`, `claude_dir`, `codex_dir`, `gemini_dir`,
+  `copilot_dir`, `cline_dir`, `opencode_db`, and `search` too. MCP
+  `scan_latest` and `list_sessions` also accept optional
   `since` and `until` strings (a duration like `24h`, `7d`, `2w` or a local
   date like `2026-12-20`), matched inclusively against file modification time;
   OpenCode databases are matched as one file. For OpenCode, live SQLite databases with `-wal`/`-journal`
