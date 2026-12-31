@@ -4,7 +4,7 @@
 
 **코딩 에이전트는 "완료했습니다"라고 말합니다. 실제로 무엇을 했는지 확인해 보세요.**
 
-Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI는 모든 세션의 기록을 컴퓨터에
+Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI, Cline/Roo Code는 모든 세션의 기록을 컴퓨터에
 남깁니다. agent-soc는 이 기록을 읽고 실행한 명령, 출력된 비밀값, 밖으로 보낸 데이터를 보여
 줍니다. 위험한 명령을 실행 전에 막을 수도 있습니다. 아무것도 외부로 보내지 않고, 찾은
 비밀값은 모든 출력에서 가립니다.

@@ -7,7 +7,7 @@
 
 **Your coding agent says "Done". See what it really did.**
 
-Claude Code, Codex, OpenCode, Gemini CLI and Copilot CLI keep a log of every session on
+Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI, and Cline/Roo Code keep a log of every session on
 your computer. agent-soc reads these logs and shows the commands that ran, the secrets
 that were printed and the data that was sent. It can also stop a dangerous command before
 it runs. Nothing leaves your computer, and the secrets it finds are masked in all output.

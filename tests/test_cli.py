@@ -24,6 +24,7 @@ def test_version_and_help(capsys) -> None:
     out = capsys.readouterr().out
     assert "scan" in out and "sessions" in out and "mcp" in out
     assert "config-audit" in out
+    assert "Cline" in out
     assert main([]) == EXIT_OK
 
 
