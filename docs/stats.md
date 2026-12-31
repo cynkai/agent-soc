@@ -74,8 +74,9 @@ exit status is 1. Skipped files still cause exit 1 after the page is saved.
 
 ## JSON version 1
 
-One object contains `schema_version` (1), `since` (duration or date), `until`
-(duration, date, or null), `start_date` and `end_date` (local YYYY-MM-DD),
+One object contains `schema_version` (1), `source` (normalized source name such
+as `claude-code` or `all`), `since` (duration or date), `until` (duration,
+date, or null), `start_date` and `end_date` (local YYYY-MM-DD),
 `skipped_files` (integer) and `by_agent` (agent name to counts). The following
 counts appear both at the top level and in each agent entry.
 
