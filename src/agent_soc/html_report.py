@@ -340,7 +340,14 @@ def _summary_markdown(report: dict[str, Any]) -> str:
     stamp = str(report.get("generated_at") or "")
     summary = report.get("summary") or {}
     by_severity = summary.get("by_severity") or {}
+    by_category = summary.get("by_category") or {}
     lines = [f"# {target} scan summary", "", f"Target: {target}", f"Timestamp: {stamp}"]
+    lines.extend(["", "## Category counts"])
+    if by_category:
+        for cat in sorted(by_category):
+            lines.append(f"- {cat}: {by_category[cat]}")
+    else:
+        lines.append("- none: 0")
     lines.extend(["", "## Severity counts"])
     for sev in _SEVERITY_ORDER:
         lines.append(f"- {sev}: {by_severity.get(sev, 0)}")

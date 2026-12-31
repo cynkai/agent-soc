@@ -305,6 +305,15 @@ def test_html_report_copy_summary_escapes_finding_content() -> None:
     assert "- ASOC-CUSTOM-1 | &lt;script&gt;alert(1)&lt;/script&gt; | high | Fix &lt;b&gt;now&lt;/b&gt; &amp; don&#x27;t" in html
     assert "<script>alert(1)</script>" not in html
 
+def test_html_report_copy_summary_includes_category_counts() -> None:
+    report = _minimal_report()
+    report["summary"]["by_category"] = {"credential-exposure": 2, "exfiltration": 1}
+    html = report_to_html(report)
+    assert "## Category counts" in html
+    assert "- credential-exposure: 2" in html
+    assert "- exfiltration: 1" in html
+
+
 
 def _embedded_report_json(html_text: str) -> dict:
     match = re.search(
