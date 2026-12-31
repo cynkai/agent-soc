@@ -28,6 +28,15 @@ def test_version_and_help(capsys) -> None:
     assert main([]) == EXIT_OK
 
 
+def test_scan_help_mentions_text_format(capsys) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["--help"])
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    normalized = " ".join(out.split())
+    assert "text, Markdown, JSON, SARIF, JUnit, or HTML audit report" in normalized
+
+
 def test_parser_has_expected_subcommands() -> None:
     parser = build_parser()
     args = parser.parse_args(["scan", "a.jsonl", "--format", "json", "--fail-on", "high"])

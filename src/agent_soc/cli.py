@@ -939,7 +939,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     scan = sub.add_parser(
         "scan",
-        help="scan transcript(s) and print a Markdown, JSON, SARIF, JUnit, HTML, or CSV audit report",
+        help="scan transcript(s) and print a text, Markdown, JSON, SARIF, JUnit, or HTML audit report",
         description=(
             "Scan one or more agent transcript files/directories. "
             "Exits 0 normally, 1 on errors including skipped files, and 2 when --fail-on is triggered."
