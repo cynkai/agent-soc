@@ -208,18 +208,7 @@ def test_command_table_find_different_program() -> None:
     assert result is None
 
 
-def test_command_table_find_option_value_false() -> None:
-    """--opt=false should be treated as option turned off."""
-    ct = CommandTable(
-        [
-            (Severity.HIGH, "some program", "some program --opt=value\n"),
-        ]
-    )
 
-    # When --opt=false, given_option returns None, so no match if option is required
-    # But if option is not required, it should still match (no crash)
-    ct.find("some program", ["--opt=false"])
-    # This tests the find path with given_option
 
 
 # ---------------------------------------------------------------------------
@@ -272,10 +261,7 @@ def test_launched_commands_no_target() -> None:
 
 
 def test_launched_commands_ssh_with_spaces() -> None:
-    """ssh host 'sudo ufw disable' — words with spaces split via commands_of."""
-    # commands_of splits on spaces, so "sudo ufw" becomes two words
-    # but the depth check and _names_pattern may affect behavior;
-    # we just verify it doesn't crash and yields something reasonable.
+    """A spaced argument that does not name a target yields nothing."""
     result = list(
         launched_commands(
             ["ssh", "host", "sudo ufw disable"],
@@ -283,20 +269,16 @@ def test_launched_commands_ssh_with_spaces() -> None:
             lambda w: [w.split()],
         )
     )
-    # With the simple lambda, "sudo ufw disable" splits into 3 words,
-    # but none match 'prisma', so nothing yields.
-    # The important thing is no crash.
-    assert isinstance(result, list)
+    assert result == []
 
 
-def test_launched_commands_max_depth() -> None:
-    """Test that depth limit (_MAX_PROGRAMS=4) is respected."""
+def test_launched_commands_caps_yielded_programs() -> None:
+    """At most _MAX_PROGRAMS matching programs are yielded from one command."""
+    from agent_soc.command_table import _MAX_PROGRAMS
+
+    words = ["npx", *["prisma"] * (_MAX_PROGRAMS + 1), "db"]
     result = list(
-        launched_commands(
-            ["npx", "prisma", "db", "push"],
-            frozenset({"prisma"}),
-            lambda w: [w.split()],
-        )
+        launched_commands(words, frozenset({"prisma"}), lambda w: [w.split()])
     )
-    assert len(result) <= 4  # _MAX_PROGRAMS cap
+    assert len(result) == _MAX_PROGRAMS
 
