@@ -120,6 +120,13 @@ def test_the_guide_has_every_rule():
     assert f"{len(RULES)}개" in read("README.ko.md")
 
 
+def test_usage_format_table_lists_csv_and_junit():
+    usage = read("docs/usage.md")
+    assert "| CSV |" in usage
+    assert "| JUnit |" in usage
+    assert "--format text|md|json|sarif|junit|html|csv" in usage
+
+
 def test_the_guide_has_every_key_format():
     section = read("docs/rules.md").split("## Key formats")[1]
     rows = "".join(line for line in section.splitlines() if line.startswith("|"))
