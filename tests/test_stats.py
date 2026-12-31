@@ -84,14 +84,46 @@ def test_scan_parity(tmp_path, sample, capsys, options):
 def test_empty_and_cutoff(tmp_path, sample, capsys):
     midnight = int(time.mktime((2025, 1, 2, 0, 0, 0, -1, -1, -1)))
     os.utime(sample, (midnight, midnight))
-    assert "No readable sessions" in invoke(tmp_path, capsys, "--no-config")
-    assert "7d" in invoke(tmp_path, capsys, "--no-config")
+    out = invoke(tmp_path, capsys, "--no-config")
+    assert "No readable sessions" in out
+    assert "Try --source all, a longer --since value, or a synthetic audit: agent-soc demo" in out
+    assert "7d" in out
     assert "Sessions scanned: 1" in invoke(
         tmp_path, capsys, "--no-config", "--since", "2025-01-02"
     )
-    assert "No readable sessions" in invoke(
-        tmp_path, capsys, "--no-config", "--since", "2025-01-03"
+    out = invoke(tmp_path, capsys, "--no-config", "--since", "2025-01-03")
+    assert "No readable sessions" in out
+    assert "Try --source all" in out
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert (
+        main(
+            [
+                "stats",
+                "--no-config",
+                "--source",
+                "all",
+                "--claude-dir",
+                str(empty),
+                "--codex-dir",
+                str(empty),
+                "--gemini-dir",
+                str(empty),
+                "--copilot-dir",
+                str(empty),
+                "--cline-dir",
+                str(empty),
+                "--opencode-db",
+                str(empty / "missing.db"),
+            ]
+        )
+        == 0
     )
+    all_out, err = capsys.readouterr()
+    assert "No readable sessions" in all_out
+    assert "Try --source all" not in all_out
+    assert "Try a longer --since value, or a synthetic audit: agent-soc demo" in all_out
+    assert err == ""
 
 
 @pytest.mark.skipif(not hasattr(time, "tzset"), reason="requires tzset")

@@ -171,6 +171,7 @@ def collect(args, policy):
         end_date = datetime.fromtimestamp(until_ns // 10**9).date().isoformat()
     return dict(
         schema_version=1,
+        source=normalize_source(args.source),
         since=since_period,
         until=until_period,
         start_date=datetime.fromtimestamp(cutoff // 10**9).date().isoformat(),
@@ -204,6 +205,10 @@ def _lines(data):
     yield f"Skipped files: {data['skipped_files']}"
     if not data["sessions_scanned"]:
         yield "No readable sessions in this period."
+        if data.get("source") == "all":
+            yield "Try a longer --since value, or a synthetic audit: agent-soc demo"
+        else:
+            yield "Try --source all, a longer --since value, or a synthetic audit: agent-soc demo"
         return
     bar = "#"
     try:
