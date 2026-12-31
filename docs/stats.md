@@ -14,6 +14,7 @@ Synthetic example on an ASCII terminal
 
 ```text
 Period: 7d  (2026-01-08 to 2026-01-15, local)
+Source: claude-code
 Skipped files: 0
 All sessions
   Sessions scanned: 3  Partial: 1
@@ -33,6 +34,9 @@ All sessions
     2026-01-14  1 ###############
     2026-01-15  2 ##############################
 ```
+
+The `Source:` line repeats the selected `--source` value, so saved output stays
+attributable when you switch agents or run `--source all`.
 
 Durations use elapsed time. A date like `--since 2026-01-08` starts at local
 midnight, inclusive. A date like `--until 2026-01-08` ends at the end of that

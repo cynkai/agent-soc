@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from agent_soc.cli import main
-from agent_soc.stats import _day
+from agent_soc.stats import _day, _lines
 
 FIXTURE = Path(__file__).parent / "fixtures" / "claude_code_suspicious.jsonl"
 
@@ -202,6 +202,7 @@ def test_all_sources(tmp_path, sample, capsys, monkeypatch):
     assert set(result["by_agent"]) == {"claude-code", "codex"} <= set(SOURCES)
     assert result["sessions_scanned"] == 2
     text = invoke(tmp_path, capsys, *options)
+    assert "Source: all" in text
     assert "claude-code" in text and "codex" in text
 
 
@@ -220,6 +221,44 @@ def test_text_order(tmp_path, sample, capsys):
     pairs = [(int(count), rule) for rule, count in (line.split() for line in rules)]
     assert len(set(count for count, _ in pairs)) > 1
     assert pairs == sorted(pairs, key=lambda pair: (-pair[0], pair[1]))
+
+
+def test_text_output_shows_default_source(tmp_path, sample, capsys):
+    out = invoke(tmp_path, capsys, "--no-config")
+    lines = out.splitlines()
+    period = next(i for i, line in enumerate(lines) if line.startswith("Period:"))
+    assert lines[period + 1] == "Source: claude-code"
+    assert lines[period + 2].startswith("Skipped files:")
+
+
+def test_text_output_source_line_follows_source_flag(tmp_path, capsys):
+    codex_dir = tmp_path / "codex"
+    codex_dir.mkdir()
+    out = invoke(
+        tmp_path,
+        capsys,
+        "--no-config",
+        "--source",
+        "codex",
+        "--codex-dir",
+        str(codex_dir),
+    )
+    assert "Source: codex" in out
+
+
+def test_lines_source_falls_back_when_key_missing():
+    data = {
+        "since": "7d",
+        "until": None,
+        "start_date": "2026-01-08",
+        "end_date": "2026-01-15",
+        "skipped_files": 0,
+        "sessions_scanned": 0,
+    }
+    lines = list(_lines(data))
+    assert lines[0].startswith("Period:")
+    assert lines[1] == "Source: unknown"
+    assert lines[2] == "Skipped files: 0"
 
 
 def test_html_output_does_not_leak_path(tmp_path, sample, capsys):

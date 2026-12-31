@@ -202,6 +202,9 @@ def _lines(data):
     if data.get("until") is not None:
         period = f"{period} to {data['until']}"
     yield f"Period: {period}  ({data['start_date']} to {data['end_date']}, local)"
+    # collect() always supplies the normalized source; "unknown" only covers
+    # payloads built without it, without assuming a particular agent.
+    yield f"Source: {data.get('source') or 'unknown'}"
     yield f"Skipped files: {data['skipped_files']}"
     if not data["sessions_scanned"]:
         yield "No readable sessions in this period."
