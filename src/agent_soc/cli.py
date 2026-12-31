@@ -867,7 +867,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog=TOOL_NAME,
         description=(
             "Local-first security audit for AI coding agent transcripts. "
-            "Reads Claude Code, Codex, OpenCode, Gemini CLI and Copilot CLI sessions, reports evidence with masked excerpts, "
+            "Reads Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI, and Cline sessions, reports evidence with masked excerpts, "
             "and never sends data over the network."
         ),
         epilog="First run? Try agent-soc demo without any local sessions.",
@@ -1058,7 +1058,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sessions = sub.add_parser(
         "sessions",
-        help="list Claude Code, Codex, OpenCode, Gemini CLI, and Copilot CLI transcripts (metadata only)",
+        help="list Claude Code, Codex, OpenCode, Gemini CLI, Copilot CLI, and Cline transcripts (metadata only)",
     )
     _add_source_root_args(sessions)
     sessions.add_argument("--search", default="", help="case-insensitive displayed path substring")
