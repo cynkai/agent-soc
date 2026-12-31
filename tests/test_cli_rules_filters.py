@@ -263,7 +263,9 @@ def test_rules_id_lookup_builtin(capsys) -> None:
 def test_rules_id_lookup_builtin_not_found(capsys) -> None:
     # Test --id with non-existent rule exits 1 and outputs [] JSON
     rc = main(["rules", "--id", "NONEXISTENT_RULE_XYZ", "--json"])
+    out = capsys.readouterr()
     assert rc == 1
+    assert json.loads(out.out) == []
 
 
 def test_rules_id_lookup_builtin_text(capsys) -> None:
@@ -316,7 +318,9 @@ remediation = "Do not do this."
         encoding="utf-8",
     )
     rc = main(["rules", "--config", str(config), "--id", "NONEXISTENT_CUSTOM", "--json"])
+    out = capsys.readouterr()
     assert rc == 1
+    assert json.loads(out.out) == []
 
 
 def test_rules_id_and_search_independence(capsys) -> None:

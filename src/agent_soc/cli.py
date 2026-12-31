@@ -176,7 +176,9 @@ def _print_rules(
         search=search, rule_id=rule_id,
     )
     if rule_id is not None and not rules:
-        # Rule not found: don't print anything, let _cmd_rules handle it
+        # Rule not found: keep JSON output machine-readable, let _cmd_rules set exit code.
+        if as_json:
+            print(json.dumps([], indent=2, ensure_ascii=False))
         return rules
     if as_json:
         print(json.dumps(rules, indent=2, ensure_ascii=False))
