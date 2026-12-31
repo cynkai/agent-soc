@@ -152,6 +152,15 @@ def test_rules_command(capsys) -> None:
     rules = json.loads(capsys.readouterr().out)
     assert isinstance(rules, list) and all("id" in r for r in rules)
 
+    assert main(["rules", "--search", "zzzz-no-such-rule"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "No rules match the selected filters." in out
+    assert "SECRET_IN_TOOL_OUTPUT" not in out
+
+    assert main(["rules", "--search", "zzzz-no-such-rule", "--json"]) == EXIT_OK
+    rules = json.loads(capsys.readouterr().out)
+    assert rules == []
+
 
 def test_sessions_command(clean_fixture: Path, tmp_path: Path, capsys) -> None:
     shutil.copy(clean_fixture, tmp_path / "one.jsonl")

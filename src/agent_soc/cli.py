@@ -185,19 +185,17 @@ def _print_rules(
     else:
         label = "rules" if custom else "built-in rules"
         print(_display(f"{TOOL_NAME} {__version__} — {label}\n"))
+        filtered = any(value is not None for value in (category, severity, search, rule_id))
+        if not rules and filtered:
+            print(_display("No rules match the selected filters."))
+            print(_display("Try a different --category, --severity, or --search value, or run without filters."))
+            print()
         for r in rules:
             print(_display(f"{r['id']}  [{r['default_severity']}]  ({r['category']})"))
             print(_display(f"  {r['description']}"))
             print(_display(f"  limitation: {r['limitations']}"))
             print()
     return rules
-    label = "rules" if custom else "built-in rules"
-    print(_display(f"{TOOL_NAME} {__version__} — {label}\n"))
-    for r in rules:
-        print(_display(f"{r['id']}  [{r['default_severity']}]  ({r['category']})"))
-        print(_display(f"  {r['description']}"))
-        print(_display(f"  limitation: {r['limitations']}"))
-        print()
 
 
 def _cmd_rules(args: argparse.Namespace) -> int:
