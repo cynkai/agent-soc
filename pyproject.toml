@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.27"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -49,13 +49,13 @@ classifiers = [
   "Topic :: Software Development :: Testing",
 ]
 dependencies = [
-  "zstandard>=0.22",
+  "zstandard>=0.25.0",
   "tomli>=2.0; python_version < '3.11'",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "pyyaml>=6.0", "ruff>=0.17"]
-release = ["build>=1.2", "twine>=6.0"]
+dev = ["pytest>=9.2.0", "pyyaml>=6.0.5", "ruff>=0.17.8"]
+release = ["build>=1.6.1", "twine>=7.0.0"]
 
 [project.scripts]
 agent-soc = "agent_soc.cli:main"
