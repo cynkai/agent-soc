@@ -820,7 +820,10 @@ def _add_source_root_args(parser: argparse.ArgumentParser) -> None:
         "--source",
         choices=(*SOURCES, "claude", "claude_code", "open-code", "open_code"),
         default="claude-code",
-        help="transcript source for --latest / sessions (default: claude-code)",
+        help=(
+            "transcript source used when discovering local sessions; "
+            "'all' includes every supported agent (default: claude-code)"
+        ),
     )
     parser.add_argument(
         "--claude-dir",

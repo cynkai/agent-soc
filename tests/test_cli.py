@@ -67,6 +67,33 @@ def test_scan_help_summary_covers_every_format_choice() -> None:
         assert labels[choice] in summary, choice
 
 
+def test_shared_source_help_is_neutral_across_subcommands() -> None:
+    # scan, stats, sessions and replay share the --source argument. The shared
+    # help must describe the source itself instead of binding it to --latest,
+    # which stats/sessions do not have, or to the sibling "sessions" command.
+    parser = build_parser()
+    subparsers = next(
+        action for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    helps = {}
+    for name in ("scan", "stats", "sessions", "replay"):
+        subparser = subparsers.choices[name]
+        source_action = next(
+            action for action in subparser._actions
+            if "--source" in action.option_strings
+        )
+        assert source_action.default == "claude-code"
+        helps[name] = source_action.help
+
+    assert len(set(helps.values())) == 1
+    help_text = next(iter(helps.values()))
+    assert "default: claude-code" in help_text
+    assert "'all'" in help_text
+    assert "--latest" not in help_text
+    assert "for --latest / sessions" not in help_text
+
+
 def test_parser_has_expected_subcommands() -> None:
     parser = build_parser()
     args = parser.parse_args(["scan", "a.jsonl", "--format", "json", "--fail-on", "high"])
