@@ -925,3 +925,11 @@ def test_no_args_tty_shows_shareable_summary(capsys, monkeypatch, suspicious_fix
     assert str(suspicious_fixture) not in out
     assert suspicious_fixture.name not in out
     assert "/Users/" not in out
+
+
+def test_scan_format_text_clean(capsys):
+    clean = Path(__file__).parent / "fixtures" / "claude_code_clean.jsonl"
+    rc = main(["scan", str(clean), "--format", "text"])
+    assert rc == EXIT_OK
+    out = capsys.readouterr().out
+    assert "No findings." in out
