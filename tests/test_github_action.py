@@ -2080,5 +2080,5 @@ def test_main_writes_csv_report_end_to_end(tmp_path: Path, monkeypatch) -> None:
     assert int(values["findings"]) >= 1
     assert csv_path.exists()
     rows = csv_path.read_text(encoding="utf-8").splitlines()
-    assert rows[0] == "rule_id,title,severity,category,session,path,line,evidence"
+    assert rows[0] == "rule_id,title,severity,category,source,session,path,line,evidence"
     assert len(rows) > 1
