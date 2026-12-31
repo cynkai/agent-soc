@@ -878,3 +878,9 @@ def test_report_baseline_suppressed_only_when_requested() -> None:
         "sessions_scanned",
         "tool_calls_analyzed",
     ]
+
+def test_report_to_markdown_empty_category_row() -> None:
+    report = build_report([], [], generated_at="2026-01-01T00:00:00Z")
+    md = report_to_markdown(report)
+    assert "| Category | Count |" in md
+    assert "| (none) | 0 |" in md

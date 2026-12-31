@@ -341,8 +341,12 @@ def report_to_markdown(report: dict[str, Any]) -> str:
     lines.append("")
     lines.append("| Category | Count |")
     lines.append("| --- | --- |")
-    for cat in sorted(summary.get("by_category", {})):
-        lines.append(f"| {cat} | {summary['by_category'][cat]} |")
+    by_category = summary.get("by_category", {})
+    if by_category:
+        for cat in sorted(by_category):
+            lines.append(f"| {cat} | {by_category[cat]} |")
+    else:
+        lines.append("| (none) | 0 |")
     lines.append("")
     lines.append("| Severity | Count |")
     lines.append("| --- | --- |")
