@@ -323,6 +323,23 @@ def test_agents_share_one_scale():
     widths = re.findall(r'class="low">.*?width:([\d.]+)%', page)
     assert widths == ["100.00", "100.00", "50.00"]
 
+def test_known_agent_labels_are_readable():
+    agents = {
+        "claude-code": row(),
+        "codex": row(),
+        "gemini": row(),
+        "copilot": row(),
+        "opencode": row(),
+        "cline": row(),
+    }
+    page = render(stats(agents=agents))
+    text = Page(page).text
+    for label in ("Claude Code", "Codex", "Gemini CLI", "Copilot CLI", "OpenCode", "Cline or Roo Code"):
+        assert label in text
+    # Raw source keys should not leak as visible labels.
+    assert ">copilot<" not in page
+    assert ">cline<" not in page
+
 
 @pytest.mark.parametrize("length", [1, 2, 8, 15, 92])
 def test_columns_cover_every_day(length):

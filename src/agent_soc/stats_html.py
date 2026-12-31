@@ -12,7 +12,9 @@ AGENTS = {
     "claude-code": "Claude Code",
     "codex": "Codex",
     "gemini": "Gemini CLI",
+    "copilot": "Copilot CLI",
     "opencode": "OpenCode",
+    "cline": "Cline or Roo Code",
 }
 TITLES = {rule.id: rule.title for rule in RULES}
 UNITS = {"h": "hour", "d": "day", "w": "week"}
