@@ -171,10 +171,16 @@ def _print_rules(
     rule_id: str | None = None,
 ) -> list[dict[str, Any]]:
     custom = () if policy is None else policy.custom_rules
-    rules = _filter_rule_dicts(
-        rules_as_dicts(custom), category=category, severity=severity,
-        search=search, rule_id=rule_id,
-    )
+    all_rules = rules_as_dicts(custom)
+    if rule_id is not None:
+        # ``--id`` is an exact lookup rather than another narrowing filter: it
+        # must return the named rule even when --category/--severity/--search
+        # would exclude it, otherwise an existing rule is reported as missing.
+        rules = _filter_rule_dicts(all_rules, rule_id=rule_id)
+    else:
+        rules = _filter_rule_dicts(
+            all_rules, category=category, severity=severity, search=search,
+        )
     if rule_id is not None and not rules:
         # Rule not found: keep JSON output machine-readable, let _cmd_rules set exit code.
         if as_json:
@@ -1129,8 +1135,9 @@ def build_parser() -> argparse.ArgumentParser:
     rules.add_argument(
         "--id",
         default=None,
-        help="exact rule ID match (case-insensitive); implies --json if not set "
-             "and text output shows only that rule",
+        help="exact rule ID lookup (case-insensitive); prints only that rule as "
+             "text, or JSON with --json. --category, --severity and --search do "
+             "not narrow an --id lookup",
     )
     rules.set_defaults(func=_cmd_rules)
 

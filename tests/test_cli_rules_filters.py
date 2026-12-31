@@ -342,6 +342,66 @@ def test_rules_id_search_no_match(capsys) -> None:
     assert rules[0]["id"] == "SECRET_IN_TOOL_OUTPUT"
 
 
+def test_rules_id_overrides_nonmatching_search(capsys) -> None:
+    # --id is an exact lookup, not another AND filter. A --search term that
+    # does not match the named rule must not hide it (the filters used to be
+    # intersected, which reported an existing rule as "not found").
+    rc = main([
+        "rules", "--id", "DESTRUCTIVE_RM",
+        "--search", "zzqq_non_matching_term_9182", "--json",
+    ])
+    captured = capsys.readouterr()
+    assert rc == EXIT_OK
+    rules = json.loads(captured.out)
+    assert [rule["id"] for rule in rules] == ["DESTRUCTIVE_RM"]
+    assert "not found" not in captured.err
+
+
+def test_rules_id_overrides_conflicting_category_and_severity(capsys) -> None:
+    # DESTRUCTIVE_RM is a high-severity destructive-command rule, so each of
+    # these list filters excludes it on its own; the exact --id still wins.
+    rc = main([
+        "rules", "--id", "DESTRUCTIVE_RM",
+        "--category", "secret-exposure", "--json",
+    ])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == EXIT_OK
+    assert [rule["id"] for rule in rules] == ["DESTRUCTIVE_RM"]
+
+    rc = main([
+        "rules", "--id", "DESTRUCTIVE_RM",
+        "--severity", "info", "--json",
+    ])
+    rules = json.loads(capsys.readouterr().out)
+    assert rc == EXIT_OK
+    assert [rule["id"] for rule in rules] == ["DESTRUCTIVE_RM"]
+
+
+def test_rules_id_text_output_ignores_other_filters(capsys) -> None:
+    rc = main([
+        "rules", "--id", "DESTRUCTIVE_RM",
+        "--category", "secret-exposure",
+    ])
+    captured = capsys.readouterr()
+    assert rc == EXIT_OK
+    assert "DESTRUCTIVE_RM" in captured.out
+    assert "limitation:" in captured.out
+    assert "not found" not in captured.err
+
+
+def test_rules_id_unknown_still_errors_with_other_filters(capsys) -> None:
+    # A genuinely unknown id keeps the not-found error and exit code even when
+    # other (now non-narrowing) filters are supplied.
+    rc = main([
+        "rules", "--id", "NO_SUCH_RULE_ZZQ_9182",
+        "--category", "execution", "--json",
+    ])
+    captured = capsys.readouterr()
+    assert rc == EXIT_ERROR
+    assert json.loads(captured.out) == []
+    assert "NO_SUCH_RULE_ZZQ_9182" in captured.err
+
+
 def test_rules_search_custom_pattern_privacy(capsys, tmp_path) -> None:
     # Custom rules should never leak their configured pattern
     config = tmp_path / "policy.toml"
