@@ -26,7 +26,7 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Changed-session discovery diffs against the event base.
           fetch-depth: 0
@@ -156,7 +156,7 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Changed-session discovery diffs against the event base.
           fetch-depth: 0
