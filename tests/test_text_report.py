@@ -151,6 +151,7 @@ def test_incomplete_coverage_and_warnings_are_shown():
     assert "Coverage incomplete (2 skipped files, partial records, 1 session without tool calls)." in page
     assert "Warning: Skipped a broken file." in page
     assert page.index("Warning: Skipped a broken file.") < page.index("No findings.")
+    assert page.rstrip().endswith("Leads to check, not proof. See --format md or --format html")
 
 
 def use_terminal(monkeypatch):
