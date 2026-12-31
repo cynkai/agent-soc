@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -243,12 +244,34 @@ def _cmd_demo(args: argparse.Namespace) -> int:
         warnings=[],
         coverage=_coverage(sessions),
     )
-    print("Synthetic demo: a made-up session. No local sessions are read, and no command runs.\n")
-    print(_human_report(report, args.format))
-    print("Your own sessions:  agent-soc scan --latest --source all")
+    fmt = args.format
+    machine = fmt in {"json", "sarif", "junit", "html"}
+    if not machine:
+        print("Synthetic demo: a made-up session. No local sessions are read, and no command runs.\n")
+    if fmt == "json":
+        print(report_to_json(report), end="")
+    elif fmt == "sarif":
+        print(report_to_sarif(report), end="")
+    elif fmt == "junit":
+        print(report_to_junit(report), end="")
+    elif fmt == "html":
+        print(report_to_html(report), end="")
+    else:
+        print(_human_report(report, fmt))
+    if not machine:
+        print("Your own sessions:  agent-soc scan --latest --source all")
     if args.output is not None:
+        if machine:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = replay(args)
+            msg = buf.getvalue()
+            if msg:
+                print(msg, file=sys.stderr, end="")
+            return rc
         return replay(args)
-    print("As a timeline:      agent-soc demo -o replay.html")
+    if not machine:
+        print("As a timeline:      agent-soc demo -o replay.html")
     return EXIT_OK
 
 
@@ -856,8 +879,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sample.add_argument("-o", "--output", metavar="FILE",
                         help=replay_help)
-    sample.add_argument("--format", choices=["text", "md"], default=None,
-                        help="report format (default: text in a terminal, md for files and pipes)")
+    sample.add_argument(
+        "--format",
+        choices=["text", "md", "json", "sarif", "junit", "html"],
+        default=None,
+        help="report format (default: text in a terminal, md for files and pipes)",
+    )
     sample.set_defaults(func=_cmd_demo, demo=True)
 
     player = sub.add_parser("replay", help="Create a private offline HTML timeline")

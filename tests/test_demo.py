@@ -127,3 +127,21 @@ def test_demo_is_offline(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     assert cli.main(["demo", "-o", str(tmp_path / "demo.html")]) == 0
     assert "Synthetic demo" in capsys.readouterr().out
+
+def test_demo_machine_formats(capsys):
+    import json
+
+    assert cli.main(["demo", "--format", "json"]) == 0
+    out = capsys.readouterr().out
+    assert "Synthetic demo" not in out
+    assert "Your own sessions:" not in out
+    report = json.loads(out)
+    assert report["schema_version"]
+    assert report["summary"]["findings"] == 4
+
+    assert cli.main(["demo", "--format", "sarif"]) == 0
+    out = capsys.readouterr().out
+    assert "Synthetic demo" not in out
+    sarif = json.loads(out)
+    assert sarif["version"] == "2.1.0"
+    assert sarif["runs"][0]["results"]
