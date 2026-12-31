@@ -113,6 +113,7 @@ def test_build_report_always_includes_coverage_and_stable_summary_schema() -> No
     assert list(summary.keys()) == [
         "findings",
         "by_severity",
+        "by_category",
         "rules_triggered",
         "sessions_scanned",
         "tool_calls_analyzed",
@@ -872,6 +873,7 @@ def test_report_baseline_suppressed_only_when_requested() -> None:
     assert list(report["summary"].keys()) == [
         "findings",
         "by_severity",
+        "by_category",
         "rules_triggered",
         "sessions_scanned",
         "tool_calls_analyzed",

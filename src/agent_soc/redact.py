@@ -87,6 +87,8 @@ _OTHER_FIELD_RE = re.compile(
     r"|-{0,2}(?:change|lock|creation|(?-i:[Cc]lient(?=T|-))))[_-]?token(?![\w-])"
 )
 
+# A YAML block scalar header, such as `password: |`, `db_password: >-` or `token: |2`.
+_BLOCK_SCALAR_RE = re.compile(r"[ \t]*[|>][+-]?[1-9]?[ \t]*(?:#[^\r\n]*)?\r?\n")
 # The last form is a string inside another one, where "\n" is the end of a line.
 _STRING = (
     r"""[a-zA-Z@$]{0,2}(?:"(?P<double>(?:[^"\\\r\n]|\\.)*)"|'(?P<single>(?:[^'\\\r\n]|\\.)*)'"""
@@ -157,6 +159,36 @@ _AUTHORIZATION_RE = re.compile(
 )
 # Also in a header with another name.
 _BEARER_RE = re.compile(r"Bearer[ \t]+([A-Za-z0-9._~+/-]{16,}=*)")
+
+
+def _block_scalar_body(text: str, value_start: int, field: int) -> tuple[int, int] | None:
+    """Return the span of the indented body of a YAML block scalar at `value_start`."""
+    header = _BLOCK_SCALAR_RE.match(text, value_start)
+    if header is None:
+        return None
+    line_start = text.rfind("\n", 0, field) + 1
+    base_indent = field - line_start
+    cursor = header.end()
+    limit = min(len(text), cursor + 4096)
+    start = end = -1
+    for _ in range(32):
+        if cursor >= limit:
+            break
+        line_end = text.find("\n", cursor, limit)
+        if line_end < 0:
+            line_end = limit
+        line = text[cursor:line_end]
+        if not line.strip():
+            cursor = line_end + 1
+            continue
+        indent = len(line) - len(line.lstrip(" \t"))
+        if indent <= base_indent:
+            break
+        if start < 0:
+            start = cursor + indent
+        end = line_end - 1 if line_end > cursor and text[line_end - 1] == "\r" else line_end
+        cursor = line_end + 1
+    return (start, end) if start >= 0 else None
 
 
 def _credential_fields(text: str) -> Iterator[tuple[int, int, int, str]]:
@@ -277,6 +309,11 @@ def _credential_spans(text: str) -> Iterator[tuple[int, int, str, Severity, bool
         if separator < bare_end - 300:
             # In the middle of a long value, which is masked as a whole. Reading the
             # rest of it again for each field would take quadratic time.
+            continue
+        if block := _block_scalar_body(text, start, field):
+            start, end = block
+            code = _is_placeholder(text[start:end]) or is_stand_in(text, field, start, end, name)
+            yield start, end, GENERIC_CREDENTIAL_NAME, Severity.MEDIUM, not code
             continue
         expression = end = start
         if value := _VALUE_RE.match(text, separator):

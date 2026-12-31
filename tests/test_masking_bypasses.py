@@ -244,3 +244,62 @@ def test_makefile_style_colon_equals_assignment_is_masked() -> None:
     ]
     for text in safe:
         assert mask_credentials(text) == text, text
+
+
+def test_yaml_block_scalar_credentials_are_masked_and_reported(make_transcript) -> None:
+    secret = "S3cretPassw0rd!"
+    cases = [
+        f"apiVersion: v1\nkind: Secret\nstringData:\n  password: |\n    {secret}\n",
+        f"db_password: >-\n  {secret}\n  secondline\n",
+        f"api_token: |2\n  {secret}\n",
+        f"password: |\n  {secret}\n\n  moreSecretValue\n",
+        f"services:\n  db:\n    environment:\n      DB_PASSWORD: |\n        {secret}\n",
+    ]
+    for content in cases:
+        assert secret not in mask_credentials(content), content
+        assert secret not in redact_text(content), content
+        assert "[REDACTED" in mask_credentials(content), content
+        matches = find_secrets(content)
+        assert any(m.name == "generic_credential_assignment" for m in matches), content
+        assert all(secret not in m.masked for m in matches), content
+
+        path = make_transcript([{"tool": "Write", "input": {"file_path": "config.yaml", "content": content}}])
+        sessions, findings, warnings = analyze([path], Policy())
+        assert any(f.rule == "SECRET_IN_FILE_WRITE" for f in findings), content
+        report = build_report(sessions, findings, warnings=warnings)
+        for rendered in (report_to_json(report), report_to_markdown(report)):
+            assert secret not in rendered, content
+
+
+def test_yaml_block_scalar_leaves_safe_forms_alone() -> None:
+    # A placeholder is still masked, but not reported as a credential.
+    placeholder = "password: |\n  changeme\n"
+    assert "changeme" not in mask_credentials(placeholder)
+    assert not find_secrets(placeholder)
+
+    # An inline pipe is prose, not a YAML block scalar.
+    inline = "password: | not a block scalar\n"
+    assert mask_credentials(inline) == inline
+    assert not find_secrets(inline)
+
+    # A following key at the same indentation is not part of the block.
+    next_key = "password: |\n  S3cretPassw0rd!\nuser: alice\n"
+    masked = mask_credentials(next_key)
+    assert "S3cretPassw0rd!" not in masked
+    assert "user: alice" in masked
+
+
+def test_yaml_block_scalar_is_linear_on_hostile_input() -> None:
+    hostile = ("password: |\n  S3cretPassw0rd!\n" * 20_000) + "  " + "A" * 20_000 + "\n"
+
+    start = time.perf_counter()
+    matches = find_secrets(hostile)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 3.0, f"find_secrets took {elapsed:.2f}s on hostile block scalars"
+    assert len(matches) == 20_000
+
+    start = time.perf_counter()
+    masked = mask_credentials(hostile)
+    elapsed = time.perf_counter() - start
+    assert elapsed < 3.0, f"mask_credentials took {elapsed:.2f}s on hostile block scalars"
+    assert "S3cretPassw0rd!" not in masked

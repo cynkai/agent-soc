@@ -270,6 +270,7 @@ def test_baseline_omitted_output_unchanged(suspicious_fixture: Path) -> None:
             assert list(report["summary"].keys()) == [
                 "findings",
                 "by_severity",
+                "by_category",
                 "rules_triggered",
                 "sessions_scanned",
                 "tool_calls_analyzed",

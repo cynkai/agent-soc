@@ -175,9 +175,14 @@ def build_report(
     for finding in ordered:
         by_severity[finding.severity.value] += 1
 
+    by_category: dict[str, int] = {}
+    for finding in ordered:
+        cat = finding.category
+        by_category[cat] = by_category.get(cat, 0) + 1
     summary: dict[str, Any] = {
         "findings": len(ordered),
         "by_severity": by_severity,
+        "by_category": by_category,
         "rules_triggered": sorted({f.rule for f in ordered}),
         "sessions_scanned": len(sessions),
         "tool_calls_analyzed": sum(len(s.tool_calls) for s in sessions),
@@ -333,6 +338,11 @@ def report_to_markdown(report: dict[str, Any]) -> str:
     lines.append(f"- Findings: **{summary['findings']}**")
     if "baseline_suppressed" in summary:
         lines.append(f"- Findings suppressed by baseline: **{summary['baseline_suppressed']}**")
+    lines.append("")
+    lines.append("| Category | Count |")
+    lines.append("| --- | --- |")
+    for cat in sorted(summary.get("by_category", {})):
+        lines.append(f"| {cat} | {summary['by_category'][cat]} |")
     lines.append("")
     lines.append("| Severity | Count |")
     lines.append("| --- | --- |")
