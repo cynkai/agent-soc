@@ -103,6 +103,29 @@ def test_report_to_csv_neutralizes_formula_cells() -> None:
     assert evidence == "'-rm -rf"
 
 
+def test_report_to_csv_source_falls_back_to_empty_when_missing() -> None:
+    report = {
+        "findings": [
+            {
+                "rule": "TEST_RULE",
+                "title": "Test title",
+                "severity": "low",
+                "category": "test-category",
+                "evidence": {
+                    "transcript": "sess.jsonl",
+                    "line": 1,
+                    "session_id": "sess-1",
+                    "excerpt": "hello",
+                    "matched": "",
+                },
+            }
+        ],
+        "sessions": [],
+    }
+    rows = _parse_csv(report_to_csv(report))
+    assert rows[1][4] == ""
+
+
 def test_report_to_csv_empty_findings_has_header_only() -> None:
     rows = _parse_csv(report_to_csv({"findings": []}))
     assert rows == [CSV_HEADER]
