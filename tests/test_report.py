@@ -884,3 +884,12 @@ def test_report_to_markdown_empty_category_row() -> None:
     md = report_to_markdown(report)
     assert "| Category | Count |" in md
     assert "| (none) | 0 |" in md
+
+
+def test_report_to_markdown_includes_category_counts() -> None:
+    report = build_report([], [], generated_at="2026-01-01T00:00:00Z")
+    report["summary"]["by_category"] = {"secret-exposure": 2, "persistence": 1}
+    md = report_to_markdown(report)
+    assert "| Category | Count |" in md
+    assert "| persistence | 1 |" in md
+    assert "| secret-exposure | 2 |" in md
