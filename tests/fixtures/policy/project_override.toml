@@ -1,0 +1,5 @@
+min_severity = "high"
+allow_domains = ["project.example"]
+
+[severity_overrides]
+DESTRUCTIVE_RM = "medium"

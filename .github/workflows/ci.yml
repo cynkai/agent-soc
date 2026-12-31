@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check for undefined names and dead code
+        run: |
+          python -m pip install ruff==0.17.8
+          ruff check --output-format github .
+
+  wheel:
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        artifact: [wheel]
+        include:
+          - os: ubuntu-latest
+            artifact: sdist
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build and test installed ${{ matrix.artifact }} outside checkout
+        working-directory: ${{ runner.temp }}
+        shell: python
+        run: |
+          import os, pathlib, shutil, subprocess, sys, venv
+          import xml.etree.ElementTree as ET
+          repo = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          if "${{ matrix.artifact }}" == "sdist":
+              subprocess.check_call([sys.executable, "-m", "pip", "install", "build"])
+              subprocess.check_call([sys.executable, "-m", "build", "--sdist", "--outdir", ".", str(repo)])
+              artifact, = pathlib.Path.cwd().glob("agent_soc-*.tar.gz")
+          else:
+              subprocess.check_call([sys.executable, "-m", "pip", "wheel", "--no-deps", str(repo)])
+              artifact, = pathlib.Path.cwd().glob("agent_soc-*.whl")
+          venv.create("audit-env", with_pip=True)
+          python = pathlib.Path("audit-env", "Scripts/python.exe" if os.name == "nt" else "bin/python")
+          subprocess.check_call([python, "-m", "pip", "install", artifact, "pytest"])
+          shutil.copy(repo / "tests/test_installed_cli.py", ".")
+          pathlib.Path("fixtures").mkdir()
+          shutil.copy(repo / "tests/fixtures/claude_code_clean.jsonl", "fixtures")
+          shutil.copy(repo / "tests/fixtures/claude_code_suspicious.jsonl", "fixtures")
+          subprocess.check_call([python, "-I", "-m", "pytest", "-v", "test_installed_cli.py",
+                                 "--junitxml=results.xml"])
+          results = ET.parse("results.xml")
+          if results.findall(".//skipped") or len(results.findall(".//testcase")) < 9:
+              sys.exit("Expected demo, replay, home discovery, provider audits, summary, diagnostics and config audit")
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/setup-node@v4
+        if: matrix.python-version == '3.12'
+        with:
+          node-version: '22'
+      - name: Install package with dev dependencies
+        run: python -m pip install -e '.[dev]'
+      - name: Run test suite
+        env:
+          AGENT_SOC_REQUIRE_NODE: ${{ matrix.python-version == '3.12' && '1' || '' }}
+        run: python -m pytest
+      - name: CLI smoke test (clean fixture should produce no findings)
+        run: |
+          agent-soc --version
+          agent-soc rules --json > /dev/null
+          agent-soc scan tests/fixtures/claude_code_clean.jsonl --quiet --fail-on low
+      - name: CLI smoke test (suspicious fixture should gate on high)
+        run: |
+          set +e
+          agent-soc scan tests/fixtures/claude_code_suspicious.jsonl --quiet --fail-on high
+          rc=$?
+          set -e
+          test "$rc" -eq 2
+
+  action-smoke:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Audit a clean session
+        id: clean
+        uses: ./
+        with:
+          path: tests/fixtures/claude_code_clean.jsonl
+          strict-coverage: "true"
+      - name: Verify clean outputs
+        env:
+          RESULT: ${{ toJSON(steps.clean.outputs) }}
+        shell: python
+        run: |
+          import json, os
+          result = json.loads(os.environ["RESULT"])
+          assert result["exit-code"] == "0"
+          assert result["coverage"] == "complete"
+          assert result["sessions"] == "1"
+          assert int(result["tool-calls"]) > 0
+          assert result["findings"] == "0"
+          assert not any(json.loads(result["by-severity"]).values())
+      - name: Audit a session that must fail the default threshold
+        id: suspicious
+        uses: ./
+        continue-on-error: true
+        with:
+          path: tests/fixtures/claude_code_suspicious.jsonl
+      - name: Verify threshold failure and downstream outputs
+        env:
+          OUTCOME: ${{ steps.suspicious.outcome }}
+          RESULT: ${{ toJSON(steps.suspicious.outputs) }}
+        shell: python
+        run: |
+          import json, os
+          assert os.environ["OUTCOME"] == "failure"
+          result = json.loads(os.environ["RESULT"])
+          assert result["exit-code"] == "2"
+          assert result["sessions"] == "1"
+          counts = json.loads(result["by-severity"])
+          assert counts["critical"] + counts["high"] > 0
+          assert sum(counts.values()) == int(result["findings"])

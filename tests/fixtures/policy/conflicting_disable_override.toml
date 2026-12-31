@@ -1,0 +1,4 @@
+disable_rules = ["DESTRUCTIVE_RM"]
+
+[severity_overrides]
+DESTRUCTIVE_RM = "low"

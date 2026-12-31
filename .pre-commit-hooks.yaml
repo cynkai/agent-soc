@@ -1,0 +1,19 @@
+- id: agent-soc
+  name: Audit agent transcripts
+  entry: agent-soc scan --fail-on high --
+  language: python
+  pass_filenames: true
+  files: '(\.jsonl(\.zst)?$|\.(db|sqlite|sqlite3)$|(^|/)session-[^/]*\.json$|(^|/)api_conversation_history\.json$)'
+  types: [file]
+- id: agent-soc-mcp
+  name: Audit MCP configurations
+  entry: agent-soc config-audit --fail-on findings mcp --
+  language: python
+  files: '(^|/)\.mcp\.json$'
+  types: [file]
+- id: agent-soc-skill
+  name: Audit agent skills
+  entry: agent-soc config-audit --fail-on findings skill --
+  language: python
+  files: '(^|/)SKILL\.md$'
+  types: [file]
