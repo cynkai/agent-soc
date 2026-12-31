@@ -120,7 +120,7 @@ agent-soc scan <path> --exclude-rule SECRET_IN_TOOL_OUTPUT,SECRET_IN_FILE_WRITE 
 <details>
 <summary>Sample output shape (JSON)</summary>
 
-`agent-soc scan <transcript> --format json` emits machine-readable output (Markdown/JSON/SARIF/JUnit are also supported):
+`agent-soc scan <transcript> --format json` emits machine-readable output (Markdown, JSON, SARIF, JUnit, CSV, and HTML are also supported):
 
 ```json
 {

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import shutil
@@ -34,7 +35,36 @@ def test_scan_help_mentions_text_format(capsys) -> None:
     assert excinfo.value.code == 0
     out = capsys.readouterr().out
     normalized = " ".join(out.split())
-    assert "text, Markdown, JSON, SARIF, JUnit, or HTML audit report" in normalized
+    assert "text, Markdown, JSON, SARIF, JUnit, HTML, or CSV audit report" in normalized
+
+
+def test_scan_help_summary_covers_every_format_choice() -> None:
+    # The one-line scan summary names formats in prose; keep it in sync with the
+    # --format choices so a newly added format (such as CSV) is not left out.
+    labels = {
+        "text": "text",
+        "md": "Markdown",
+        "json": "JSON",
+        "sarif": "SARIF",
+        "junit": "JUnit",
+        "html": "HTML",
+        "csv": "CSV",
+    }
+    parser = build_parser()
+    subparsers = next(
+        action for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    scan = subparsers.choices["scan"]
+    format_action = next(
+        action for action in scan._actions if "--format" in action.option_strings
+    )
+    assert set(labels) == set(format_action.choices)
+    summary = next(
+        action.help for action in subparsers._choices_actions if action.dest == "scan"
+    )
+    for choice in format_action.choices:
+        assert labels[choice] in summary, choice
 
 
 def test_parser_has_expected_subcommands() -> None:
