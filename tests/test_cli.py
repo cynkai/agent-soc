@@ -185,6 +185,14 @@ def test_sessions_command(clean_fixture: Path, tmp_path: Path, capsys) -> None:
     assert "No Claude Code transcripts" in capsys.readouterr().out
 
 
+def test_sessions_limit_hint(clean_fixture: Path, tmp_path: Path, capsys) -> None:
+    shutil.copy(clean_fixture, tmp_path / "one.jsonl")
+    shutil.copy(clean_fixture, tmp_path / "two.jsonl")
+    assert main(["sessions", "--claude-dir", str(tmp_path), "--limit", "1"]) == EXIT_OK
+    out = capsys.readouterr().out
+    assert "Showing first 1 session. Use --limit to show more." in out
+
+
 def test_scan_latest_multi_source(clean_fixture: Path, tmp_path: Path, capsys) -> None:
     import os
     import sqlite3

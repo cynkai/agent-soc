@@ -439,6 +439,9 @@ def _cmd_sessions(args: argparse.Namespace) -> int:
     columns = shutil.get_terminal_size().columns if sys.stdout.isatty() else None
     for rec in records:
         print(_session_row(rec, columns))
+    if len(records) == args.limit:
+        noun = "session" if len(records) == 1 else "sessions"
+        print(f"\nShowing first {len(records)} {noun}. Use --limit to show more.")
     print('\nScan a trusted file: agent-soc scan "PATH" (replace PATH with its full path).')
     print("Scanning a database includes all its sessions. Keep reports private.")
     return EXIT_OK
