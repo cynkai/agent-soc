@@ -97,7 +97,7 @@ _TYPE = r"(?:&'[a-z]{1,10}[ \t]+)?[A-Za-z_.&<>\[\]?]{1,60}(?:[ \t]*\|[ \t]*[A-Za
 # `name: str = "..."`, or another operator than ":" and "=".
 _VALUE_RE = re.compile(
     rf"(?::=|=>?|:(?:[ \t]*{_TYPE}[ \t]*=)?)\s*{_STRING}"
-    rf"""|[:=]\s*{_QUOTE}(?P<bare>[^\s"';,]{{8,}})"""
+    rf"""|(?::=|[:=])\s*{_QUOTE}(?P<bare>[^\s"';,]{{8,}})"""
 )
 # The strings of an expression, with their name if they are the value of a key or an
 # argument, and the characters that may end the expression.

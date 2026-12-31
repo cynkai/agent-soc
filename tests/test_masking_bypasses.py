@@ -222,3 +222,25 @@ def test_command_password_flags_leave_safe_forms_alone() -> None:
 
     for command in safe:
         assert mask_credentials(command) == command, command
+
+
+def test_makefile_style_colon_equals_assignment_is_masked() -> None:
+    cases = [
+        ("API_TOKEN := s3cr3t-tok3n-value-99", "s3cr3t-tok3n-value-99"),
+        ("DB_PASSWORD := hunter2S3cret!", "hunter2S3cret!"),
+        ("export SECRET_KEY := topsecret-value-123", "topsecret-value-123"),
+    ]
+
+    for text, secret in cases:
+        masked = mask_credentials(text)
+        assert secret not in masked, text
+        assert "[REDACTED:" in masked, text
+
+    # Non-secret names must not be masked just because they use :=.
+    safe = [
+        "CFLAGS := -Wall -O2",
+        "NAME := my-service",
+        "VERSION := 1.2.3",
+    ]
+    for text in safe:
+        assert mask_credentials(text) == text, text
